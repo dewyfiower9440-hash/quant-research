@@ -23,6 +23,8 @@ from quant_research.strategy.templates import (
     MODEL_FAMILIES,
     REGIME_GATES,
     REGIME_SUFFIX,
+    all_templates,
+    base_family,
     build,
     model_term_names,
     regime_gate,
@@ -410,9 +412,65 @@ SPACES_V4: dict[str, Space] = {
 }
 
 
+# ADR-061: space v5 = every v4 space with (1) `equal` replaced by `equal_capped` (the per-name cap of ADR-059),
+# (2) in the cross-sectional families (template signal = a cross-sectional rank) only `long_short` on the `side`
+# axis, their `long_only` points registered apart as directional spaces `<family>~long@<timeframe>/v5`, which are
+# judged by the residual SR of ADR-057 and stay closed in campaigns until that exists. Model spaces keep their
+# band and rebalance interval (ADR-061 addendum). Registered name: the v4 name with "/v5".
+SPACE_V5_SUFFIX = "/v5"
+CAPPED_EQUAL = "equal_capped"
+DIRECTIONAL_SUFFIX = "~long"
+
+
+def cross_sectional(template_family: str) -> bool:
+    """ADR-061 decision 4: the families whose template ranks the universe (`rank_xs`)."""
+    spec = all_templates().get(base_family(template_family))
+    return spec is not None and '"rank_xs"' in spec.model_dump_json()
+
+
+def _has_long_only(space: Space) -> bool:
+    return any(a.name == "side" and "long_only" in a.choices for a in space.struct)
+
+
+def _v5_space(v4: Space, *, directional: bool = False) -> Space:
+    split = cross_sectional(v4.template_family) and _has_long_only(v4)
+    if directional and not split:
+        raise ValueError(f"{v4.family}: only a cross-sectional space with a long-only side has a directional form")
+
+    def axis(a: ChoiceAxis) -> ChoiceAxis:
+        if a.name == "sizing":
+            return ChoiceAxis(a.name, tuple(CAPPED_EQUAL if v == "equal" else v for v in a.choices))
+        if a.name == "side" and split:
+            return ChoiceAxis(a.name, ("long_only",) if directional else ("long_short",))
+        return a
+
+    cell, _, rest = v4.family.removesuffix(SPACE_V4_SUFFIX).partition("@")
+    name = f"{cell}{DIRECTIONAL_SUFFIX if directional else ''}@{rest}{SPACE_V5_SUFFIX}"
+    return Space(
+        name,
+        v4.params,
+        tuple(axis(a) for a in v4.struct),
+        v4.constraint,
+        template=v4.template_family,
+        timeframe=v4.timeframe,
+        warmup_bars=v4.warmup_bars,
+    )
+
+
+SPACES_V5: dict[str, Space] = {s.family: s for s in (_v5_space(v4) for v4 in SPACES_V4.values())}
+DIRECTIONAL_SPACES: dict[str, Space] = {
+    s.family: s
+    for s in (
+        _v5_space(v4, directional=True)
+        for v4 in SPACES_V4.values()
+        if cross_sectional(v4.template_family) and _has_long_only(v4)
+    )
+}
+
+
 def space_of(name: str) -> Space:
     """The registered space a Point's `family` names (v1 family, v2 `family@timeframe`, v3 `...@timeframe/v3`,
-    a model space, a regime-gated space, or the v4 form of one of the last three)."""
+    a model space, a regime-gated space, the v4 or v5 form of one of the last three, or a directional space)."""
     space = (
         SPACES.get(name)
         or SPACES_V2.get(name)
@@ -420,6 +478,8 @@ def space_of(name: str) -> Space:
         or MODEL_SPACES.get(name)
         or REGIME_SPACES.get(name)
         or SPACES_V4.get(name)
+        or SPACES_V5.get(name)
+        or DIRECTIONAL_SPACES.get(name)
     )
     if space is None:
         raise KeyError(f"unknown space {name!r}")
@@ -462,9 +522,9 @@ def build_point(space: Space, point: Point) -> StrategySpec:
     if (k := int(struct.get("smooth", 0))) > 0:
         body["signal"] = {"op": "ema", "args": [body["signal"]], "window": k}
     sizing = str(struct.get("sizing", "vol_target:168"))
-    if sizing == "equal":  # the volatility window still sets the impact-cost estimate: sized per timeframe in v2
+    if sizing in ("equal", CAPPED_EQUAL):  # the volatility window still sets the impact-cost estimate (per timeframe)
         window = 168 if not space.template else _VOL_WINDOWS[space.timeframe][1]
-        body["sizing"] = {"method": "equal", "target_ann_vol": 0.15, "max_leverage": 1.0, "vol_window": window}
+        body["sizing"] = {"method": sizing, "target_ann_vol": 0.15, "max_leverage": 1.0, "vol_window": window}
     else:
         method, _, window = sizing.partition(":")
         body["sizing"] = {"method": method, "target_ann_vol": 0.15, "max_leverage": 1.0, "vol_window": int(window)}

@@ -222,6 +222,8 @@ def prepare(
     else:
         if spec.sizing.method == "equal":
             size = np.full(price.shape, lev / n)
+        elif spec.sizing.method == "equal_capped":  # ADR-061 decision 3: `equal` under the per-name cap (D-09)
+            size = np.full(price.shape, min(lev / n, NAME_CAP))
         else:
             with np.errstate(divide="ignore", invalid="ignore"):
                 size = np.minimum(spec.sizing.target_ann_vol / sigma_ann, lev) / n

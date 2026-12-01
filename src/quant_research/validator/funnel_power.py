@@ -6,8 +6,10 @@ The I/O (synthetic markets, the campaign runner, the validator rule on a synthet
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal, cast
 
 import numpy as np
@@ -147,6 +149,10 @@ def row_of(
     if variant is not None:  # ADR-060: rows of the first measurement (ADR-056) keep their shape
         out |= {
             **variant,
+            # ADR-061 decision 5: how often the cell group was judged and whether a better judgment stood before
+            # it (the cell rule only; the raw rule records None / False)
+            "cell_judged": summary.get("cell_judged"),
+            "not_cell_best": summary.get("not_cell_best") is True,
             "pooled_threshold_raw": summary.get("pooled_threshold_raw"),
             "sizing": sizing,
             "oracle_pass": oracle,
@@ -544,7 +550,7 @@ def render_remeasure(
 # and what a run may print. ADR-060 decision 9: nothing about pass counts leaves a run of the re-measurement before
 # the whole registered design is there.
 
-RunKind = Literal["first", "after", "before", "trial"]
+RunKind = Literal["first", "after", "before", "trial", "v0p", "v1"]  # the last two: ADR-062, below
 Key = tuple[str, float, str, int]  # (alpha, z, family, replication)
 FIRST_SEED = 56  # ADR-056
 REMEASURE_SEED = 57  # ADR-060 decision 1
@@ -715,3 +721,327 @@ def oracle_tail(alpha: Alpha, closes: F64, days: int) -> F64:
     pnl = oracle_pnl(alpha, rets[: int(live[-1]) + 1])
     keep = days - dead
     return np.asarray(pnl[-keep:] if keep > 0 else pnl[:0], dtype=np.float64)
+
+
+# ---- ADR-062: the measurements V0' (space v5, raw N, realistic quote volume: the new baseline) and V1 (V0' with
+# every S0-passing candidate sent to S2). The same seed gives both the same markets; they are read as pairs.
+
+PAIRED_SEED = 58  # decision 3
+PAIRED_VARIANT: tuple[int, str] = (5, "raw")  # (space version, N rule) of both
+PAIRED_KINDS: tuple[RunKind, ...] = ("v0p", "v1")
+PAIRED_NULL_REPS = NULL_REPS_REMEASURE
+MCNEMAR_ALPHA = 0.05  # decision 8.2
+ORACLE_GAIN = 0.10  # decision 8.3
+ORACLE_GAIN_EXACT = Fraction(1, 10)  # compared in whole counts: 30/100 - 20/100 is not 0.1 in floating point
+AdoptionVerdict = Literal["adopt", "keep", "no_trust"]
+
+
+def paired_conditions(kind: RunKind, zs: Sequence[float] = REQUIRED_Z) -> list[Condition]:
+    """Decision 2: the criterion cells, and in V0' the model cells of the same alphas (a model cell sends every
+    point to S2 already, so V1 would repeat V0' there and does not run them)."""
+    out: list[Condition] = []
+    for z in zs:
+        for alpha in CRITERION_ALPHAS:
+            out.append(Condition(alpha, z, PAIRS[alpha][0], "expressible"))
+            if kind == "v0p":
+                out.extend(Condition(alpha, z, model, model) for model in MODEL_CELLS)
+    return out
+
+
+def paired_null_conditions(kind: RunKind) -> list[Condition]:
+    families = [PAIRS[alpha][0] for alpha in CRITERION_ALPHAS] + (list(MODEL_CELLS) if kind == "v0p" else [])
+    return [Condition("none", 0.0, f, "null") for f in families]
+
+
+def paired_design_keys(kind: RunKind, *, zs: Sequence[float] = REQUIRED_Z, null: bool = True) -> list[Key]:
+    """Every batch of a registered run of ADR-062 (`zs` / `null` narrow it to what one call asks for)."""
+    if kind not in PAIRED_KINDS:
+        raise ValueError(f"{kind}: not a run of ADR-062")
+    out: list[Key] = []
+    if null:
+        out += [(c.alpha, c.z, c.family, rep) for c in paired_null_conditions(kind) for rep in range(PAIRED_NULL_REPS)]
+    out += [(c.alpha, c.z, c.family, rep) for c in paired_conditions(kind, zs) for rep in range(REPS)]
+    return out
+
+
+def paired_run_kind(
+    *,
+    funnel: str,
+    space_version: int,
+    n_rule: str,
+    only_criterion: bool,
+    seed: int,
+    reps: int | None,
+    null_reps: int | None,
+    zs: Sequence[float],
+    setup_given: bool,
+    trial: bool,
+) -> RunKind:
+    """Which run of ADR-062 a command line with `--funnel` is: the registered seed, variant and replications, or
+    an explicit `trial` (no pass counts, no report, a state file of its own). Anything else is refused."""
+    if funnel not in PAIRED_KINDS:
+        raise ValueError(f"--funnel {funnel}: one of {list(PAIRED_KINDS)}")
+    if trial:
+        return "trial"
+    kind: RunKind = funnel
+    problems: list[str] = []
+    if (space_version, n_rule) != PAIRED_VARIANT:
+        problems.append(f"space version {space_version} / N rule {n_rule} (registered: 5 / raw)")
+    if seed != PAIRED_SEED:
+        problems.append(f"seed {seed} (registered: {PAIRED_SEED})")
+    if reps not in (None, REPS):
+        problems.append(f"--reps {reps} (registered: {REPS})")
+    if null_reps not in (None, PAIRED_NULL_REPS):
+        problems.append(f"--null-reps {null_reps} (registered: {PAIRED_NULL_REPS})")
+    if not set(zs) <= set(REQUIRED_Z):
+        problems.append(f"--z {list(zs)} (registered: {list(REQUIRED_Z)})")
+    if only_criterion:
+        problems.append("--only-criterion (the cells of a run of ADR-062 are fixed by --funnel)")
+    if kind == "v1" and not setup_given:
+        problems.append("V1 reads the N, the strengths and the quote volumes of V0''s setup file: give --setup")
+    if problems:
+        raise ValueError(f"the {kind} run of ADR-062 is registered otherwise: " + "; ".join(problems))
+    return kind
+
+
+def v1_setup_problem(setup: Mapping[str, object]) -> str | None:
+    """ADR-062 decision 3: V0' fixes the N, the symbols, the strengths and the quote volumes, V1 only reads them.
+    Why this setup cannot be the one V0' wrote (None: it can). A mistyped `--setup` would otherwise let V1 fix
+    a setup of its own."""
+    missing = [k for k in ("start_n", "symbols", "strengths", "quote_volume") if not setup.get(k)]
+    return f"the setup of V0' is missing or has no {', '.join(missing)}: run --funnel v0p first" if missing else None
+
+
+def paired_variant(kind: RunKind) -> dict[str, object]:
+    """What every row of a run of ADR-062 carries (a state file never mixes two of these)."""
+    return {"space_version": PAIRED_VARIANT[0], "n_rule": PAIRED_VARIANT[1], "funnel": kind}
+
+
+def paired_report_problems(
+    v0p: Sequence[Mapping[str, object]], v1: Sequence[Mapping[str, object]], *, seed: int
+) -> list[str]:
+    """Why the report of ADR-062 may not be written yet (empty: it may): both runs hold their whole registered
+    design exactly once, in their own variant, on the registered seed. Only batch counts are named."""
+    out: list[str] = []
+    if seed != PAIRED_SEED:
+        out.append(f"the setup was fixed with seed {seed}, not the registered {PAIRED_SEED}")
+    for kind, rows in (("v0p", v0p), ("v1", v1)):
+        mine = paired_variant(cast(RunKind, kind))
+        wrong = sum(1 for r in rows if any(r.get(k) != v for k, v in mine.items()))
+        if wrong:
+            out.append(f"{kind}: {wrong} rows are not {mine}")
+        if trials := sum(1 for r in rows if r.get("trial") is True):
+            out.append(f"{kind}: {trials} rows are of a trial run")
+        wanted = set(paired_design_keys(cast(RunKind, kind)))
+        have = {key_of(r) for r in rows}
+        if doubled := len(rows) - len(have):
+            out.append(f"{kind}: {doubled} batches are there more than once")
+        if missing := len(wanted - have):
+            out.append(f"{kind}: {missing} of {len(wanted)} batches are missing")
+        if extra := len(have - wanted):
+            out.append(f"{kind}: {extra} batches are outside the registered design")
+    return out
+
+
+def mcnemar_p(gained: int, lost: int) -> float:
+    """Exact one-sided McNemar test: the probability of `gained` or more of the `gained + lost` discordant pairs
+    going one way when either way is equally likely (1.0 without a discordant pair)."""
+    if gained < 0 or lost < 0:
+        raise ValueError(f"counts must not be negative, got {gained}, {lost}")
+    n = gained + lost
+    return float(sum(math.comb(n, k) for k in range(gained, n + 1)) / 2**n)
+
+
+@dataclass(frozen=True, slots=True)
+class NullHits:
+    reps: int
+    candidate_reps: int  # replications with a candidate in any of the counted null cells
+    validated_reps: int  # ... with a batch that also passed the validator rule
+    batches: int
+    candidate_batches: int
+    validated_batches: int
+
+    @property
+    def trusted(self) -> bool:
+        """Decision 7: the Wilson 95 % upper bound of the validated replications is at most 0.05."""
+        return self.reps > 0 and wilson(self.validated_reps / self.reps, self.reps)[1] <= NULL_UPPER
+
+
+def null_hits(rows: Sequence[Mapping[str, object]], families: Sequence[str] | None = None) -> NullHits:
+    """The null of one run, by replication (the cells of a replication share its markets) and by batch."""
+    cand: dict[int, bool] = {}
+    done: dict[int, bool] = {}
+    batches = cand_b = done_b = 0
+    for row in rows:
+        if row.get("alpha") != "none" or (families is not None and row.get("family") not in families):
+            continue
+        flags = cast(Mapping[str, bool], row["stages"])
+        rep = int(cast(int, row["rep"]))
+        c, v = flags.get("candidate") is True, flags.get("validated") is True
+        cand[rep] = cand.get(rep, False) or c
+        done[rep] = done.get(rep, False) or v
+        batches, cand_b, done_b = batches + 1, cand_b + c, done_b + v
+    return NullHits(len(cand), sum(cand.values()), sum(done.values()), batches, cand_b, done_b)
+
+
+def _recovered(rows: Sequence[Mapping[str, object]]) -> dict[Key, bool]:
+    return {key_of(r): cast(Mapping[str, bool], r["stages"]).get("validated") is True for r in rows}
+
+
+def paired_counts(
+    v0p: Sequence[Mapping[str, object]], v1: Sequence[Mapping[str, object]]
+) -> dict[tuple[str, float, str], tuple[int, int, int, int]]:
+    """Decision 5: per criterion cell (alpha, z, family), the replications both runs have as (recovered in both,
+    V0' only, V1 only, neither)."""
+    a, b = _recovered(v0p), _recovered(v1)
+    out: dict[tuple[str, float, str], tuple[int, int, int, int]] = {}
+    for cond in criterion_conditions():
+        both = only_a = only_b = neither = 0
+        for key in sorted(set(a) & set(b)):
+            if key[:3] != (cond.alpha, cond.z, cond.family):
+                continue
+            both += a[key] and b[key]
+            only_a += a[key] and not b[key]
+            only_b += b[key] and not a[key]
+            neither += not a[key] and not b[key]
+        out[(cond.alpha, cond.z, cond.family)] = (both, only_a, only_b, neither)
+    return out
+
+
+def oracle_relative(rows: Sequence[Mapping[str, object]]) -> tuple[int, int]:
+    """Decision 6: (recoveries of the criterion cells, replications of those cells whose oracle passed). The ratio
+    is the oracle-relative recovery; it is compared inside this measurement only."""
+    cells = {(c.alpha, c.z, c.family) for c in criterion_conditions()}
+    mine = [r for r in rows if key_of(r)[:3] in cells]
+    recovered = sum(1 for r in mine if cast(Mapping[str, bool], r["stages"]).get("validated") is True)
+    return recovered, sum(1 for r in mine if r.get("oracle_pass") is True)
+
+
+@dataclass(frozen=True, slots=True)
+class Adoption:
+    verdict: AdoptionVerdict
+    detail: str
+    gained: int  # recovered by V1 only, over the criterion cells
+    lost: int  # recovered by V0' only
+    p_value: float
+    relative_v0p: float | None
+    relative_v1: float | None
+
+
+def adoption(v0p: Sequence[Mapping[str, object]], v1: Sequence[Mapping[str, object]]) -> Adoption:
+    """ADR-062 decisions 7 and 8. `no_trust`: V0' misses the null precondition, nothing is concluded. `adopt`: both
+    runs meet it, the one-sided exact McNemar test over the criterion cells' pairs gives p <= 0.05 and the
+    oracle-relative recovery rises by at least 0.10. `keep` otherwise (the budget of V0' stays)."""
+    counts = paired_counts(v0p, v1).values()
+    lost, gained = sum(c[1] for c in counts), sum(c[2] for c in counts)
+    p = mcnemar_p(gained, lost)
+
+    (hit0, oracle0), (hit1, oracle1) = oracle_relative(v0p), oracle_relative(v1)
+    r0 = hit0 / oracle0 if oracle0 else None
+    r1 = hit1 / oracle1 if oracle1 else None
+    null0, null1 = null_hits(v0p), null_hits(v1)
+
+    def out(verdict: AdoptionVerdict, detail: str) -> Adoption:
+        return Adoption(verdict, detail, gained, lost, p, r0, r1)
+
+    if not null0.trusted:
+        return out("no_trust", f"V0': null replications with a validated batch {null0.validated_reps} of {null0.reps}")
+    why: list[str] = []
+    if not null1.trusted:
+        why.append(f"V1: null replications with a validated batch {null1.validated_reps} of {null1.reps}")
+    if p > MCNEMAR_ALPHA:
+        why.append(f"McNemar p {p:.4f} > {MCNEMAR_ALPHA} (V1 only {gained}, V0' only {lost})")
+    if r0 is None or r1 is None:
+        why.append("no replication with a passing oracle: the oracle-relative recovery is undefined")
+    elif Fraction(hit1, oracle1) - Fraction(hit0, oracle0) < ORACLE_GAIN_EXACT:  # exact: a gain of 0.10 is met
+        why.append(f"oracle-relative recovery {r0:.3f} -> {r1:.3f}: gain {r1 - r0:.3f} < {ORACLE_GAIN}")
+    return out("keep", "; ".join(why)) if why else out("adopt", f"p {p:.4f}, oracle-relative {r0:.3f} -> {r1:.3f}")
+
+
+def render_paired(
+    v0p: Sequence[Mapping[str, object]],
+    v1: Sequence[Mapping[str, object]],
+    *,
+    start_n: Mapping[str, int],
+    strengths: Mapping[str, float],
+    seconds_per_batch: Mapping[str, float | None],
+) -> str:
+    """The report of ADR-062 (Korean report text; a measurement, not a performance claim)."""
+    verdict = adoption(v0p, v1)
+    label = {
+        "adopt": "채택 (S1 필터 제거를 c3에 쓴다)",
+        "keep": "채택하지 않음 (V0'의 예산을 유지)",
+        "no_trust": "판단하지 않음 (V0'가 귀무 전제를 못 채움)",
+    }[verdict.verdict]
+    lines = [
+        "# 측정 V0'·V1: 새 기준과 S1 필터 제거 (ADR-062, v2.5 단계 8a)",
+        "",
+        "> 공간 v5, 원시 N, 실제 수준의 합성 거래대금에서 심은 알파가 검증기 규칙(ADR-042)까지 통과한 비율이다.",
+        "> 성과 주장이 아니다. 조건과 읽는 법은 측정 전에 ADR-062로 등록했다. V0'는 앞의 두 측정과 비교하지 않는다.",
+        "",
+        f"- 시작 N(고정, 원시 판정 수): {sum(start_n.values())} ({dict(start_n)})",
+        f"- 알파 강도(오라클 z에 맞춘 값): {dict(strengths)}",
+        "- 배치당 시간: "
+        + ", ".join(f"{k} {'-' if v is None else f'{v:.1f}초'}" for k, v in seconds_per_batch.items()),
+        f"- 배치 수: V0' {len(v0p)}, V1 {len(v1)}",
+        f"- **V1 채택 판정(결정 8): {label}** — {verdict.detail}",
+        f"- 짝 비교(규칙 계열 4조건): V1만 회수 {verdict.gained}, V0'만 회수 {verdict.lost}, "
+        f"정확 McNemar 단측 p = {verdict.p_value:.4f} (기준 {MCNEMAR_ALPHA})",
+        "- 오라클 대비 회수율(4조건 합): "
+        + " → ".join("-" if r is None else f"{r:.3f}" for r in (verdict.relative_v0p, verdict.relative_v1))
+        + f" (기준: +{ORACLE_GAIN} 이상)",
+        "",
+        "## 귀무 (결정 7: 최종 단계의 반복 단위가 전제다. 후보 단계는 보고만 한다)",
+        "",
+        "| 실행 | 귀무 셀 | 반복 | 후보가 나온 반복 | Wilson 95% 상한 | 검증기까지 통과한 반복 | Wilson 95% 상한 |"
+        " 전제 | 배치 | 후보 배치 | 통과 배치 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    rule_families = [PAIRS[alpha][0] for alpha in CRITERION_ALPHAS]
+    for name, rows, families in (("V0'", v0p, None), ("V0' (규칙 계열만)", v0p, rule_families), ("V1", v1, None)):
+        h = null_hits(rows, families)
+        cells = len({r["family"] for r in rows if r.get("alpha") == "none"} if families is None else set(families))
+        upper = [
+            wilson(k / h.reps, h.reps)[1] if h.reps else float("nan") for k in (h.candidate_reps, h.validated_reps)
+        ]
+        lines.append(
+            f"| {name} | {cells} | {h.reps} | {h.candidate_reps} | {upper[0]:.3f} | {h.validated_reps} | "
+            f"{upper[1]:.3f} | {'충족' if h.trusted else '불충족'} | {h.batches} | {h.candidate_batches} | "
+            f"{h.validated_batches} |"
+        )
+    lines += ["", "## 짝 비교 (같은 알파·z·반복 번호는 같은 시장이다)", ""]
+    lines += ["| 알파 | z | 계열 | 둘 다 회수 | V0'만 | V1만 | 둘 다 아님 |", "|---|---|---|---|---|---|---|"]
+    for (alpha, z, family), (both, only_a, only_b, neither) in paired_counts(v0p, v1).items():
+        lines.append(f"| {alpha} | {z:g} | {family} | {both} | {only_a} | {only_b} | {neither} |")
+    lines += ["", "## 오라클 (비용 없는 상한. 이 측정 안에서만 비교한다)", ""]
+    lines += [
+        "| 알파 | z | 반복 | 오라클 통과 | 통과율 | 계열 | V0' 회수 | V1 회수 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    rates = oracle_rates(v0p)
+    hit0, hit1 = recovery(v0p), recovery(v1)
+    for cond in criterion_conditions():
+        n, ok = rates.get((cond.alpha, cond.z), (0, 0))
+        key = (cond.alpha, cond.z, cond.role, cond.family)
+        got = [str(t[key].recovered) if key in t else "-" for t in (hit0, hit1)]
+        share = f"{ok / n:.3f}" if n else "-"
+        lines.append(f"| {cond.alpha} | {cond.z:g} | {n} | {ok} | {share} | {cond.family} | {got[0]} | {got[1]} |")
+    for title, rows in (("V0'", v0p), ("V1", v1)):
+        lines += ["", f"## {title}: 회수율과 단계별 통과 수", "", *_table(rows, raw_column=False)]
+    lines += ["", "## ADR-056의 기준으로 읽으면 (비교용. 판정에 쓰지 않는다)", ""]
+    lines += ["| 실행 | 알파 | z | 계열 | 회수율 | 기준 |", "|---|---|---|---|---|---|"]
+    for title, table in (("V0'", hit0), ("V1", hit1)):
+        for cond in criterion_conditions():
+            cell = table.get((cond.alpha, cond.z, cond.role, cond.family))
+            rate = "-" if cell is None else f"{cell.rate:.3f}"
+            lines.append(f"| {title} | {cond.alpha} | {cond.z:g} | {cond.family} | {rate} | {THRESHOLDS[cond.z]} |")
+    lines += [
+        "",
+        "## 읽는 법",
+        "- 단계는 누적이다. `candidate`는 결합 기준(원시 N)을 넘은 배치, `validated`는 검증기 규칙까지 통과한 배치다.",
+        "- V1은 S0을 통과한 S1 후보 전부를 S2로 보낸다. 모델 셀(combo, ridge)은 V0'에서만 잰다(V1에서 같은 결과다).",
+        "- 귀무(`none`) 행의 `candidate`가 거짓 후보, `validated`가 거짓 통과다. 한 반복의 귀무 셀은 같은 시장을 쓴다.",
+        "- 원천 구간의 폭락일이 블록 재표집으로 되풀이돼 검증기의 PSR·H0 탈락에 섞였을 수 있다(미확인, ADR-062).",
+        "- 결과를 본 뒤 조건을 바꾸지 않는다(ADR-062).",
+    ]
+    return "\n".join(lines) + "\n"

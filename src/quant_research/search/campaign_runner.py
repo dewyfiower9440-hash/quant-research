@@ -67,6 +67,7 @@ from quant_research.strategy.space import (
     INFEASIBLE_V3,
     SPACE_V3_SUFFIX,
     SPACE_V4_SUFFIX,
+    SPACE_V5_SUFFIX,
     Point,
     Space,
     build_point,
@@ -112,8 +113,8 @@ class CampaignConfig:
     n_rule: NRule = "raw"  # ADR-058 re-examination: "cell" counts cell pairs, not every judged S3
 
     def __post_init__(self) -> None:
-        if self.space_version not in (2, 3, 4):
-            raise ValueError(f"space_version must be 2, 3 or 4, got {self.space_version}")
+        if self.space_version not in (2, 3, 4, 5):  # 5: ADR-061 (`.../v5`)
+            raise ValueError(f"space_version must be 2, 3, 4 or 5, got {self.space_version}")
         if self.n_rule not in ("raw", "cell"):
             raise ValueError(f"n_rule must be 'raw' or 'cell', got {self.n_rule!r}")
 
@@ -132,7 +133,7 @@ def space_name(cell: Cell, version: int) -> str:
     """The registered space of a cell under a space version (model cells exist from version 3 on)."""
     if version < 3 and cell.family in MODEL_FAMILIES:
         raise ValueError(f"{cell.key}: model cells need space version 3 or later (ADR-053)")
-    return cell.space + {3: SPACE_V3_SUFFIX, 4: SPACE_V4_SUFFIX}.get(version, "")
+    return cell.space + {3: SPACE_V3_SUFFIX, 4: SPACE_V4_SUFFIX, 5: SPACE_V5_SUFFIX}.get(version, "")
 
 
 MODEL_VALIDATION_SHARE = 0.25  # the last quarter of selection: where a model cell's points compete

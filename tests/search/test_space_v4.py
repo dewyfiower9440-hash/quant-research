@@ -118,4 +118,4 @@ def test_a_version_4_campaign_keeps_the_rules_of_version_3() -> None:
     assert SplitRule.of(4) == SplitRule.of(3) != SplitRule.of(2)
     assert CampaignConfig(space_version=4).identity()["space_version"] == 4
     with pytest.raises(ValueError, match="space_version"):
-        CampaignConfig(space_version=5)
+        CampaignConfig(space_version=6)

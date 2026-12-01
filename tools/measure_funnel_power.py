@@ -24,7 +24,14 @@ same N snapshot and alpha strengths). Such a run prints batch counts, failures a
 written when both state files hold their whole registered design (the after run given `--before-state`, or
 `--report-only --state <after> --before-state <before>`), to `<state>.md` unless `--report` says otherwise.
 A command line that is none of the registered runs is refused; `--trial` runs it anyway, on a state file
-of its own, without a report and without pass counts."""
+of its own, without a report and without pass counts.
+
+ADR-062 (V0' and V1, seed 58, space version 5, raw N, the base panel's median quote volume per symbol):
+`--funnel v0p --null --seed 58 --state .../funnel-power-3-v0p.jsonl` first (it fixes the setup), then
+`--funnel v1 --null --seed 58 --state .../funnel-power-3-v1.jsonl --setup .../funnel-power-3-v0p.setup.json`
+(V1 sends every S0-passing candidate to S2 and refuses to start without V0''s setup). The report is written
+when both state files hold their whole design: by `--funnel v0p --report-only --state <v0p> --v1-state <v1>`,
+or at the end of a V0' call that was given `--v1-state`."""
 
 from __future__ import annotations
 
@@ -71,14 +78,20 @@ def main() -> int:
     ap.add_argument("--state", type=Path, default=None)
     ap.add_argument("--report", type=Path, default=None)
     ap.add_argument("--null-reps", type=int, default=None, help="replications of the null (default: --reps)")
-    ap.add_argument("--space-version", type=int, choices=(3, 4), default=3)
+    ap.add_argument(
+        "--space-version", type=int, choices=(3, 4, 5), default=None, help="default: 5 with --funnel, else 3"
+    )
+    ap.add_argument("--funnel", choices=("v0p", "v1"), default=None, help="a run of ADR-062 (V0' or V1)")
+    ap.add_argument("--v1-state", type=Path, default=None, help="rows of the V1 run, for the ADR-062 report")
     ap.add_argument("--n-rule", choices=("raw", "cell"), default="raw")
     ap.add_argument("--only-criterion", action="store_true", help="only the cells the branch reads (ADR-060)")
     ap.add_argument("--setup", type=Path, default=None, help="setup file shared by two runs (ADR-060)")
     ap.add_argument("--before-state", type=Path, default=None, help="rows of the before run, for the report")
-    ap.add_argument("--report-only", action="store_true", help="write the ADR-060 report, run nothing")
+    ap.add_argument("--report-only", action="store_true", help="write the ADR-060 / ADR-062 report, run nothing")
     ap.add_argument("--trial", action="store_true", help="an unregistered run: no report, no pass counts")
     a = ap.parse_args()
+    if a.space_version is None:  # a trial of an ADR-062 run is a v5 run unless it says otherwise
+        a.space_version = 3 if a.funnel is None else 5
     os.environ.setdefault("POLARS_MAX_THREADS", "2")
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
 
@@ -108,6 +121,8 @@ def main() -> int:
     from quant_research.strategy.space import build_point, space_of
     from quant_research.validator.funnel_power import (
         NULL_REPS_REMEASURE,
+        PAIRED_KINDS,
+        PAIRED_NULL_REPS,
         REPS,
         VARIANTS,
         Condition,
@@ -120,11 +135,18 @@ def main() -> int:
         null_conditions,
         oracle_passes,
         oracle_tail,
+        paired_conditions,
+        paired_null_conditions,
+        paired_report_problems,
+        paired_run_kind,
+        paired_variant,
         render,
+        render_paired,
         render_remeasure,
         report_problems,
         row_of,
         run_kind,
+        v1_setup_problem,
         variant_problem,
     )
     from quant_research.validator.null_pipeline import (
@@ -132,6 +154,7 @@ def main() -> int:
         calibrate_strength,
         holdout_evaluation,
         hourly_closes,
+        median_quote_volume,
         parse_alpha,
         synthetic_panel,
     )
@@ -149,8 +172,28 @@ def main() -> int:
     rows = read_rows(state_path)
     setup: dict[str, object] = json.loads(setup_path.read_text(encoding="utf-8")) if setup_path.exists() else {}
     kind: RunKind
-    if a.report_only:  # the report of ADR-060 from finished files: the variant is the after run's, not a flag
-        kind, seed = "after", int(cast(int, cast(Mapping[str, object], setup.get("design", {})).get("seed", -1)))
+    if a.report_only:  # a report from finished files: the variant is the first run's (after / V0'), not a flag
+        kind = "after" if a.funnel is None else "v0p"
+        seed = int(cast(int, cast(Mapping[str, object], setup.get("design", {})).get("seed", -1)))
+    elif a.funnel is not None:  # ADR-062
+        try:
+            kind = paired_run_kind(
+                funnel=a.funnel,
+                space_version=a.space_version,
+                n_rule=a.n_rule,
+                only_criterion=a.only_criterion,
+                seed=a.seed,
+                reps=a.reps,
+                null_reps=a.null_reps,
+                zs=zs,
+                setup_given=a.setup is not None,
+                trial=a.trial,
+            )
+        except ValueError as e:
+            raise SystemExit(str(e)) from e
+        seed = a.seed
+        if kind == "v1" and (why_not := v1_setup_problem(setup)) is not None:  # decision 3: V1 only reads it
+            raise SystemExit(f"{setup_path}: {why_not}")
     else:
         try:
             kind = run_kind(
@@ -170,12 +213,21 @@ def main() -> int:
         seed = a.seed
     version, rule_name = VARIANTS.get(kind, (a.space_version, a.n_rule))
     variant: dict[str, object] = {"space_version": version, "n_rule": rule_name}
+    if kind in PAIRED_KINDS:
+        version, rule_name = cast(int, paired_variant(kind)["space_version"]), str(paired_variant(kind)["n_rule"])
+        variant = paired_variant(kind)
+    elif a.funnel is not None:  # a trial of an ADR-062 run: its funnel is part of what the rows are
+        variant["funnel"] = a.funnel
     if kind == "trial":  # marked on every row: a trial never shares a state file with a registered run
         variant["trial"] = True
     if (why := variant_problem(rows, kind, variant)) is not None:  # ADR-060 decision 5: never a mixed file
         raise SystemExit(f"{state_path}: {why}; use another --state")
     reps = a.reps or REPS
     null_reps = a.null_reps or (NULL_REPS_REMEASURE if kind == "after" else reps)
+    if kind in PAIRED_KINDS:
+        null_reps = PAIRED_NULL_REPS
+    # ADR-062 decision 1: V1 sends every S0-passing candidate to S2 (as a model cell always does)
+    top_k, promote_rate = (S1_COUNT, 1.0) if a.funnel == "v1" else (TOP_K, PROMOTE_RATE)
     # outside the repository while the measurement runs: a rewritten tracked file would void the gate evidence.
     # ADR-060 decision 1: a run of the re-measurement never writes the first measurement's report
     report = a.report or state_path.with_suffix(".md")  # (the first measurement's default is its funnel-power.md)
@@ -189,6 +241,8 @@ def main() -> int:
         "base": [list(BASE_FROM), list(BASE_TO)],
         "budget": [S1_COUNT, TOP_K, PROMOTE_RATE],
     }
+    if a.funnel is not None:  # one setup for V0' and V1: the budget above is V0''s, V1 differs by its kind only
+        design |= {"measurement": "adr-062", "quote_volume": "base panel, median per symbol"}
     if setup and setup.get("design") != design:
         raise SystemExit(
             f"{setup_path} was fixed with another design or seed: {setup.get('design')} != {design}; "
@@ -197,6 +251,7 @@ def main() -> int:
     setup["design"] = design
     deadline = time.monotonic() + a.max_minutes * 60.0
     before_rows = [] if a.before_state is None else read_rows(a.before_state)
+    v1_rows = [] if a.v1_state is None else read_rows(a.v1_state)
 
     def write_report() -> None:
         fixed_n = {str(k): int(v) for k, v in cast(Mapping[str, int], setup["start_n"]).items()}
@@ -212,6 +267,31 @@ def main() -> int:
         )
         report.write_bytes(text.encode("utf-8"))
 
+    def write_paired() -> None:
+        fixed_n = {str(k): int(v) for k, v in cast(Mapping[str, int], setup["start_n"]).items()}
+        fixed = {str(k): float(v) for k, v in cast(Mapping[str, float], setup.get("strengths", {})).items()}
+
+        def pace(some: list[dict[str, object]]) -> float | None:
+            took = [float(cast(float, r["seconds"])) for r in some if r.get("seconds") is not None]
+            return sum(took) / len(took) if took else None
+
+        text = render_paired(
+            rows,
+            v1_rows,
+            start_n=fixed_n,
+            strengths=fixed,
+            seconds_per_batch={"V0'": pace(rows), "V1": pace(v1_rows)},
+        )
+        report.write_bytes(text.encode("utf-8"))
+
+    if a.report_only and a.funnel is not None:  # ADR-062 decision 9: both runs whole, or no table
+        if "quote_volume" not in setup:
+            raise SystemExit(f"{setup_path} has no ADR-062 setup (quote_volume): nothing to report")
+        if waiting := paired_report_problems(rows, v1_rows, seed=seed):
+            raise SystemExit("the report of ADR-062 is not written yet: " + "; ".join(waiting))
+        write_paired()
+        print(json.dumps({"report": str(report), "v0p": len(rows), "v1": len(v1_rows)}))
+        return 0
     if a.report_only:
         if "start_pairs" not in setup:
             raise SystemExit(f"{setup_path} has no ADR-060 setup (start_pairs): nothing to report")
@@ -251,6 +331,11 @@ def main() -> int:
     finally:
         catalog.close()
     closes = hourly_closes(base)[2]
+    if a.funnel is not None and "quote_volume" not in setup:  # ADR-061 addendum: fixed with the setup
+        setup["quote_volume"] = median_quote_volume(base)
+    volumes: dict[str, float] | None = None
+    if a.funnel is not None:
+        volumes = {str(k): float(v) for k, v in cast(Mapping[str, float], setup["quote_volume"]).items()}
 
     # ---- fixed at the first start: the N of the bar (decision 7), the symbols, the alpha strengths
     if "start_n" not in setup:
@@ -269,6 +354,8 @@ def main() -> int:
     start_pairs = frozenset(str(k) for k in cast(list[str], setup.get("start_pairs", [])))
     strengths = {str(k): float(v) for k, v in cast(Mapping[str, float], setup.get("strengths", {})).items()}
     wanted = criterion_conditions(zs) if a.only_criterion else conditions(zs)
+    if a.funnel is not None:
+        wanted = paired_conditions(cast(RunKind, a.funnel), zs)
     for alpha, z in dict.fromkeys((c.alpha, c.z) for c in wanted):
         key = f"{alpha}:{z:g}"
         if key not in strengths:
@@ -287,8 +374,8 @@ def main() -> int:
     config = CampaignConfig(
         seed=a.seed,
         s1_count=S1_COUNT,
-        top_k=TOP_K,
-        promote_rate=PROMOTE_RATE,
+        top_k=top_k,
+        promote_rate=promote_rate,
         s3_top=1,
         s3_random_rate=0.0,
         space_version=version,
@@ -307,13 +394,14 @@ def main() -> int:
         )
 
     def holdout(spec: SyntheticSpec, seed: int, latency_ns: int | None = None) -> Panel:
-        panel = synthetic_panel(base, spec, seed=seed, inputs=True, latency_ns=latency_ns)
+        panel = synthetic_panel(base, spec, seed=seed, inputs=True, latency_ns=latency_ns, quote_volume=volumes)
         grid = sorted(set(panel.frame["decision_ns"].to_list()))
         return slice_panel(panel, int(grid[0]) + warm, int(grid[-1]) - DAY_NS, warmup_ns=warm)
 
     groups: list[tuple[str, float, list[Condition]]] = []
     if a.null:
-        groups.append(("none", 0.0, null_conditions()))
+        nulls = null_conditions() if a.funnel is None else paired_null_conditions(cast(RunKind, a.funnel))
+        groups.append(("none", 0.0, nulls))
     for alpha, z in dict.fromkeys((c.alpha, c.z) for c in wanted):
         groups.append((alpha, z, [c for c in wanted if (c.alpha, c.z) == (alpha, z)]))
 
@@ -332,7 +420,9 @@ def main() -> int:
         confirmed: list[np.ndarray] = []
         planted = kind != "first" and alpha != "none"
         for i, (w, (sel, conf)) in enumerate(SHAPES.items()):
-            full = synthetic_panel(base, spec_of(WARMUP_DAYS + sel + conf), seed=seed + i, inputs=True)
+            full = synthetic_panel(
+                base, spec_of(WARMUP_DAYS + sel + conf), seed=seed + i, inputs=True, quote_volume=volumes
+            )
             markets[w] = market(full, sel)
             if planted:
                 confirmed.append(oracle_tail(parse_alpha(alpha), hourly_closes(full)[2], conf))
@@ -343,7 +433,7 @@ def main() -> int:
         if planted:  # the same for every cell of the replication: the bar of a batch with nothing judged yet
             joined = np.concatenate(confirmed)
             n_bar = (len(start_pairs) if rule_name == "cell" else sum(start_n.values())) + 2
-            held = synthetic_panel(base, hold_spec, seed=seed + 7, inputs=True)
+            held = synthetic_panel(base, hold_spec, seed=seed + 7, inputs=True, quote_volume=volumes)
             oracle = oracle_passes(
                 joined,
                 oracle_tail(parse_alpha(alpha), hourly_closes(held)[2], HOLDOUT_DAYS),
@@ -462,6 +552,13 @@ def main() -> int:
             render(rows, start_n=start_n, strengths=strengths, seconds_per_batch=per_batch).encode("utf-8")
         )
         written = str(report)
+    elif kind == "v0p":  # ADR-062 decision 9: the table only when both runs hold their whole design
+        waiting = paired_report_problems(rows, v1_rows, seed=seed)
+        if not waiting:
+            write_paired()
+            written = str(report)
+    elif kind == "v1":
+        waiting = ["the report of ADR-062 is written by --funnel v0p --report-only with --v1-state"]
     elif kind == "after":  # ADR-060 decision 9: the table only when both runs hold their whole design
         waiting = report_problems(rows, before_rows, seed=seed)
         if not waiting:

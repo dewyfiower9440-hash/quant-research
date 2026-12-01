@@ -12,7 +12,8 @@ null market the share with >= 1 pass is the end-to-end FWER (ADR-022 target 0.05
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+import zlib
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, cast, get_args
 
@@ -315,6 +316,17 @@ def null_inputs(
     return pl.concat(premium), pl.concat(funding)
 
 
+def median_quote_volume(base: Panel) -> dict[str, float]:
+    """ADR-061 addendum: every symbol's median quote volume per bar of a real panel, for `synthetic_panel`'s
+    `quote_volume`. A symbol without a positive median is an error here, before anything is fixed in a setup."""
+    medians = base.frame.group_by("symbol").agg(pl.col("quote_volume").median().alias("qv")).sort("symbol")
+    out = {str(s): float(v) if v is not None else math.nan for s, v in medians.iter_rows()}
+    bad = sorted(s for s, v in out.items() if not (math.isfinite(v) and v > 0))
+    if bad:
+        raise ValueError(f"no positive median quote volume for {len(bad)} symbols, e.g. {bad[:5]}")
+    return out
+
+
 def synthetic_panel(
     base: Panel,
     spec: SyntheticSpec,
@@ -323,12 +335,20 @@ def synthetic_panel(
     start_price: float = 100.0,
     latency_ns: int | None = None,
     inputs: bool = False,
+    quote_volume: Mapping[str, float] | None = None,
 ) -> Panel:
     """A panel on the SAME decision grid as `base`, rebuilt from synthetic hourly bars (one bar = one hour).
     The same seed gives the same synthetic market at any `latency_ns` (the lag stress re-assembles it).
     `inputs`: also premium bars and funding settlements that are independent of the returns (`null_inputs`), from
-    a random stream of their own, so the price market of a seed is the same with and without them."""
+    a random stream of their own, so the price market of a seed is the same with and without them.
+    `quote_volume` (ADR-061 addendum): every symbol's constant quote volume per bar, e.g. its real median. Without
+    it a symbol gets 1,000 x (its position + 1) as it always did; that is hundreds of times below a real market
+    and inflates the impact cost of every trade."""
     symbols, grid, closes = hourly_closes(base)
+    if quote_volume is not None:
+        bad = [s for s in symbols if not (math.isfinite(quote_volume.get(s, math.nan)) and quote_volume[s] > 0)]
+        if bad:
+            raise ValueError(f"quote_volume needs a positive value for every symbol; missing or invalid: {bad[:5]}")
     # The synthetic decisions are made without a decision delay (cfg below). The base grid carries the base's delay
     # (one minute by default); kept, every synthetic bar became available a minute AFTER the decision that should
     # see it, so a decision saw the bar before the last one and was filled a whole bar later (ADR-056 review).
@@ -353,7 +373,9 @@ def synthetic_panel(
                     "low": np.minimum(p, nxt) * 0.9995,
                     "close": nxt,
                     "volume": np.full(len(grid), 10.0),
-                    "quote_volume": np.full(len(grid), 1_000.0 * (j + 1)),
+                    "quote_volume": np.full(
+                        len(grid), 1_000.0 * (j + 1) if quote_volume is None else float(quote_volume[s])
+                    ),
                     "available_ns": grid - tf + tf,  # available at the decision
                 }
             )
@@ -370,6 +392,9 @@ def synthetic_panel(
     )
     # the synthetic spec is part of the data identity (a reused S1 result must come from the same market)
     tag = f"synthetic:{spec.alpha}:{spec.strength}:{spec.block_len}:{spec.null}:{spec.hours}"
+    if quote_volume is not None:  # another market for the cost model: never the cached result of the old one
+        volumes = ",".join(f"{s}={float(quote_volume[s])!r}" for s in symbols)
+        tag += f":qv{zlib.crc32(volumes.encode('utf-8')):08x}"
     files = [(tag + (":inputs" if inputs else ""), seed)]
     return Panel(frame, settlements(funding, None), files, cfg, evaluate_from_ns=base.evaluate_from_ns)
 

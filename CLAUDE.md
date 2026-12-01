@@ -33,6 +33,12 @@ Stack: Python (uv)
   group's best judgment can be a candidate), `validator/funnel_power.py` + `tools/measure_funnel_power.py` (the
   funnel power measurement; registered runs only, `--trial` for anything else; no pass counts before both state
   files are whole). `tools/run_campaign.py` has no v4 / cell option yet
+- v2.5 step 8a, second round (ADR-061, ADR-062): `strategy/space.py` (`SPACES_V5` = `.../v5`: `equal_capped` in place
+  of `equal`, cross-sectional families long-short only; `DIRECTIONAL_SPACES` = `<family>~long@tf/v5`, closed in
+  campaigns until the residual SR of ADR-057 exists), `validator/null_pipeline.py` (`synthetic_panel(...,
+  quote_volume=)`, `median_quote_volume`), `validator/funnel_power.py` (runs `v0p` / `v1`, exact McNemar, `adoption`),
+  `tools/measure_funnel_power.py --funnel v0p|v1` (seed 58; V1 needs V0''s `--setup`; report by `--funnel v0p --report-only --v1-state`
+  once both state files are whole)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -110,4 +116,6 @@ Stack: Python (uv)
 - structlog's JSON tracebacks print frame locals by default → `configure_logging(show_locals=False)` wherever locals can hold holdout results (the validator) (2026-11-22)
 - The synthetic panels of `validator/null_pipeline.py` repeat their last closes (the final decisions have no new bar): a tail slice of returns ended on two zero bars → cut windows with `funnel_power.oracle_tail` (it drops the dead tail), not `[-days:]` (2026-11-26)
 - A measurement tool that decides "complete" from the row count of its state file wrote its report early when a run was split across calls → decide from the set of keys the registered design names (`funnel_power.report_problems`) (2026-11-26)
+- The synthetic panels fixed a symbol's daily quote volume at 1,000-100,000 (real medians: 12 million and up), so the impact term made every trade cost 20-56 bp instead of 8 → pass `quote_volume=` (real medians) to `synthetic_panel`; compare a harness's cost per traded notional with the real campaigns' trials before reading its results (2026-11-27)
+- A lint run cut off by a dying session left `.ruff_cache` broken (`wrong package cache for file`, 133 false errors) → `uv run ruff clean`, then lint again (2026-11-27)
 - Background shells in a Claude Code session are killed when the whole system runs low on memory (bulk funding download stopped at 280/632) → run long jobs in the foreground (20 min per call, resumable tools) or register a scheduled task (`tools/register_campaign_task.ps1`, user-run) (2026-11-21)
