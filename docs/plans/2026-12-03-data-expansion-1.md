@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: data-x1
 ---
 
@@ -136,7 +136,7 @@ external, Upbit 분봉 백필, D0 job)에 붙여 **구현과 테스트까지** �
   검증: `Invoke-Pester -Path tests/powershell`(게이트·CI 밖).
 - [x] 7. 리뷰·게이트: code-reviewer 1회, CONFIRMED high/medium만 반영(반영분만 재리뷰). 선언 게이트를 그대로 포그라운드로
   실행. (리뷰 보고 뒤 승인이 풀리면 `task:data-x1` 첫 줄을 요청한다.)
-- [ ] 8. 커밋·push: `/commit`으로 논리 단위 커밋, `git push origin main`, CI(`event == push`, `workflowName == ci`) 끝까지,
+- [x] 8. 커밋·push: `/commit`으로 논리 단위 커밋, `git push origin main`, CI(`event == push`, `workflowName == ci`) 끝까지,
   `git fsck --no-dangling`, `git rev-parse HEAD` == `origin/main`. 계획 닫기(`status: done`)는 마지막 편집.
 
 ## 위험
