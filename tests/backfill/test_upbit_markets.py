@@ -7,11 +7,13 @@ import pytest
 
 from quant_research.backfill.upbit_markets import (
     BACKFILL_MARKETS,
+    D0_MAX_WAIT_S,
     D0_UPBIT_SEC_LOCK,
     D0_UPBIT_SEC_STALE_S,
     MAX_SHARED_RATE,
     check_rate,
     d0_seconds_busy,
+    d0_wait_gives_up,
     krw_listed,
     long_term_value,
     select_backfill_markets,
@@ -83,3 +85,17 @@ def test_a_fresh_d0_lock_holds_the_backfill_and_a_stale_or_missing_one_does_not(
 def test_the_d0_lock_rule_matches_d0() -> None:
     assert STALE_LOCK_S["upbit-sec"] == D0_UPBIT_SEC_STALE_S
     assert D0_UPBIT_SEC_LOCK == ("_state", "locks", "upbit-sec.lock")  # quant_research.d0.store.job_lock
+
+
+def test_the_d0_wait_is_capped_so_an_unreadable_lock_cannot_hold_the_backfill_forever() -> None:
+    # data-x1 defect: an OSError on the lock counts as busy, so the old loop could wait without end
+    assert D0_MAX_WAIT_S == 1800.0
+    assert not d0_wait_gives_up(started_s=100.0, now_s=100.0)
+    assert not d0_wait_gives_up(started_s=100.0, now_s=100.0 + D0_MAX_WAIT_S - 0.001)
+    assert d0_wait_gives_up(started_s=100.0, now_s=100.0 + D0_MAX_WAIT_S)
+    assert d0_wait_gives_up(started_s=0.0, now_s=10.0, max_wait_s=5.0)
+
+
+def test_the_d0_wait_cap_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="max_wait_s"):
+        d0_wait_gives_up(started_s=0.0, now_s=0.0, max_wait_s=0.0)

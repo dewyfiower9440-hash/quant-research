@@ -11,10 +11,13 @@ Safety (same pattern as the bulk download, ADR-014):
 - single instance (`run/upbit-backfill.lock`, exit 2), one request at a time at <= --rate per second;
 - the candle request group is shared with D0's seconds candles: --rate is at most 4 per second (exit 1 above),
   and no request is sent while D0's `upbit-sec` lock (<d0 root>/_state/locks/upbit-sec.lock) is fresh;
+  a wait for that lock longer than D0_MAX_WAIT_S (1800 s) warns and stops the run (exit 6): a lock that cannot
+  be read counts as busy, and a stuck lock must not hold the backfill forever; a rerun resumes;
 - an Upbit 418 (IP block) stops the run at once (exit 5): the live collectors share the IP;
 - before every page: SSD thermal state + free disk / RAM / own memory gate; a stop exits 3, rerun resumes;
 - progress in `run/upbit-backfill.progress.json`; a complete run writes `bulk/upbit-candles-complete.json`.
-Exit codes: 0 complete, 1 error, 2 already running, 3 paused by a gate, 4 pilot limit reached, 5 Upbit 418.
+Exit codes: 0 complete, 1 error, 2 already running, 3 paused by a gate, 4 pilot limit reached, 5 Upbit 418,
+6 D0's seconds-candle lock held longer than D0_MAX_WAIT_S.
 """
 
 from __future__ import annotations
@@ -33,12 +36,16 @@ from typing import cast
 
 import httpx
 
-EXIT_OK, EXIT_ERROR, EXIT_RUNNING, EXIT_PAUSED, EXIT_PILOT, EXIT_BLOCKED = 0, 1, 2, 3, 4, 5
+EXIT_OK, EXIT_ERROR, EXIT_RUNNING, EXIT_PAUSED, EXIT_PILOT, EXIT_BLOCKED, EXIT_D0_BUSY = 0, 1, 2, 3, 4, 5, 6
 MIN_NS = 60 * 10**9
 
 
 class UpbitBlockedError(Exception):
     """HTTP 418 from Upbit: stop the backfill instead of retrying into a longer block."""
+
+
+class D0BusyError(Exception):
+    """D0's seconds-candle lock stayed busy (or unreadable) longer than the wait cap."""
 
 
 async def _raise_on_418(response: httpx.Response) -> None:
@@ -78,11 +85,13 @@ def main() -> int:
     from quant_research.backfill.upbit_candles import DATASET, CandleStore, backfill_market
     from quant_research.backfill.upbit_markets import (
         BACKFILL_MARKETS,
+        D0_MAX_WAIT_S,
         D0_UPBIT_SEC_LOCK,
         D0_WAIT_S,
         LONG_VALUE_DAYS,
         check_rate,
         d0_seconds_busy,
+        d0_wait_gives_up,
         krw_listed,
         long_term_value,
         select_backfill_markets,
@@ -149,6 +158,7 @@ def main() -> int:
             async def throttle() -> None:
                 """At most `rate` requests per second, and none while D0's seconds-candle job holds its lock."""
                 nonlocal last
+                waiting_since = time.monotonic()
                 while True:
                     try:
                         text: str | None = d0_lock.read_text(encoding="utf-8")
@@ -159,6 +169,8 @@ def main() -> int:
                         text, mtime = None, time.time_ns()
                     if not d0_seconds_busy(text, mtime, now_ns=time.time_ns()):
                         break
+                    if d0_wait_gives_up(started_s=waiting_since, now_s=time.monotonic()):
+                        raise D0BusyError(f"{d0_lock} busy or unreadable for {D0_MAX_WAIT_S:.0f} s")
                     await asyncio.sleep(D0_WAIT_S)
                 wait = last + interval - time.monotonic()
                 if wait > 0:
@@ -258,6 +270,10 @@ def main() -> int:
     except UpbitBlockedError as e:
         log(f"BLOCKED {e}; stopped to protect the live collectors; rerun later resumes")
         exit_code = EXIT_BLOCKED
+        return exit_code
+    except D0BusyError as e:
+        log(f"WARN D0 BUSY {e}; stopped without waiting further; rerun later resumes")
+        exit_code = EXIT_D0_BUSY
         return exit_code
     except Exception:
         # pythonw has no console: record the traceback before it is lost, then let it propagate

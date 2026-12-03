@@ -25,6 +25,7 @@ MAX_SHARED_RATE = 4.0  # requests per second: 10 per IP for the group, minus D0'
 D0_UPBIT_SEC_LOCK = ("_state", "locks", "upbit-sec.lock")  # under the D0 root (quant_research.d0.store.job_lock)
 D0_UPBIT_SEC_STALE_S = STALE_LOCK_S["upbit-sec"]
 D0_WAIT_S = 5.0
+D0_MAX_WAIT_S = 1800.0  # 3 x D0's 600 s run budget: longer means a lock that cannot be judged, not a running job
 
 
 def krw_listed(market_all: object) -> list[str]:
@@ -85,3 +86,12 @@ def d0_seconds_busy(
     if first and first[0].isdigit():
         held_ns = int(first[0])
     return (now_ns - held_ns) / 1e9 < stale_after_s
+
+
+def d0_wait_gives_up(*, started_s: float, now_s: float, max_wait_s: float = D0_MAX_WAIT_S) -> bool:
+    """Whether the backfill stops waiting for D0's seconds-candle lock: it has waited `max_wait_s` or longer since
+    `started_s` (monotonic seconds). An unreadable lock counts as busy, so without this cap the wait had no end
+    (data expansion 2, step 3); the tool then exits with its D0-busy code and a rerun resumes."""
+    if not (math.isfinite(max_wait_s) and max_wait_s > 0):
+        raise ValueError(f"max_wait_s must be a positive number of seconds, got {max_wait_s}")
+    return now_s - started_s >= max_wait_s
