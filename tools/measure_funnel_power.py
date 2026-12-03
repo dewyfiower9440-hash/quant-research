@@ -36,6 +36,7 @@ or at the end of a V0' call that was given `--v1-state`."""
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -146,6 +147,7 @@ def main() -> int:
         report_problems,
         row_of,
         run_kind,
+        save_setup,
         v1_setup_problem,
         variant_problem,
     )
@@ -170,7 +172,10 @@ def main() -> int:
     state_path = a.state or root / "run" / "funnel-power.jsonl"
     setup_path = a.setup or state_path.with_suffix(".setup.json")
     rows = read_rows(state_path)
-    setup: dict[str, object] = json.loads(setup_path.read_text(encoding="utf-8")) if setup_path.exists() else {}
+    loaded_setup: dict[str, object] | None = None  # what the file held when this run started (None: no file)
+    if setup_path.exists():
+        loaded_setup = json.loads(setup_path.read_text(encoding="utf-8"))
+    setup: dict[str, object] = copy.deepcopy(loaded_setup) if loaded_setup is not None else {}
     kind: RunKind
     if a.report_only:  # a report from finished files: the variant is the first run's (after / V0'), not a flag
         kind = "after" if a.funnel is None else "v0p"
@@ -369,7 +374,10 @@ def main() -> int:
                 block_len=BLOCK_DAYS,
             )
     setup["strengths"] = strengths
-    setup_path.write_text(json.dumps(setup, indent=1), encoding="utf-8")
+    try:  # written only when this run changed it; never by V1 (a restart leaves bytes and mtime alone)
+        save_setup(setup_path, setup, loaded=loaded_setup, kind=kind)
+    except ValueError as e:
+        raise SystemExit(f"{setup_path}: {e}") from e
 
     config = CampaignConfig(
         seed=a.seed,

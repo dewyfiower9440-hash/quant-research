@@ -2,14 +2,17 @@
 measured, how one batch is reduced to stage flags, the recovery table and the pre-registered branch.
 
 The I/O (synthetic markets, the campaign runner, the validator rule on a synthetic holdout) is in
-`tools/measure_funnel_power.py`."""
+`tools/measure_funnel_power.py`. The one writer here is `save_setup` (the rule of when a setup file may be written
+is kept beside the file write so that both are tested together)."""
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from pathlib import Path
 from typing import Literal, cast
 
 import numpy as np
@@ -810,6 +813,33 @@ def v1_setup_problem(setup: Mapping[str, object]) -> str | None:
     a setup of its own."""
     missing = [k for k in ("start_n", "symbols", "strengths", "quote_volume") if not setup.get(k)]
     return f"the setup of V0' is missing or has no {', '.join(missing)}: run --funnel v0p first" if missing else None
+
+
+def setup_changed(loaded: Mapping[str, object] | None, setup: Mapping[str, object]) -> bool:
+    """Whether the setup a run ends up with differs from the one it read (`loaded`: None when there was no file).
+    Compared as JSON values, so a tuple and the list it is written as are the same thing."""
+    return loaded is None or json.loads(json.dumps(setup)) != loaded
+
+
+def save_setup(path: Path, setup: Mapping[str, object], *, loaded: Mapping[str, object] | None, kind: RunKind) -> bool:
+    """The one place a setup file is written: only when the run changed it (True: written).
+
+    A run that only reads its setup (a restart, the second run of a pair) leaves the file as it is, bytes and
+    modification time: a setup shared by two runs is evidence of what both were measured against. V1 never
+    writes (ADR-062 decision 3: V0' fixes the setup, V1 reads it), so a V1 that would change it is refused
+    instead of measuring against values V0' never fixed.
+    """
+    if not setup_changed(loaded, setup):
+        return False
+    if kind == "v1":
+        before = loaded or {}
+        differs = sorted(k for k in {*before, *setup} if json.loads(json.dumps(setup.get(k))) != before.get(k))
+        raise ValueError(
+            f"V1 only reads the setup V0' fixed, and this run would change {', '.join(differs)}: "
+            "the setup file is not written; start V1 with the registered arguments on V0''s setup"
+        )
+    path.write_text(json.dumps(setup, indent=1), encoding="utf-8")
+    return True
 
 
 def paired_variant(kind: RunKind) -> dict[str, object]:
