@@ -6,7 +6,8 @@ Stack: Python (uv)
 - Install / sync: `uv sync`
 - Run: `uv run quant-research`
 - Test: `uv run pytest -q` (coverage gate 80%: `uv run pytest -q --cov -n 4`; four pytest-xdist workers since
-  2026-12-03: serial with coverage took 10 to 19 minutes on this PC, four workers about 3)
+  2026-12-03: serial with coverage took 10 to 19 minutes on this PC, four workers about 7 with coverage and
+  about 3 without)
 - Layout: `domain/` pure logic, `adapters/` I/O behind Protocols, `config.py` validated settings,
   `log.py` structlog setup, `errors.py` error hierarchy, `main.py` composition root
 - Lint + format: `uv run ruff check --fix . && uv run ruff format .`
