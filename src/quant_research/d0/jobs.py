@@ -186,7 +186,12 @@ def job_1h(run: Run) -> None:
 def _krw_markets(run: Run) -> list[str]:
     r = run.fetcher.get("upbit_market_all")
     body = r.body if isinstance(r.body, list) else []
-    return sorted(set(_names([item.get("market") for item in body if isinstance(item, dict)])))
+    raw = [item.get("market") for item in body if isinstance(item, dict)]
+    kept = sorted(set(_names(raw)))
+    dropped = len({m for m in raw if isinstance(m, str) and m.startswith("KRW-")} - set(kept))
+    if dropped:  # a KRW market D0 does not follow because of its name: say so (the count only, never the text)
+        log.warning("d0.upbit_names_dropped", n=dropped, kept=len(kept))
+    return kept
 
 
 def _names(value: Json) -> list[str]:
@@ -207,6 +212,7 @@ def select_upbit_targets(
     fixed: Sequence[str] = UPBIT_FIXED,
     window: int = UPBIT_SEEN_WINDOW,
     absent_runs: int = UPBIT_ABSENT_RUNS,
+    day: str | None = None,
 ) -> dict[str, Json]:
     """The markets the seconds candles follow (user decision 7, 2026-12-03): the fixed majors plus up to
     `n - len(fixed)` appended markets, and an appended market stays once it is in. Pure: the new `upbit-top` state.
@@ -215,7 +221,8 @@ def select_upbit_targets(
     lists now. A free slot goes to the market that was in the daily top `n` most often over the last `window`
     rankings (ties: today's rank, then name), so one loud day does not take a slot for good on its own merit
     alone once history exists. Only a market the exchange has not listed for `absent_runs` rankings in a row
-    gives its slot back (kept under `delisted`; the running count is `absent`). A market that is not listed
+    gives its slot back (kept under `delisted`; the running count is `absent`). With `day` (the UTC day of the
+    ranking) a day is counted once, however often it is ranked (`absent_day`). A market that is not listed
     now, fixed or appended, is left out of `markets` for this run and keeps its place.
 
     `markets` keeps its meaning and `at_ns` its key (set by the caller), so the collector outside the repository
@@ -225,7 +232,7 @@ def select_upbit_targets(
     core = list(fixed[:n])
     slots = n - len(core)
     history = (
-        [_names(day) for day in cast(list[Json], prev.get("seen"))]
+        [_names(ranking) for ranking in cast(list[Json], prev.get("seen"))]
         if prev and isinstance(prev.get("seen"), list)
         else []
     )
@@ -237,15 +244,19 @@ def select_upbit_targets(
     kept = [m for m in dict.fromkeys(kept) if m not in core][:slots]
     # One ranking without a market is not a delisting (a partial answer would hand a slot away for good): the
     # slot is given back only after `absent_runs` rankings in a row, and a market that is back starts at zero.
+    # A second ranking on a day that was already counted (a manual run, a delayed task right before the timed
+    # one) adds nothing: two rankings minutes apart would otherwise read one short outage as two absences.
     before = prev.get("absent") if prev else None
+    counted = prev.get("absent_day") if prev else None
+    step = 0 if day is not None and counted == day else 1
     missed = {m: _int(c) or 0 for m, c in before.items()} if isinstance(before, dict) else {}
-    absent = {m: missed.get(m, 0) + 1 for m in kept if m not in listed}
+    absent = {m: missed.get(m, 0) + step for m in kept if m not in listed}
     gone = [m for m in kept if absent.get(m, 0) >= absent_runs]
     sticky = [m for m in kept if m not in gone]
-    absent = {m: c for m, c in absent.items() if m not in gone}
+    absent = {m: c for m, c in absent.items() if m not in gone and c > 0}
     count: dict[str, int] = {}
-    for day in history:
-        for m in dict.fromkeys(day):
+    for ranking in history:
+        for m in dict.fromkeys(ranking):
             count[m] = count.get(m, 0) + 1
     today = {m: i for i, m in enumerate(ranked)}
     waiting = [m for m in count if m in listed and m not in core and m not in sticky]
@@ -260,6 +271,7 @@ def select_upbit_targets(
         "sticky": cast(list[Json], sticky),
         "seen": cast(list[Json], history),
         "absent": cast(dict[str, Json], absent),
+        "absent_day": day if step else counted,  # the last day whose ranking was counted
         "delisted": cast(list[Json], delisted),
     }
 
@@ -284,7 +296,7 @@ def rank_upbit_top(run: Run, n: int = UPBIT_TOP_N) -> list[str]:
                     values[m] = float(v)
         run.sleep(UPBIT_PACE_S)
     ranked = sorted(values, key=lambda m: (-values[m], m))
-    state = select_upbit_targets(prev, ranked, set(markets), n=n)
+    state = select_upbit_targets(prev, ranked, set(markets), n=n, day=store.utc_day(run.now_ns()))
     gone = [m for m in _names(state["delisted"]) if m not in _names(prev.get("delisted") if prev else None)]
     if gone:
         log.warning("d0.upbit_delisted", markets=gone)

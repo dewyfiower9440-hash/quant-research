@@ -14,7 +14,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pyright
       # No real exchange network calls in CI (possible HTTP 451 on hosted runners); live smoke runs locally only.
-      - run: uv run pytest -q --cov
+      - run: uv run pytest -q --cov -n 4
       - name: dependency audit
         run: |
           uv export --frozen --format requirements.txt --no-emit-project --no-hashes -o "$RUNNER_TEMP/req.txt"

@@ -58,9 +58,10 @@ def as_sha(text: str) -> str | None:
 
 def build_sha(prefix: Path) -> str | None:
     """The commit an environment was installed from: `<prefix>/_build_sha.txt`. None when the file is missing,
-    unreadable or not a commit id."""
+    unreadable or not a commit id. The whole file is the commit id (white space around it and a UTF-8 byte order
+    mark, which Windows tools add, are dropped); `tools/register_d0_task.ps1` judges the file by the same rule."""
     try:
-        return as_sha((prefix / BUILD_SHA_FILE).read_text(encoding="utf-8"))
+        return as_sha((prefix / BUILD_SHA_FILE).read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError):
         return None
 

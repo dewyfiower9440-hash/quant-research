@@ -184,6 +184,37 @@ Describe 'register_d0_task.ps1' {
         $r.Output | Should -Not -Match 'git_sha\s+null'
     }
 
+    # The collector (store.build_sha, tests/d0/test_root_guard.py) reads the same files the same way.
+    It 'reads the commit from a build file written <Name>' -ForEach @(
+        @{ Name = 'with a UTF-8 byte order mark'; Encoding = [System.Text.UTF8Encoding]::new($true); Text = "0123456789abcdef0123456789abcdef01234567`r`n" }
+        @{ Name = 'in upper case with white space around it'; Encoding = [System.Text.UTF8Encoding]::new($false); Text = "  0123456789ABCDEF0123456789ABCDEF01234567 `r`n`r`n" }
+    ) {
+        $envDir = Join-Path $TestDrive "d0-env-ok-$($Name -replace '[^a-zA-Z0-9]', '-')"
+        New-Item -ItemType Directory -Path (Join-Path $envDir 'Scripts') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $envDir 'Scripts/python.exe') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $envDir '_build_sha.txt'), $Text, $Encoding)
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $envDir)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'd0 build: 0123456789abcdef0123456789abcdef01234567'
+        $r.Output | Should -Not -Match 'does\s+not\s+hold\s+a\s+commit'
+    }
+
+    It 'warns, and still goes on, when the build file is <Name>' -ForEach @(
+        @{ Name = 'UTF-16 (the 5.1 redirect)'; Encoding = [System.Text.UnicodeEncoding]::new($false, $true); Content = "0123456789abcdef0123456789abcdef01234567`r`n" }
+        @{ Name = 'two lines'; Encoding = [System.Text.UTF8Encoding]::new($false); Content = "0123456789abcdef0123456789abcdef01234567`n89abcdef0123456789abcdef0123456789abcdef`n" }
+        @{ Name = 'not UTF-8'; Encoding = [System.Text.Encoding]::GetEncoding(28591); Content = "0123456789abcdef0123456789abcdef0123456$([char]0xFF)" }
+    ) {
+        $envDir = Join-Path $TestDrive "d0-env-bad-$($Name -replace '[^a-zA-Z0-9]', '-')"
+        New-Item -ItemType Directory -Path (Join-Path $envDir 'Scripts') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $envDir 'Scripts/python.exe') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $envDir '_build_sha.txt'), $Content, $Encoding)
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $envDir)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'does\s+not\s+hold\s+a\s+commit'  # the console wraps the warning line
+        $r.Output | Should -Not -Match 'd0 build:'
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+    }
+
     It 'warns, and still goes on, when the build file is <Name>' -ForEach @(
         @{ Name = 'empty'; Content = '' }
         @{ Name = 'a blank line'; Content = "`n" }
@@ -196,7 +227,7 @@ Describe 'register_d0_task.ps1' {
         [System.IO.File]::WriteAllText((Join-Path $envDir '_build_sha.txt'), $Content, [System.Text.UTF8Encoding]::new($false))
         $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $envDir)
         $r.ExitCode | Should -Be 0
-        $r.Output | Should -Match 'does not hold a commit'
+        $r.Output | Should -Match 'does\s+not\s+hold\s+a\s+commit'  # the console wraps the warning line
         $r.Output | Should -Not -Match 'd0 build:'
         ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
     }

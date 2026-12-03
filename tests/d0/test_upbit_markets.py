@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import httpx
+import structlog
 
 from quant_research.d0 import store
 from quant_research.d0.jobs import UPBIT_FIXED, UPBIT_SEEN_WINDOW, UPBIT_TOP_N, Run, job_upbit_sec, rank_upbit_top
@@ -170,6 +171,51 @@ def test_a_partial_market_list_does_not_reshuffle_the_appended_slots() -> None:
     assert set(names(back, "markets")) == {*FIXED, *ALTS[:4]}
 
 
+def test_two_rankings_on_the_same_day_count_as_one_absence() -> None:
+    prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED, day="2026-12-03")
+    away = LISTED - {"KRW-A01"}
+    ranked = [*ALTS[4:], *FIXED, "KRW-A00", "KRW-A02", "KRW-A03"]
+    first = select(prev, ranked, away, day="2026-12-04")
+    assert (first["absent"], first["absent_day"]) == ({"KRW-A01": 1}, "2026-12-04")
+    again = select(first, ranked, away, day="2026-12-04")  # a manual run, or a delayed task before the timed one
+    assert (again["absent"], again["absent_day"]) == ({"KRW-A01": 1}, "2026-12-04")
+    assert names(again, "sticky") == ALTS[:4]
+    assert names(again, "delisted") == []
+    third = select(again, ranked, away, day="2026-12-04")
+    assert names(third, "sticky") == ALTS[:4]  # however often the day is ranked
+    next_day = select(third, ranked, away, day="2026-12-05")
+    assert names(next_day, "delisted") == ["KRW-A01"]  # the second day without it frees the slot
+    assert next_day["absent_day"] == "2026-12-05"
+
+
+def test_a_market_first_missing_in_a_repeated_ranking_is_counted_from_the_next_day() -> None:
+    prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED, day="2026-12-04")
+    away = LISTED - {"KRW-A02"}
+    ranked = [*ALTS[:4], *FIXED, *ALTS[4:]]
+    same_day = select(prev, ranked, away, day="2026-12-04")
+    assert same_day["absent"] == {}  # the day was counted already: nothing is added
+    assert "KRW-A02" not in names(same_day, "markets")  # but it is not asked for while it is away
+    assert names(same_day, "sticky") == ALTS[:4]
+    assert select(same_day, ranked, away, day="2026-12-05")["absent"] == {"KRW-A02": 1}
+
+
+def test_a_return_on_a_counted_day_still_resets_the_count() -> None:
+    prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED, day="2026-12-03")
+    ranked = [*ALTS[:4], *FIXED, *ALTS[4:]]
+    away = select(prev, ranked, LISTED - {"KRW-A01"}, day="2026-12-04")
+    back = select(away, ranked, LISTED, day="2026-12-04")
+    assert back["absent"] == {}
+    assert "KRW-A01" in names(back, "markets")
+
+
+def test_without_a_day_every_ranking_counts() -> None:
+    prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED)
+    away = LISTED - {"KRW-A01"}
+    state = select(select(prev, [*ALTS[4:], *FIXED], away), [*ALTS[4:], *FIXED], away)
+    assert names(state, "delisted") == ["KRW-A01"]
+    assert state["absent_day"] is None
+
+
 def test_a_malformed_absence_count_is_read_as_zero() -> None:
     prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED)
     counts: list[object] = ["x", ["KRW-A01"], {"KRW-A01": "many"}, {"KRW-A01": None}]
@@ -277,6 +323,40 @@ def test_a_market_name_from_the_exchange_that_could_leave_the_state_folder_is_ne
     files = sorted(p.name for p in (tmp_path / "root" / "_state").glob("upbit-sec-*.json"))
     assert files == sorted(f"upbit-sec-{m}.json" for m in got)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["root"]  # nothing was written outside the root
+
+
+def test_the_ranking_records_its_utc_day_so_a_second_run_that_day_adds_no_absence(tmp_path: Path) -> None:
+    value = {m: float(100 - i) for i, m in enumerate([*ALTS, *FIXED])}
+    f, _ = fetcher(tmp_path, [*FIXED, *ALTS], value)
+    rank_upbit_top(Run(root=tmp_path, fetcher=f, job="1d"))
+    f, _ = fetcher(tmp_path, [m for m in [*FIXED, *ALTS] if m != "KRW-A01"], value)  # A01 is away, same clock day
+    for _run in range(3):
+        rank_upbit_top(Run(root=tmp_path, fetcher=f, job="1d"))
+    state = store.load_state(tmp_path, "upbit-top")
+    assert state is not None
+    assert state["absent_day"] == "2025-12-01"  # the mock clock's day
+    assert state["absent"] == {}  # the first ranking of the day had counted it present
+    assert "KRW-A01" in names(state, "sticky")
+    assert names(state, "delisted") == []
+
+
+def test_market_names_dropped_by_the_filter_are_counted_in_a_warning(tmp_path: Path) -> None:
+    value = {m: float(100 - i) for i, m in enumerate([*ALTS, *FIXED])}
+    odd = ["KRW-a", "KRW-A.B", "KRW-/../x", "KRW-a", "BTC-ETH"]  # three distinct KRW names D0 will not follow
+    f, _ = fetcher(tmp_path, [*odd, *FIXED, *ALTS], value)
+    with structlog.testing.capture_logs() as logs:
+        rank_upbit_top(Run(root=tmp_path, fetcher=f, job="1d"))
+    dropped = [e for e in logs if e["event"] == "d0.upbit_names_dropped"]
+    assert dropped == [{"event": "d0.upbit_names_dropped", "log_level": "warning", "n": 3, "kept": 26}]
+    assert not [e for e in logs if any(name in str(e) for name in odd[:3])]  # the count only, never the text
+
+
+def test_a_clean_market_list_logs_no_dropped_names(tmp_path: Path) -> None:
+    value = {m: float(100 - i) for i, m in enumerate([*ALTS, *FIXED])}
+    f, _ = fetcher(tmp_path, [*FIXED, *ALTS, "BTC-ETH"], value)  # a non-KRW market is not a dropped KRW name
+    with structlog.testing.capture_logs() as logs:
+        rank_upbit_top(Run(root=tmp_path, fetcher=f, job="1d"))
+    assert not [e for e in logs if e["event"] == "d0.upbit_names_dropped"]
 
 
 def test_a_hand_edited_state_cannot_name_a_file_outside_the_state_folder(tmp_path: Path) -> None:

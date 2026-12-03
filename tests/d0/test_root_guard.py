@@ -165,12 +165,28 @@ def test_the_build_file_wins_over_the_checkout(tmp_path: Path) -> None:
         FILE_SHA + " extra",
         b"\x00" * 41,  # a file zeroed by a crash
         b"\xff\xfe\xff",  # not text
+        (FILE_SHA + "\n").encode("utf-16"),  # what `git rev-parse HEAD > file` writes in Windows PowerShell 5.1
+        FILE_SHA + "\n" + GIT_SHA + "\n",  # two lines: the whole file must be the commit id
     ],
 )
 def test_a_malformed_build_file_falls_through_to_the_checkout(content: str | bytes, tmp_path: Path) -> None:
     env = an_env(tmp_path, content)
     assert store.build_sha(env) is None
     assert store.resolve_sha(env, a_checkout(tmp_path, GIT_SHA)) == GIT_SHA
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"\xef\xbb\xbf" + FILE_SHA.encode("ascii"),  # a UTF-8 byte order mark (Set-Content -Encoding utf8 in 5.1)
+        b"\xef\xbb\xbf" + FILE_SHA.encode("ascii") + b"\r\n",
+        b"  " + FILE_SHA.upper().encode("ascii") + b" \r\n\r\n",
+    ],
+)
+def test_a_byte_order_mark_and_white_space_around_the_commit_id_are_dropped(content: bytes, tmp_path: Path) -> None:
+    env = an_env(tmp_path, content)
+    assert store.build_sha(env) == FILE_SHA
+    assert store.resolve_sha(env, a_checkout(tmp_path, GIT_SHA)) == FILE_SHA
 
 
 def test_neither_names_a_commit(tmp_path: Path) -> None:

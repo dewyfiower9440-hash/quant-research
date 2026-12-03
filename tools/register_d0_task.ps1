@@ -48,14 +48,26 @@ Write-Output "d0 interpreter: $python"
 if (-not $Rollback) {
     # A copied install has no checkout: the part headers take their git_sha from this file (docs\d0.md).
     $buildSha = Join-Path $EnvDir '_build_sha.txt'
-    # Same rule as store.build_sha: 40 hex digits or nothing. A missing, empty or malformed file is a warning,
-    # never a failure (the collector then reads a checkout's .git, and writes null when there is none).
-    $first = $null
+    # The rule of store.build_sha, byte for byte, so that this script never calls a file good that the collector
+    # reads as nothing: an optional UTF-8 byte order mark is dropped, the rest is read as text, and the WHOLE
+    # file (white space around it aside) must be 40 hex digits. Get-Content is not used: it also decodes UTF-16
+    # (what `git rev-parse HEAD > file` writes in Windows PowerShell 5.1), which the collector cannot read.
+    # A missing, empty or malformed file is a warning, never a failure (the collector then reads a checkout's
+    # .git, and writes null when there is none).
+    $whole = $null
     if (Test-Path -LiteralPath $buildSha -PathType Leaf) {
-        $first = Get-Content -LiteralPath $buildSha -TotalCount 1
+        $bytes = [System.IO.File]::ReadAllBytes($buildSha)
+        $skip = 0
+        if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $skip = 3 }
+        $strict = [System.Text.UTF8Encoding]::new($false, $true)  # throws on bytes that are not UTF-8
+        try {
+            $whole = $strict.GetString($bytes, $skip, $bytes.Length - $skip).Trim()
+        } catch [System.ArgumentException] {
+            $whole = $null  # not UTF-8 text: not a commit id
+        }
     }
-    if ($null -ne $first -and "$first".Trim() -match '^[0-9a-fA-F]{40}$') {
-        Write-Output "d0 build: $("$first".Trim().ToLowerInvariant())"
+    if ($null -ne $whole -and $whole -cmatch '^[0-9a-fA-F]{40}$') {
+        Write-Output "d0 build: $($whole.ToLowerInvariant())"
     } elseif (Test-Path -LiteralPath $buildSha -PathType Leaf) {
         Write-Warning "$buildSha does not hold a commit id (40 hex digits): the part headers will carry git_sha null. Write the installed commit there (docs\d0.md, 'Switch the tasks')."
     } else {

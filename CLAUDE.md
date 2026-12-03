@@ -5,7 +5,8 @@ Stack: Python (uv)
 ## Commands
 - Install / sync: `uv sync`
 - Run: `uv run quant-research`
-- Test: `uv run pytest -q` (coverage gate 80%: `uv run pytest -q --cov`)
+- Test: `uv run pytest -q` (coverage gate 80%: `uv run pytest -q --cov -n 4`; four pytest-xdist workers since
+  2026-12-03: serial with coverage took 10 to 19 minutes on this PC, four workers about 3)
 - Layout: `domain/` pure logic, `adapters/` I/O behind Protocols, `config.py` validated settings,
   `log.py` structlog setup, `errors.py` error hierarchy, `main.py` composition root
 - Lint + format: `uv run ruff check --fix . && uv run ruff format .`
@@ -14,7 +15,7 @@ Stack: Python (uv)
 ## Verification
 <!-- Read by the discipline hook: the declared gate must pass (run verbatim, from this
      directory, in the foreground) and, with ci: required, the pushed commit's CI must be green. -->
-- gate: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest -q --cov`
+- gate: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest -q --cov -n 4`
 - ci: required
 
 ## Project map
