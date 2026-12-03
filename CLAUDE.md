@@ -50,6 +50,15 @@ Stack: Python (uv)
   rules, record format and the user-run switch of the `qr-d0-*` tasks in `docs/d0.md`, script
   `tools/register_d0_task.ps1`, environment `C:\dev\qr-d0-env` as a copied install with `_build_sha.txt`);
   `validator/funnel_power.save_setup` (a setup file is written only when a run changed it, never by V1)
+- Data expansion 1 (plan `docs/plans/2026-12-03-data-expansion-1.md`, ADR-063 draft, endpoints
+  `docs/measurements/2026-12-03-data-x1-endpoints.md`): Binance bulk `bulk/extras.py` `MARKET_KINDS` (COIN-M
+  liquidations / 1m / funding, delivery 1h, BVOLIndex, EOHSummary; folders listed from S3) and 1m bookTicker; tiers
+  with `units` and the optional `agg_flow_1m@top30` (`dataset_of`, `total_units`); `bulk/external.py` sources
+  (Coinbase, Deribit trades flow / funding / index / realized vol, Bybit trades flow, DefiLlama, announcements;
+  `tools/fetch_external.py --sources ...`, months resumed by `run/external-fetched.json`); Upbit 1m backfill market
+  rule `backfill/upbit_markets.py`; D0 jobs `bithumb-wallet` (Bithumb cooldown only, never the D0 stop) and
+  `binance-contract-ls`. New datasets sit in `catalog/bootstrap.py` `EXPANSION_1_DATASETS`, registered only by
+  `bootstrap_expansion_1` (not called by any tool): research cannot read them until ADR-063 is accepted
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -132,4 +141,6 @@ Stack: Python (uv)
 - Background shells in a Claude Code session are killed when the whole system runs low on memory (bulk funding download stopped at 280/632) → run long jobs in the foreground (20 min per call, resumable tools) or register a scheduled task (`tools/register_campaign_task.ps1`, user-run) (2026-11-21)
 - `uv export --frozen --no-dev --no-hashes` starts its output with `-e .`, so installing that file installs the project editable (the working tree becomes the running code) → add `--no-emit-project` and install the project itself with `uv pip install --no-deps <folder>` (2026-12-03)
 - A test count that "does not add up" after a port: compare node ids, not totals → `git archive <sha> tests pyproject.toml | tar -x -C <folder outside the repo>`, `pytest --collect-only -q` there and here, then `comm` the sorted `::` lines (missing, duplicated, new) (2026-12-03)
+- The format hook's `ruff --fix` turned `kind: Literal["option", "future"]` in a signature into `Literal[option, future]` (F821, undefined names) → annotate with a module-level alias (`DeribitKind = Literal["option", "future"]`) (2026-12-03)
+- `bulk/external.py` `write_monthly` records no `bulk_file` row when a refetch brings the same rows, so `max(fetched_ns)` cannot say a month was fetched after it ended → resume by the fetch log `run/external-fetched.json` (`note_fetched` / `fetched_at`) (2026-12-03)
 - A commit followed by an abnormal shutdown left `.git/refs/heads/main` filled with NUL bytes ("No commits yet") → after every commit run `git fsck --no-dangling` and compare `git rev-parse HEAD` with `origin/main`; restore the ref file from `refs/remotes/origin/main` (2026-12-02)

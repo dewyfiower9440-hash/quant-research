@@ -799,3 +799,19 @@
 - **앞 측정과의 비교는 관찰이다(결정 4).** 실제 수준의 거래대금에서 V0′는 `cross` z = 6의 `low_vol` 28 / 43, `slow_reversion` z = 6의 `mean_reversion` 15 / 43, `ridge` 40 / 43을 회수했다. 씨앗·공간·거래대금·시작 N이 달라 앞 두 측정과 직접 비교해 판정하지 않는다.
 - **근거.** 수치는 독립 재계산과 같았다. 표, 상태 파일의 SHA-256, 확인하지 못한 것은 `docs/measurements/v25-funnel-power.md`의 "측정 V0′·V1" 절.
 - **열린 항목.** 도구는 `--setup`으로 받은 설정 파일도 실행을 시작할 때마다 다시 쓴다(V1에서는 같은 내용). 읽기 전용으로 고치는 것은 다음 변경의 후보다. 남은 손실의 위치(결합 기준, 검증기)와 다음 측정은 초안만 있다(저장소 밖 `C:/dev/auto/working/2026-12-02-next-measure-draft.md`, 사용자 확정 전에는 등록·실행하지 않는다).
+
+## ADR-063 (2026-12-03, **초안 — 제안 상태, 사용자 승인 전에는 등록·실행하지 않는다**) 데이터 확장 1차: 무료·키 없는 데이터셋
+- **배경.** 데이터 재고표(저장소 밖 `C:/dev/auto/working/2026-12-03-data-source-inventory.md`)와 확장 계획(`docs/plans/2026-12-03-data-expansion-1.md`). 엔드포인트 확인 결과는 `docs/measurements/2026-12-03-data-x1-endpoints.md`. 키가 필요한 것(Upbit 입출금 상태, FRED, ECOS, SoSoValue, Binance 틱 호가)은 이 ADR 밖이다.
+- **결정 1 — 데이터셋(19개, `catalog/bootstrap.py` `EXPANSION_1_DATASETS`).**
+  - Binance 벌크: `binance.cm.bulk.liquidation_snapshot`(공개 범위 **2023-06-25 ~ 2024-10-14뿐**), `binance.cm.bulk.klines`(무기한 1m), `binance.cm.bulk.funding`, `binance.um.bulk.delivery_klines`·`binance.cm.bulk.delivery_klines`(BTC·ETH 분기물 1h), `binance.um.bulk.book_ticker`(1분 집계, 파일 2023-05 ~ 2024-03), `binance.option.bulk.bvol_index`(1분 OHLC), `binance.option.bulk.eoh_summary`(2023-05-18 ~ 2023-10-23뿐).
+  - 외부: `coinbase.candles_1m`, `deribit.trades_flow_1h`(체결은 버리고 시간별 집계만), `deribit.funding_1h`, `deribit.index_1h`, `deribit.realized_vol_1h`(API가 약 16일만 준다: 정기적으로 받아야 쌓인다), `bybit.trading_flow_1m`(원본 버림), `defillama.stablecoins_1d`, `exchange.announcements`(Upbit·Binance CMS는 비공식 경로).
+  - D0(생물·냉장): `bithumb.wallet_status`(venue는 카탈로그 제약상 `external`), `binance.um.contract_long_short`.
+  - `upbit.candles_1m`은 이미 등록돼 있고 이번에는 종목만 넓힌다(결정 7: 고정 주요 종목 + 200일 거래대금 상위, 총 50).
+  - **USDT-M 청산 스냅샷은 데이터가 없다**(data.binance.vision에 경로 자체가 없음, 2026-12-03 확인). COIN-M 청산은 2024-10-14 뒤로 없으므로 USDT-M 공백의 대리가 될 수 없다. 청산 판정(사용자 결정 5)은 H_hist 700일 정의를 그대로 쓰고, 데이터 없는 구간은 신호 0이다.
+  - Bybit L2 호가 스냅샷(D13)은 키 없는 공개 경로를 확인하지 못해 1차에서 뺐다.
+- **결정 2 — lag 사전값.** 간격 데이터는 간격 하나(interval_start 기준, v2.1 §5.4). 벌크에서 온 이벤트는 1분. EOHSummary는 행이 그 시간인지 그 끝인지 문서가 없어 2시간. Deribit 펀딩·지수·실현 변동성은 시간 끝 기준 5분. DefiLlama 일간 값은 D+2(Coin Metrics와 같은 보수). 공지는 첫 게시 시각 + 1분. 스냅샷(Bithumb)은 수신 시각(0).
+- **결정 3 — 봉인 창.** 모든 새 데이터셋은 ADR-013 epoch 1로 등록한 뒤 즉시 ADR-040의 **epoch 2 창**으로 옮긴다: 연구 [2020-01, 2023-01) + [2024-12, 2026-07), holdout_hist [2023-01, 2024-12), holdout_fwd [2026-07, 2026-11). 2026-11 이후 구간은 D2 공동 달력(④) 등록 때 함께 정한다. 등록 함수는 `bootstrap_expansion_1`이며 **어떤 도구도 부르지 않는다**(`bootstrap()`은 모든 다운로드·측정 도구가 매번 부르므로 거기에 넣으면 다음 예약 실행이 자동 등록한다).
+- **결정 4 — 용량 상한.** lake 상한 200 GB와 디스크 여유 50 GB(`bulk/tiers.py`)를 그대로 쓴다. 벌크 tier는 파일럿 → 투영 → 상한 판정을 거치며, 넘으면 `skipped_cap`으로 사용자 결정이다. 1차 예상 추가량은 20~40 GB. `agg_flow_1m@top30`(선택 tier, 기본 큐에 없음)과 bookTicker 원본 전송량(수백 GB 가능, 저장은 1분 집계)은 파일럿 실측 뒤 결정한다.
+- **결정 5 — 사용 원칙: 받는 것은 전부, 쓰는 것은 VOI·가설로.** 데이터셋이 생겼다고 셀을 열지 않는다. 새 데이터셋을 읽는 계열은 VOI 대상으로 먼저 등록하고, 가설(메커니즘)과 함께 사전 등록한다. 시험 수 N은 쓰는 만큼만 는다.
+- **결정 6 — 수집 목록은 연구 유니버스가 아니다.** Upbit 분봉 50개, Coinbase 10개 페어, Bybit 심볼, DefiLlama 상위 10개는 지금 상장·현재 규모로 고른 목록이다(생존 편향). 이 목록을 그대로 유니버스로 쓰지 않는다. `--top` 기반 tier(bookTicker 30, agg_flow top 30)는 ADR-049 보강 2의 미래 정보 문제를 그대로 가진다.
+- **승인 뒤 할 일(사용자).** 이 ADR을 확정(제안 → 결정)하고, `bootstrap_expansion_1`을 한 번 실행하는 명령을 승인한다. 그 전에는 연구 경로가 새 데이터셋을 읽을 수 없다(봉인 정책이 없으면 `Catalog.seal`이 거부).

@@ -678,3 +678,13 @@
   - 수집기 supervisor 타이밍 테스트는 시스템 부하에 민감하다(이번 범위 밖, 고치지 않음).
   - v2.3에서 넘어온 한계: tier 밖 데이터셋 요청은 대기, `skipped_cap` 알림 없음, 비용 모형 v2는 캠페인에 미연결, Pester는 게이트·CI 밖.
 - 사용자 작업: `qr-campaign`을 c2로 다시 등록(`docs/operations.md` §19). 검증기 제출 전 확인, lake 상한, 실거래 결정은 그대로다.
+
+# 데이터 확장 1차 (`docs/plans/2026-12-03-data-expansion-1.md`, task `data-x1`)
+## 상태: **구현·테스트 / 실행·카탈로그 등록·D0 재설치는 사용자 대기** (2026-12-03)
+- 엔드포인트 확인: `docs/measurements/2026-12-03-data-x1-endpoints.md`. USDT-M 청산 벌크는 없음(D1 제외), COIN-M 청산은 2023-06-25 ~ 2024-10-14뿐, Bybit L2 호가 경로 미확인(D13 제외), `contractType`은 `/futures/data` 통계에서 무시됨(분기물 심볼로 조회).
+- Binance 벌크(`bulk/extras.py` `MARKET_KINDS`, `tools/bulk_extras.py`): COIN-M 청산·1m·펀딩, UM/CM 분기물 1h, BVOLIndex·EOHSummary, bookTicker(1분 집계). tier 8개 + 선택 tier `agg_flow_1m@top30`(기본 큐 밖).
+- 외부(`bulk/external.py`, `tools/fetch_external.py`, 기본 소스는 그대로): Coinbase 1m, Deribit 체결 → 시간별 흐름, 펀딩·지수·실현 변동성, Bybit 체결 → 1분 흐름, DefiLlama, 거래소 공지. 418·429는 즉시 정지.
+- Upbit 분봉 백필: 결정 7 규칙(고정 + 200일 거래대금 상위, 50개), 초당 4회 상한, D0 `upbit-sec` 잠금 중 대기(`backfill/upbit_markets.py`).
+- D0: job `bithumb-wallet`(Bithumb은 전용 쿨다운만, 전역 정지·원장 없음), `binance-contract-ls`; 부재 규칙을 12시간 간격으로 보완. 작업 등록 스크립트에 작업 2개(실행 안 함).
+- 카탈로그: `EXPANSION_1_DATASETS` + `bootstrap_expansion_1`(호출처 없음), ADR-063 초안.
+- 사용자 작업: D0 재설치(`docs/d0.md`, 관리자 PowerShell), ADR-063 확정과 등록 실행, 다운로드 실행(순서는 계획 기준 문서 §2).
