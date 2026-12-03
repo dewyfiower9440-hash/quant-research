@@ -1,5 +1,6 @@
 ---
-status: in-progress
+status: blocked
+blocked_reason: superseded by the final direction report section 12 (C:/dev/auto/working/2026-12-01-final-direction-report.md); the remaining steps 1, 2, 4, 9, 10 are carried there (user decision 2026-12-03)
 task: v25-power-first
 ---
 

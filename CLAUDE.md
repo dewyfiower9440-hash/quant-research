@@ -39,6 +39,15 @@ Stack: Python (uv)
   quote_volume=)`, `median_quote_volume`), `validator/funnel_power.py` (runs `v0p` / `v1`, exact McNemar, `adoption`),
   `tools/measure_funnel_power.py --funnel v0p|v1` (seed 58; V1 needs V0''s `--setup`; report by `--funnel v0p --report-only --v1-state`
   once both state files are whole)
+- Integration of 2026-12-03 (plan `docs/plans/2026-12-03-integration-brain-d0.md`): `brain/` (research brain parts:
+  failure types, replay, hypotheses and hit ledger, decisions and simulator, balance table, calibration set /
+  curve, absence ledger; pure, stdlib + numpy only, copied constants held to their originals by
+  `tests/brain/test_repo_alignment.py`; no threshold is a default, `PROPOSED_*` are proposals), tools
+  `brain_replay.py`, `brain_weekly_report.py`, docs `docs/brain/`; `d0/` (the D0 rolling-window collector: its own
+  package and processes, never imports `capture/`; `python -m quant_research.d0.cli --once 1m|1h|1d|upbit-sec`;
+  rules, record format and the user-run switch of the `qr-d0-*` tasks in `docs/d0.md`, script
+  `tools/register_d0_task.ps1`, environment `C:\dev\qr-d0-env` as a copied install with `_build_sha.txt`);
+  `validator/funnel_power.save_setup` (a setup file is written only when a run changed it, never by V1)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -119,3 +128,6 @@ Stack: Python (uv)
 - The synthetic panels fixed a symbol's daily quote volume at 1,000-100,000 (real medians: 12 million and up), so the impact term made every trade cost 20-56 bp instead of 8 → pass `quote_volume=` (real medians) to `synthetic_panel`; compare a harness's cost per traded notional with the real campaigns' trials before reading its results (2026-11-27)
 - A lint run cut off by a dying session left `.ruff_cache` broken (`wrong package cache for file`, 133 false errors) → `uv run ruff clean`, then lint again (2026-11-27)
 - Background shells in a Claude Code session are killed when the whole system runs low on memory (bulk funding download stopped at 280/632) → run long jobs in the foreground (20 min per call, resumable tools) or register a scheduled task (`tools/register_campaign_task.ps1`, user-run) (2026-11-21)
+- `uv export --frozen --no-dev --no-hashes` starts its output with `-e .`, so installing that file installs the project editable (the working tree becomes the running code) → add `--no-emit-project` and install the project itself with `uv pip install --no-deps <folder>` (2026-12-03)
+- A test count that "does not add up" after a port: compare node ids, not totals → `git archive <sha> tests pyproject.toml | tar -x -C <folder outside the repo>`, `pytest --collect-only -q` there and here, then `comm` the sorted `::` lines (missing, duplicated, new) (2026-12-03)
+- A commit followed by an abnormal shutdown left `.git/refs/heads/main` filled with NUL bytes ("No commits yet") → after every commit run `git fsck --no-dangling` and compare `git rev-parse HEAD` with `origin/main`; restore the ref file from `refs/remotes/origin/main` (2026-12-02)
