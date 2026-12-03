@@ -59,6 +59,14 @@ Stack: Python (uv)
   rule `backfill/upbit_markets.py`; D0 jobs `bithumb-wallet` (Bithumb cooldown only, never the D0 stop) and
   `binance-contract-ls`. New datasets sit in `catalog/bootstrap.py` `EXPANSION_1_DATASETS`, registered only by
   `bootstrap_expansion_1` (not called by any tool): research cannot read them until ADR-063 is accepted
+- Data expansion 2 (plan `docs/plans/2026-12-03-data-expansion-2.md`, ADR-063 addendum 1, endpoints and the
+  Coinalyze rate table `docs/measurements/2026-12-03-data-x2-endpoints.md`): keys only through `d0/keys.py`
+  (`C:\dev\secrets\upbit.env`, `coinalyze.env`; `Secret`, `redact`, stdlib Upbit JWT; never printed); D0 venues
+  Coinalyze / Deribit isolated like Bithumb, the keyed Upbit wallet call cools down `upbit-wallet` only and is never
+  retried; D0 bundle `ext` (task `qr-d0-ext` replaces `qr-d0-bithumb-wallet`: bithumb-wallet, upbit-wallet,
+  deribit-rv, coinalyze-1m / -5m, `jobs.ext_due`); `fetch_external.py --sources coinalyze` (daily liquidations);
+  Bybit day plan from the folder listing (`bybit_month_plan`, month key `<month>/days`); Upbit backfill exit 6
+  after 1800 s on D0's lock
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

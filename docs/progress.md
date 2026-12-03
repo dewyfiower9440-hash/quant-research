@@ -688,3 +688,29 @@
 - D0: job `bithumb-wallet`(Bithumb은 전용 쿨다운만, 전역 정지·원장 없음), `binance-contract-ls`; 부재 규칙을 12시간 간격으로 보완. 작업 등록 스크립트에 작업 2개(실행 안 함).
 - 카탈로그: `EXPANSION_1_DATASETS` + `bootstrap_expansion_1`(호출처 없음), ADR-063 초안.
 - 사용자 작업: D0 재설치(`docs/d0.md`, 관리자 PowerShell), ADR-063 확정과 등록 실행, 다운로드 실행(순서는 계획 기준 문서 §2).
+
+# 데이터 확장 2차 (`docs/plans/2026-12-03-data-expansion-2.md`, task `data-x2`)
+## 상태: **구현·테스트 / 실행·카탈로그 등록·D0 재설치는 사용자 대기** (2026-12-04)
+- 엔드포인트 확인과 D12 목록: `docs/measurements/2026-12-03-data-x2-endpoints.md`.
+  - Coinalyze: 분당 40회, 종목 하나가 호출 하나다. 일간 이력은 2022-10부터다. 18종목으로 한도의 절반에 맞는다.
+  - Upbit 지갑 호출: 401 `no_authorization_ip`(허용 IP 밖). 응답 형식은 미확인.
+  - 분기물 롱숏 3종은 응답한다.
+- 키: `d0/keys.py`(표준 라이브러리만). env 파서, `Secret`, `redact`, Upbit JWT(Node crypto로 따로 만든 테스트 벡터로 검증). 키가 없으면 그 job만 건너뛰고 종료 코드는 0이다.
+- 외부: `tools/fetch_external.py --sources coinalyze`(일간 청산, 거래소별 + 합산, 3초에 1회).
+- D0:
+  - venue: Coinalyze·Deribit을 격리 venue로 둔다. Upbit 키 호출의 401·403·429는 `upbit-wallet`만 쿨다운한다. 키 호출은 재시도하지 않는다(nonce).
+  - job: `upbit-wallet`, `deribit-rv`, `coinalyze-1m`·`coinalyze-5m`(커서는 series·종목마다 따로, 기록 뒤 저장).
+  - 묶음 `ext`: `qr-d0-ext`가 `qr-d0-bithumb-wallet`을 대신하고, 작업 수는 6개 그대로다.
+- data-x1 결함 2건(테스트로 먼저 재현):
+  - Bybit 빠진 날: 폴더 목록 기반 일 단위 계획, 달 완료 키 `<월>/days`.
+  - Upbit 백필 대기 상한: 1800초, 종료 코드 6.
+- 카탈로그: 데이터셋 4개를 `EXPANSION_1_DATASETS`에 추가. ADR-063 덧붙임 1(제안).
+- 리뷰: code-reviewer 단계마다. CONFIRMED medium은 모두 테스트로 재현해 고쳤다.
+  - 빈 Bybit 목록이 달을 완료로 기록함
+  - 옛 달 기록
+  - redaction 빈틈 2건
+  - 오류 본문을 자른 뒤 지움
+  - 키 호출 재시도의 nonce 재사용
+  - Coinalyze 5m 굶주림
+  - ext·단독 실행의 잠금 분리
+- 사용자 작업: D0 재설치(data-x1 + data-x2 한 번에, `docs/d0.md`), ADR-063 확정과 등록 실행, 다운로드 실행.
