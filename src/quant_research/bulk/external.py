@@ -18,7 +18,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -27,6 +27,7 @@ import httpx
 import polars as pl
 
 from quant_research.catalog.store import Catalog
+from quant_research.d0.keys import Secret, redact
 from quant_research.data.lake import bulk_files, read_lake_file, write_frame
 
 FNG_DATASET = "alternative.fng_1d"
@@ -573,6 +574,66 @@ def bybit_day_url(symbol: str, day: str) -> str:
     return BYBIT_TRADING_URL.format(symbol=symbol, day=day)
 
 
+BYBIT_FOLDER_URL = "https://public.bybit.com/trading/{symbol}/"
+
+
+def bybit_listed_days(page: str, symbol: str) -> list[str]:
+    """The days (YYYY-MM-DD, sorted) of a symbol's public trade files, from its folder listing page."""
+    pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(symbol)}(\d{{4}}-\d{{2}}-\d{{2}})\.csv\.gz")
+    return sorted(set(pattern.findall(page)))
+
+
+def window_days(lo_ms: int, hi_ms: int) -> list[str]:
+    day = datetime.fromtimestamp(lo_ms / 1000, UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    out: list[str] = []
+    while int(day.timestamp() * 1000) < hi_ms:
+        out.append(day.strftime("%Y-%m-%d"))
+        day = datetime.fromtimestamp(day.timestamp() + 86_400, UTC)
+    return out
+
+
+def bybit_month_plan(
+    month: str, lo_ms: int, hi_ms: int, listed: Sequence[str], *, fetched: Collection[str]
+) -> tuple[list[str], bool]:
+    """(days to fetch, whole) for one month window of a Bybit symbol.
+
+    The folder listing gives the published range [first, last]. A day before `first` never existed (permanently
+    absent). A day inside the range that is not fetched yet is asked for, also when the listing lacks it (a late
+    upload or a 404 a moment ago): it stays wanted until a run fetches it. A day after `last` is not published yet.
+    The month is whole only when its window is the whole month, every day inside the range was fetched and the
+    last published day is at or after the month's last day (data expansion 2, review of data expansion 1)."""
+    days = window_days(lo_ms, hi_ms)
+    if not listed:  # no file listed: nothing to fetch, and nothing proves the month whole (review, data-x2)
+        return [], False
+    first, last = min(listed), max(listed)
+    inside = [d for d in days if first <= d <= last]
+    todo = [d for d in inside if d not in fetched]
+    whole = covers_month(month, lo_ms, hi_ms) and not todo and (not days or last >= days[-1])
+    return todo, whole
+
+
+def bybit_month_key(month: str) -> str:
+    """The fetch-log key of a Bybit month judged by the day-based rule (`bybit_month_plan`). data-x1 logged months
+    under the plain month key even with a day missing; those records are not read, so such months are planned again
+    (review of data expansion 2)."""
+    return f"{month}/days"
+
+
+def fetch_bybit_listing(client: httpx.Client, symbol: str) -> list[str]:
+    """One folder listing per symbol; a symbol Bybit never listed (404) has no days. A page that answers but lists
+    no trade file (a changed layout, an error page) is an error, never "no days"."""
+    response = client.get(BYBIT_FOLDER_URL.format(symbol=symbol))
+    if response.status_code in (418, 429):
+        raise RateLimitedError(f"Bybit answered HTTP {response.status_code} for the {symbol} listing; stopped")
+    if response.status_code == 404:
+        return []
+    response.raise_for_status()
+    days = bybit_listed_days(response.text, symbol)
+    if not days:
+        raise ExternalSourceError(f"Bybit listing of {symbol}: the page lists no trade file (layout changed?)")
+    return days
+
+
 def fetch_bybit_day(client: httpx.Client, symbol: str, day: str) -> tuple[pl.DataFrame, str] | None:
     """(minutes, sha256 of the file) of one day, or None when the day has no file (404). The files carry no
     checksum: the sha256 of what was read is returned for the record."""
@@ -756,3 +817,122 @@ def fetch_bitget_announcements(
             break
         cursor = nxt
     return pl.concat(parts).unique(list(ANNOUNCEMENT_KEYS), keep="last") if parts else _announcements([])
+
+
+# Coinalyze liquidations (keyed; data expansion 2, docs/measurements/2026-12-03-data-x2-endpoints.md). The key goes
+# in the `api_key` header only, never in a URL; every error text is redacted (quant_research.d0.keys).
+
+COINALYZE_API = "https://api.coinalyze.net/v1"
+COINALYZE_LIQ_URL = f"{COINALYZE_API}/liquidation-history"
+COINALYZE_1D_DATASET = "coinalyze.liquidations_1d"
+COINALYZE_BASES = ("BTC", "ETH", "SOL", "XRP", "DOGE", "BNB")
+COINALYZE_EXCHANGES: dict[str, str] = {"A": "binance", "6": "bybit", "3": "okx"}  # Coinalyze exchange codes
+COINALYZE_SUM = "all"
+COINALYZE_KEYS = ("event_ns", "exchange")
+COINALYZE_PACE_S = 3.0  # one call per 3 s = 20 / minute: half of the documented 40 calls / minute per key
+COINALYZE_PAGE_DAYS = 500  # daily points per request (intraday intervals keep 1500-2000 points; days are kept)
+COINALYZE_REDACT_CHARS = 4096  # error body head that is redacted before it is cut to 200 characters
+COINALYZE_HISTORY_START = "2022-01-01"  # observed first days 2022-10-16 .. 2022-10-24: nothing earlier to ask for
+_COINALYZE_COLUMNS = {
+    "event_ns": pl.Int64,
+    "exchange": pl.String,
+    "long_usd": pl.Float64,
+    "short_usd": pl.Float64,
+    "n_exchanges": pl.Int64,
+}
+
+
+class CoinalyzeKeyError(ExternalSourceError):
+    """Coinalyze answered 401 / 403: the key is wrong, revoked or missing."""
+
+
+def coinalyze_symbol(base: str, code: str) -> str:
+    """The USDT perpetual of `base` on a Coinalyze exchange code (Bybit names it without `_PERP`)."""
+    market = f"{base.upper()}USDT" if code == "6" else f"{base.upper()}USDT_PERP"
+    return f"{market}.{code}"
+
+
+def parse_coinalyze_liquidations(raw: object, *, base: str) -> pl.DataFrame:
+    """Liquidation history answers of `base`'s symbols -> one row per (interval start, exchange) and a summed row
+    (`exchange` = "all", `n_exchanges` = how many exchanges had a point there). A point repeated by overlapping
+    pages counts once (the last answer wins)."""
+    if not isinstance(raw, list):
+        raise ExternalSourceError(f"Coinalyze: expected a list of symbols, got {type(raw).__name__}")
+    codes = {coinalyze_symbol(base, code): code for code in COINALYZE_EXCHANGES}
+    rows: list[tuple[int, str, float, float, int]] = []
+    for item in cast(list[object], raw):
+        entry = cast(dict[str, object], item) if isinstance(item, dict) else {}
+        symbol, history = entry.get("symbol"), entry.get("history")
+        if not isinstance(symbol, str) or symbol not in codes or not isinstance(history, list):
+            raise ExternalSourceError(f"Coinalyze: unexpected entry for {base}: symbol={symbol!r}")
+        exchange = COINALYZE_EXCHANGES[codes[symbol]]
+        for point in cast(list[object], history):
+            p = cast(dict[str, object], point) if isinstance(point, dict) else {}
+            t = _num(p.get("t"), f"Coinalyze {symbol} time")
+            rows.append((int(t) * 10**9, exchange, _num(p.get("l"), "long"), _num(p.get("s"), "short"), 1))
+    frame = pl.DataFrame(rows, schema=_COINALYZE_COLUMNS, orient="row").unique(list(COINALYZE_KEYS), keep="last")
+    summed = frame.group_by("event_ns").agg(
+        pl.lit(COINALYZE_SUM).alias("exchange"),
+        pl.col("long_usd").sum(),
+        pl.col("short_usd").sum(),
+        pl.len().cast(pl.Int64).alias("n_exchanges"),
+    )
+    return pl.concat([frame, summed.select(frame.columns)]).sort(list(COINALYZE_KEYS))
+
+
+def coinalyze_get(client: httpx.Client, key: Secret, params: Mapping[str, str | int]) -> object:
+    """One liquidation-history call. 418 / 429 stop the run (`RateLimitedError`); 401 / 403 are a key error;
+    every other failure is an `ExternalSourceError` whose text went through `redact`. The error is raised after
+    the `except` block: raised inside it (even `from None`), the httpx error and its request, header included,
+    stay reachable as __context__ (security audit of data expansion 2)."""
+    response: httpx.Response | None = None
+    failure = ""
+    try:
+        response = client.get(COINALYZE_LIQ_URL, params=params, headers={"api_key": key.reveal()})
+    except httpx.HTTPError as e:
+        failure = f"Coinalyze request failed ({type(e).__name__}: {redact(str(e), [key])})"
+    if response is None:
+        raise ExternalSourceError(failure)
+    status = response.status_code
+    if status in (418, 429):
+        wait = response.headers.get("Retry-After")
+        raise RateLimitedError(f"Coinalyze answered HTTP {status} (Retry-After={wait}); stopped")
+    if status in (401, 403):
+        raise CoinalyzeKeyError(f"Coinalyze rejected the API key (HTTP {status})")
+    if status >= 400:
+        # redact before the cut (a cut inside the key would leave its head unmatched), and only the head of the
+        # body: the redaction is quadratic on long runs of word characters (reviews of data expansion 2)
+        head = redact(response.text[:COINALYZE_REDACT_CHARS], [key])
+        raise ExternalSourceError(f"Coinalyze answered HTTP {status}: {head[:200]}")
+    try:
+        return cast(object, response.json())
+    except ValueError:
+        raise ExternalSourceError("Coinalyze answered a body that is not JSON") from None
+
+
+def fetch_coinalyze_daily(
+    client: httpx.Client,
+    key: Secret,
+    base: str,
+    *,
+    start_s: int,
+    end_s: int,
+    sleep: Callable[[float], None] = time.sleep,
+) -> pl.DataFrame:
+    """Daily liquidations (USD) of `base` on every exchange of COINALYZE_EXCHANGES over [start_s, end_s), in pages
+    of COINALYZE_PAGE_DAYS (`to` is inclusive, so a page ends one second before the next starts), one call per
+    COINALYZE_PACE_S."""
+    raw: list[object] = []
+    for code in COINALYZE_EXCHANGES:
+        symbol = coinalyze_symbol(base, code)
+        lo = start_s
+        while lo < end_s:
+            hi = min(lo + COINALYZE_PAGE_DAYS * 86_400, end_s)
+            params = {"symbols": symbol, "interval": "daily", "from": lo, "to": hi - 1, "convert_to_usd": "true"}
+            page = coinalyze_get(client, key, params)
+            if not isinstance(page, list):
+                raise ExternalSourceError(f"Coinalyze {symbol}: expected a list, got {type(page).__name__}")
+            raw.extend(cast(list[object], page))
+            sleep(COINALYZE_PACE_S)
+            lo = hi
+    return parse_coinalyze_liquidations(raw, base=base)

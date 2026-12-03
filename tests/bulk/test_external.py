@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +14,9 @@ import pytest
 from quant_research.bulk.external import (
     ANNOUNCEMENT_KEYS,
     ANNOUNCEMENTS_DATASET,
+    BYBIT_FLOW_DATASET,
+    COINALYZE_PACE_S,
+    COINALYZE_REDACT_CHARS,
     COINMETRICS_DATASET,
     COINMETRICS_METRICS,
     DVOL_DATASET,
@@ -21,9 +25,15 @@ from quant_research.bulk.external import (
     RateLimitedError,
     aggregate_deribit_hours,
     bybit_day_url,
+    bybit_listed_days,
+    bybit_month_key,
+    bybit_month_plan,
     classify_title,
+    coinalyze_symbol,
     covers_month,
     fetch_bybit_day,
+    fetch_bybit_listing,
+    fetch_coinalyze_daily,
     fetch_coinbase,
     fetch_coinmetrics,
     fetch_deribit_funding,
@@ -39,6 +49,7 @@ from quant_research.bulk.external import (
     note_fetched,
     parse_binance_cms,
     parse_bitget_announcements,
+    parse_coinalyze_liquidations,
     parse_coinmetrics,
     parse_deribit_funding,
     parse_deribit_realized_vol,
@@ -52,6 +63,7 @@ from quant_research.bulk.external import (
 )
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog
+from quant_research.d0.keys import Secret
 from quant_research.data.lake import bulk_files, load_dataset, read_lake_file
 
 DAY_S = 86_400
@@ -350,6 +362,84 @@ def test_a_month_cut_by_the_end_argument_is_fetched_again_by_the_next_run(tmp_pa
         catalog.close()
 
 
+def _days(month: str, n: int) -> list[str]:
+    return [f"{month}-{d:02d}" for d in range(1, n + 1)]
+
+
+JAN_LO, FEB_LO = JAN1 * 1000, (JAN1 + 31 * DAY_S) * 1000
+
+
+def test_a_bybit_month_with_a_missing_day_is_not_complete_and_only_that_day_is_asked_again() -> None:
+    """data-x1 review (medium): a day whose file was late or answered 404 for a moment was skipped and the month was
+    still logged complete, so that day was never fetched. Days inside the published range must all be fetched."""
+    listed = [d for d in [*_days("2024-12", 31), *_days("2025-01", 31), "2025-02-01"] if d != "2025-01-17"]
+    todo, complete = bybit_month_plan("2025-01", JAN_LO, FEB_LO, listed, fetched=set())
+    assert "2025-01-17" in todo and len(todo) == 31  # the gap is tried too: it may be published by now
+    fetched = set(_days("2025-01", 31)) - {"2025-01-17"}  # the gap answered 404 this run
+    todo, complete = bybit_month_plan("2025-01", JAN_LO, FEB_LO, listed, fetched=fetched)
+    assert (todo, complete) == (["2025-01-17"], False)  # the next run asks for that day only
+    todo, complete = bybit_month_plan("2025-01", JAN_LO, FEB_LO, listed, fetched=set(_days("2025-01", 31)))
+    assert (todo, complete) == ([], True)
+
+
+def test_days_before_the_listing_are_permanently_absent_and_days_after_the_last_file_are_not_yet() -> None:
+    listed = [*_days("2025-01", 31)[19:], "2025-02-01"]  # listed on 2025-01-20
+    todo, complete = bybit_month_plan("2025-01", JAN_LO, FEB_LO, listed, fetched=set(listed[:12]))
+    assert (todo, complete) == ([], True)  # 01-01 .. 01-19 never existed: the month is whole
+    late = _days("2025-01", 30)  # the file of 01-31 is not published yet
+    todo, complete = bybit_month_plan("2025-01", JAN_LO, FEB_LO, late, fetched=set(late))
+    assert (todo, complete) == ([], False)  # not complete: 01-31 may still come
+    # no listed day: nothing to fetch, and never whole (review of data expansion 2, medium: an empty listing
+    # marked every month complete without a single request)
+    assert bybit_month_plan("2025-01", JAN_LO, FEB_LO, [], fetched=set()) == ([], False)
+    cut = bybit_month_plan("2025-01", JAN_LO, JAN_LO + 10 * DAY_S * 1000, _days("2025-01", 31), fetched=set())
+    assert cut == (_days("2025-01", 10), False)  # a window cut by --end is never complete
+
+
+def test_the_bybit_folder_listing_gives_the_published_days() -> None:
+    page = (
+        '<a href="BTCUSDT2025-01-02.csv.gz">BTCUSDT2025-01-02.csv.gz</a>\n'
+        '<a href="BTCUSDT2025-01-01.csv.gz">BTCUSDT2025-01-01.csv.gz</a>\n'
+        '<a href="BTCUSDTX2025-01-03.csv.gz">other symbol</a>\n'
+    )
+    assert bybit_listed_days(page, "BTCUSDT") == ["2025-01-01", "2025-01-02"]
+    other = '<a href="1INCHUSDT2025-01-01.csv.gz">x</a><a href="INCHUSDT2025-01-02.csv.gz">y</a>'
+    assert bybit_listed_days(other, "INCHUSDT") == ["2025-01-02"]  # 1INCHUSDT is another symbol
+
+
+def test_a_bybit_listing_without_days_is_an_error_and_only_a_missing_folder_has_none() -> None:
+    """A page that answers 200 but lists no file (a changed layout, an error page) must not read as "no days"."""
+    pages = {
+        "BTCUSDT": httpx.Response(200, text='<a href="BTCUSDT2025-01-01.csv.gz">f</a>'),
+        "EMPTYUSDT": httpx.Response(200, text="<html>maintenance</html>"),
+        "NOPEUSDT": httpx.Response(404),
+        "BUSYUSDT": httpx.Response(429),
+    }
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        return pages[r.url.path.strip("/").split("/")[-1]]
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert fetch_bybit_listing(client, "BTCUSDT") == ["2025-01-01"]
+        assert fetch_bybit_listing(client, "NOPEUSDT") == []
+        with pytest.raises(ExternalSourceError, match="no trade file"):
+            fetch_bybit_listing(client, "EMPTYUSDT")
+        with pytest.raises(RateLimitedError):
+            fetch_bybit_listing(client, "BUSYUSDT")
+
+
+def test_a_bybit_month_logged_by_the_old_whole_month_rule_does_not_count(tmp_path: Path) -> None:
+    """data-x1 logged Bybit months under the plain month key even with a day missing; the day-based rule keeps
+    its own key, so those months are planned again (their fetched days are not in the log, so all are asked)."""
+    log_path = tmp_path / "external-fetched.json"
+    late = (FEB_LO + 2 * DAY_S * 1000) * 10**6
+    note_fetched(log_path, BYBIT_FLOW_DATASET, "BTCUSDT", "2025-01", late)  # old rule
+    assert not month_done(log_path, BYBIT_FLOW_DATASET, "BTCUSDT", bybit_month_key("2025-01"), FEB_LO)
+    note_fetched(log_path, BYBIT_FLOW_DATASET, "BTCUSDT", bybit_month_key("2025-01"), late)
+    assert month_done(log_path, BYBIT_FLOW_DATASET, "BTCUSDT", bybit_month_key("2025-01"), FEB_LO)
+    assert bybit_month_key("2025-01") not in _days("2025-01", 31)  # never a day key either
+
+
 def test_the_fetch_log_records_empty_months_and_keeps_the_latest_time(tmp_path: Path) -> None:
     log_path = tmp_path / "run" / "external-fetched.json"
     assert fetched_at(log_path, "coinbase.candles_1m", "SOL-USD", "2020-01") is None  # no log yet
@@ -611,3 +701,136 @@ def test_lake_symbols_are_safe_file_prefixes() -> None:
     assert lake_symbol("BTC-USD") == "BTC-USD"
     assert lake_symbol("chain-Ethereum") == "CHAIN-ETHEREUM"
     assert lake_symbol("coin-USD₮0 / x") == "COIN-USD-0-X"
+
+
+# Coinalyze daily liquidations (data expansion 2 step 4): fake key, MockTransport only
+
+FAKE_CA_KEY = "fake-coinalyze-key-0000-1111-2222-3333"
+
+
+def _liq(symbol: str, *points: tuple[int, float, float]) -> dict[str, object]:
+    return {"symbol": symbol, "history": [{"t": t, "l": lo, "s": sh} for t, lo, sh in points]}
+
+
+def test_coinalyze_rows_are_per_exchange_and_summed() -> None:
+    raw = [
+        _liq("BTCUSDT_PERP.A", (JAN1, 10.0, 1.0), (JAN1 + DAY_S, 20.0, 2.0)),
+        _liq("BTCUSDT.6", (JAN1, 5.0, 0.5)),
+        _liq("BTCUSDT.6", (JAN1, 5.0, 0.5)),  # the same day again (overlapping pages): counted once
+    ]
+    frame = parse_coinalyze_liquidations(raw, base="BTC")
+    assert frame.columns == ["event_ns", "exchange", "long_usd", "short_usd", "n_exchanges"]
+    day0, day1 = JAN1 * 10**9, (JAN1 + DAY_S) * 10**9
+    assert frame.rows() == [
+        (day0, "all", 15.0, 1.5, 2),
+        (day0, "binance", 10.0, 1.0, 1),
+        (day0, "bybit", 5.0, 0.5, 1),
+        (day1, "all", 20.0, 2.0, 1),
+        (day1, "binance", 20.0, 2.0, 1),
+    ]
+    assert parse_coinalyze_liquidations([], base="BTC").is_empty()
+    assert coinalyze_symbol("ETH", "A") == "ETHUSDT_PERP.A"
+    assert coinalyze_symbol("ETH", "6") == "ETHUSDT.6"
+    assert coinalyze_symbol("ETH", "3") == "ETHUSDT_PERP.3"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"symbol": "BTCUSDT.6"},
+        [{"symbol": "BTCUSDT.9", "history": []}],  # an exchange that is not asked for
+        [{"symbol": "ETHUSDT.6", "history": []}],  # another base
+        [{"symbol": "BTCUSDT.6", "history": [{"t": "x", "l": 1, "s": 1}]}],
+        [{"symbol": "BTCUSDT.6", "history": "no"}],
+    ],
+)
+def test_coinalyze_answers_of_another_shape_are_source_errors(raw: object) -> None:
+    with pytest.raises(ExternalSourceError):
+        parse_coinalyze_liquidations(raw, base="BTC")
+
+
+def test_coinalyze_daily_fetch_sends_the_key_as_a_header_pages_without_overlap_and_paces() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        symbol = r.url.params["symbols"]
+        return _json([_liq(symbol, (int(r.url.params["from"]), 1.0, 2.0))])
+
+    pauses: list[float] = []
+    start, end = JAN1, JAN1 + 600 * DAY_S
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        frame = fetch_coinalyze_daily(client, Secret(FAKE_CA_KEY), "BTC", start_s=start, end_s=end, sleep=pauses.append)
+    assert len(seen) == 3 * 2  # three exchanges, a 500-day page and a 100-day page each
+    for r in seen:
+        assert r.headers["api_key"] == FAKE_CA_KEY
+        assert FAKE_CA_KEY not in str(r.url)
+        assert r.url.params["interval"] == "daily" and r.url.params["convert_to_usd"] == "true"
+    windows = sorted({(int(r.url.params["from"]), int(r.url.params["to"])) for r in seen})
+    assert windows == [(start, start + 500 * DAY_S - 1), (start + 500 * DAY_S, end - 1)]  # `to` is inclusive
+    assert pauses == [COINALYZE_PACE_S] * 6 and COINALYZE_PACE_S >= 60 / 20  # half of 40 calls / minute
+    assert set(frame["exchange"]) == {"all", "binance", "bybit", "okx"}
+
+
+def test_coinalyze_errors_stop_or_fail_without_showing_the_key() -> None:
+    answers = {
+        "429": httpx.Response(429, headers={"Retry-After": "7"}),
+        "401": httpx.Response(401, json={"message": "Invalid/Missing API key"}),
+        "500": httpx.Response(500, text=f"echo api_key={FAKE_CA_KEY}"),
+    }
+    mode = {"now": "429"}
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        if mode["now"] == "down":
+            raise httpx.ConnectError(f"connect failed with header {FAKE_CA_KEY}", request=r)
+        return answers[mode["now"]]
+
+    key = Secret(FAKE_CA_KEY)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RateLimitedError, match="Retry-After=7"):
+            fetch_coinalyze_daily(client, key, "BTC", start_s=JAN1, end_s=JAN1 + DAY_S, sleep=_no_sleep)
+        for now, pattern in (("401", "rejected the API key"), ("500", "HTTP 500"), ("down", "ConnectError")):
+            mode["now"] = now
+            with pytest.raises(ExternalSourceError, match=pattern) as caught:
+                fetch_coinalyze_daily(client, key, "BTC", start_s=JAN1, end_s=JAN1 + DAY_S, sleep=_no_sleep)
+            assert FAKE_CA_KEY not in str(caught.value)
+            # no httpx error (its request object carries the header) is chained, not even as a hidden __context__
+            # (security audit of data expansion 2: `from None` inside the except block kept it reachable)
+            err = caught.value
+            assert err.__cause__ is None and err.__context__ is None
+
+
+@pytest.mark.parametrize("offset", [150, 180, 195, 199])
+def test_a_coinalyze_error_body_is_redacted_before_it_is_cut(offset: int) -> None:
+    """Review of data expansion 2 (medium): cutting the body at 200 characters first left the key's head where the
+    cut fell inside it, and the whole-value replacement no longer matched."""
+    body = "x" * offset + f" token {FAKE_CA_KEY} tail"
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text=body)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(ExternalSourceError, match="HTTP 500") as caught,
+    ):
+        fetch_coinalyze_daily(client, Secret(FAKE_CA_KEY), "BTC", start_s=JAN1, end_s=JAN1 + DAY_S, sleep=_no_sleep)
+    message = str(caught.value)
+    assert not any(FAKE_CA_KEY[:n] in message for n in range(4, len(FAKE_CA_KEY) + 1))
+
+
+def test_a_huge_coinalyze_error_body_is_redacted_in_bounded_time() -> None:
+    """Re-review of data expansion 2 (low): the key-name pattern is quadratic on long runs of word characters and
+    `_`, so only the head of an error body (far longer than any key) is redacted before the cut."""
+    body = "a_" * 100_000  # 200 000 characters: about 3 minutes through the whole-body redaction
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text=body)
+
+    started = time.perf_counter()
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(ExternalSourceError, match="HTTP 500"),
+    ):
+        fetch_coinalyze_daily(client, Secret(FAKE_CA_KEY), "BTC", start_s=JAN1, end_s=JAN1 + DAY_S, sleep=_no_sleep)
+    assert time.perf_counter() - started < 5.0
+    assert 20 * len(FAKE_CA_KEY) <= COINALYZE_REDACT_CHARS  # the cut at 200 stays far inside the redacted head

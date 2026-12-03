@@ -12,6 +12,12 @@ the data queue's external tier runs exactly what it ran before):
 - defillama           stablecoin supply: all, --defillama-chains, the --defillama-top coins
 - announcements       Binance CMS and Upbit notice lists (undocumented paths) and Bitget announcements; a
                       failure here is recorded only (it does not fail the run)
+Data expansion 2 (docs/plans/2026-12-03-data-expansion-2.md):
+- coinalyze           daily liquidations (USD) of --coinalyze-bases on Binance, Bybit and OKX USDT perps, per
+                      exchange and summed (coinalyze.liquidations_1d), from 2022-01 (or --start if later); keyed:
+                      COINALYZE_API_KEY from --coinalyze-env (default C:/dev/secrets/coinalyze.env). A missing
+                      file or empty variable skips this source with one warn line (exit code unaffected); the key
+                      is never printed. One call per 3 s (half the documented 40 / minute)
 Months already fetched a day after they ended are skipped (bulk/external.py `month_is_complete`; every fetch is
 logged in run/external-fetched.json, an empty one or one with unchanged rows included), so a rerun resumes.
 None of these datasets is registered in the catalog yet (ADR-063 draft): research does not read them.
@@ -28,7 +34,8 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from pathlib import Path
 
 SOURCES = ("fng", "coinmetrics", "dvol")
 EXPANSION_SOURCES = (
@@ -39,6 +46,7 @@ EXPANSION_SOURCES = (
     "bybit",
     "defillama",
     "announcements",
+    "coinalyze",
 )
 COINBASE_PRODUCTS = [
     "BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "LINK-USD", "AVAX-USD", "LTC-USD", "BCH-USD",
@@ -59,6 +67,8 @@ def main() -> int:
     ap.add_argument("--defillama-top", type=int, default=10)
     ap.add_argument("--announcement-pages", type=int, default=50, help="max pages per announcement list")
     ap.add_argument("--binance-catalogs", nargs="*", type=int, default=[48, 161])
+    ap.add_argument("--coinalyze-env", type=Path, default=Path("C:/dev/secrets/coinalyze.env"))
+    ap.add_argument("--coinalyze-bases", nargs="*", default=None, help="default bulk/external.py COINALYZE_BASES")
     a = ap.parse_args()
     import httpx
     import polars as pl
@@ -67,6 +77,7 @@ def main() -> int:
     from quant_research.catalog.bootstrap import bootstrap
     from quant_research.catalog.store import Catalog
     from quant_research.config import load_settings
+    from quant_research.d0.keys import COINALYZE_KEY_NAMES, KeyMissingError, load_keys
 
     root = load_settings().data_root
     catalog = Catalog.open(root / "meta" / "catalog.db")
@@ -154,30 +165,42 @@ def main() -> int:
                 rows += frame.height
                 written += write(frame, ex.DERIBIT_RV_DATASET, asset.upper(), ex.DERIBIT_RV_URL)
         elif source == "bybit":
+            ds = ex.BYBIT_FLOW_DATASET
             for symbol in a.bybit_symbols:
+                listed = ex.fetch_bybit_listing(client, symbol)  # published range: first and last day
+                time.sleep(0.2)
                 for month, lo, hi in ex.month_windows(start_ms, end_ms):
-                    if complete(ex.BYBIT_FLOW_DATASET, symbol, month, hi):
+                    if complete(ds, symbol, ex.bybit_month_key(month), hi):
                         continue
                     began = time.time_ns()
+                    done = {d for d in ex.window_days(lo, hi) if ex.fetched_at(fetch_log, ds, symbol, d) is not None}
+                    todo, _ = ex.bybit_month_plan(month, lo, hi, listed, fetched=done)
                     days: list[pl.DataFrame] = []
                     digests: list[str] = []
-                    day = datetime.fromtimestamp(lo / 1000, UTC)
-                    while int(day.timestamp() * 1000) < hi:
-                        got = ex.fetch_bybit_day(client, symbol, day.strftime("%Y-%m-%d"))
-                        if got is not None:
+                    got_days: list[str] = []
+                    for day in todo:
+                        try:
+                            got = ex.fetch_bybit_day(client, symbol, day)
+                        except httpx.HTTPStatusError as e:  # a 5xx a moment ago: the day stays wanted
+                            print(json.dumps({"bybit_day_failed": f"{symbol} {day}", "status": e.response.status_code}))
+                            got = None
+                        if got is not None:  # None: 404 (late upload); asked again by the next run
                             days.append(got[0])
                             digests.append(got[1])
-                        day += timedelta(days=1)
+                            got_days.append(day)
                         time.sleep(0.2)
                     if days:
                         combined = hashlib.sha256("".join(digests).encode()).hexdigest()
                         url = f"{ex.bybit_day_url(symbol, month)}?files={len(digests)}&sha256={combined}"
                         frame = pl.concat(days).sort("event_ns")
                         rows += frame.height
-                        written += write(frame, ex.BYBIT_FLOW_DATASET, symbol, url)
-                    # a month without any file (before the symbol's listing) is logged too: not asked again
-                    if ex.covers_month(month, lo, hi):
-                        ex.note_fetched(fetch_log, ex.BYBIT_FLOW_DATASET, symbol, month, began)
+                        written += write(frame, ds, symbol, url)
+                    for day in got_days:  # after the write: a failed write leaves the days wanted
+                        ex.note_fetched(fetch_log, ds, symbol, day, began)
+                    # whole only when every published day of the month is fetched and the month has ended there
+                    _, whole = ex.bybit_month_plan(month, lo, hi, listed, fetched=done | set(got_days))
+                    if whole:
+                        ex.note_fetched(fetch_log, ds, symbol, ex.bybit_month_key(month), began)
         elif source == "defillama":
             frame = ex.fetch_stablecoin_chart(client, "all")
             rows += frame.height
@@ -216,6 +239,21 @@ def main() -> int:
                 rows += frame.height
                 written += write(frame, ex.ANNOUNCEMENTS_DATASET, venue, url, ex.ANNOUNCEMENT_KEYS)
             return {"rows": rows, "months_written": written, "tolerated_errors": errors}
+        elif source == "coinalyze":
+            try:
+                key = load_keys(a.coinalyze_env, COINALYZE_KEY_NAMES)[COINALYZE_KEY_NAMES[0]]
+            except KeyMissingError as e:  # names the file and variable only, never a value
+                print(json.dumps({"warn": f"coinalyze skipped: {e}"}))
+                return {"skipped": str(e)}
+            history = int(datetime.fromisoformat(ex.COINALYZE_HISTORY_START).replace(tzinfo=UTC).timestamp())
+            lo_s, hi_s = max(start_ms // 1000, history), end_ms // 1000
+            for given in a.coinalyze_bases or ex.COINALYZE_BASES:
+                base = given.upper()
+                if not base.isascii() or not base.isalnum():  # a request parameter and a lake file name
+                    raise ex.ExternalSourceError(f"--coinalyze-bases: {given!r} is not letters and digits")
+                frame = ex.fetch_coinalyze_daily(client, key, base, start_s=lo_s, end_s=hi_s)
+                rows += frame.height
+                written += write(frame, ex.COINALYZE_1D_DATASET, base, ex.COINALYZE_LIQ_URL, ex.COINALYZE_KEYS)
         return {"rows": rows, "months_written": written}
 
     try:
