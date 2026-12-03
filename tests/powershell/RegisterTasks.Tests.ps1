@@ -143,15 +143,18 @@ Describe 'register_d0_task.ps1' {
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'd0 interpreter: .*d0-env.*python\.exe'
         $r.Output | Should -Not -Match '\.venv'
-        foreach ($job in '1m', '1h', '1d', 'upbit-sec', 'bithumb-wallet', 'binance-contract-ls') {
+        foreach ($job in '1m', '1h', '1d', 'upbit-sec', 'ext', 'binance-contract-ls') {
             $r.Output | Should -Match "qr-d0-${job}: -m quant_research\.d0\.cli --once $job"
         }
         ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 6
+        # data expansion 2: ext runs the bithumb-wallet job, so a task of the old name is never registered again
+        $r.Output | Should -Match 'retired \(replaced by qr-d0-ext; disabled if present, not registered again\): qr-d0-bithumb-wallet'
+        $r.Output | Should -Not -Match 'qr-d0-bithumb-wallet: -m'
     }
 
     It 'starts the two data expansion jobs at hh:22:15 and hh:37:15, hourly' {
         $text = Get-Content -LiteralPath (Join-Path $script:Tools 'register_d0_task.ps1') -Raw
-        $text | Should -Match "bithumb-wallet'\s+Trigger = New-ScheduledTaskTrigger -Once -At '00:22:15' -RepetitionInterval \(New-TimeSpan -Hours 1\)"
+        $text | Should -Match "'ext'\s+Trigger = New-ScheduledTaskTrigger -Once -At '00:22:15' -RepetitionInterval \(New-TimeSpan -Hours 1\)"
         $text | Should -Match "binance-contract-ls'\s+Trigger = New-ScheduledTaskTrigger -Once -At '00:37:15' -RepetitionInterval \(New-TimeSpan -Hours 1\)"
     }
 
@@ -247,7 +250,8 @@ Describe 'register_d0_task.ps1' {
         }
         $r.Output | Should -Not -Match 'quant_research'
         # the old collector has no data expansion jobs: their tasks are disabled with the others, never registered
-        $r.Output | Should -Match 'left disabled \(no such job outside the repository\): qr-d0-bithumb-wallet, qr-d0-binance-contract-ls'
+        $r.Output | Should -Match 'left disabled \(no such job outside the repository\): qr-d0-ext, qr-d0-binance-contract-ls'
+        $r.Output | Should -Not -Match 'qr-d0-ext: -m'
         $r.Output | Should -Not -Match 'qr-d0-bithumb-wallet: -m'
         ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
     }
@@ -273,7 +277,7 @@ Describe 'register_d0_task.ps1' {
         $failure | Should -Not -BeNullOrEmpty
         $failure | Should -Match 'registering failed: Access is denied\.'
         $failure | Should -Match 'Registered and enabled with the new definition: zz-d0test-1m\.'
-        $failure | Should -Match 'still DISABLED: zz-d0test-1h, zz-d0test-1d, zz-d0test-upbit-sec, zz-d0test-bithumb-wallet, zz-d0test-binance-contract-ls\.'
+        $failure | Should -Match 'still DISABLED: zz-d0test-1h, zz-d0test-1d, zz-d0test-upbit-sec, zz-d0test-ext, zz-d0test-binance-contract-ls\.'
         $failure | Should -Match 'Get-ScheduledTask zz-d0test-\* \| Enable-ScheduledTask'
         Should -Invoke Disable-ScheduledTask -Times 4 -Exactly
         Should -Invoke Register-ScheduledTask -Times 2 -Exactly
@@ -281,7 +285,7 @@ Describe 'register_d0_task.ps1' {
 
     It 'shows the state of the six tasks after a full registration' {
         Mock Get-ScheduledTask {
-            foreach ($job in '1m', '1h', '1d', 'upbit-sec', 'bithumb-wallet', 'binance-contract-ls') {
+            foreach ($job in '1m', '1h', '1d', 'upbit-sec', 'bithumb-wallet', 'ext', 'binance-contract-ls') {
                 [pscustomobject]@{ TaskName = "zz-d0test-$job"; State = 'Ready' }
             }
         }
@@ -291,7 +295,10 @@ Describe 'register_d0_task.ps1' {
         $out = & $path -EnvDir $script:D0Env -TaskPrefix 'zz-d0test' -WaitSeconds 0 3>$null
         $states = @($out | Where-Object { $_ -isnot [string] })
         $states.Count | Should -Be 6
-        ($states | ForEach-Object { $_.TaskName }) -join ',' | Should -Be 'zz-d0test-1m,zz-d0test-1h,zz-d0test-1d,zz-d0test-upbit-sec,zz-d0test-bithumb-wallet,zz-d0test-binance-contract-ls'
+        # the retired bithumb-wallet task is disabled, not shown among the six registered ones
+        ($states | ForEach-Object { $_.TaskName }) -join ',' | Should -Be 'zz-d0test-1m,zz-d0test-1h,zz-d0test-1d,zz-d0test-upbit-sec,zz-d0test-ext,zz-d0test-binance-contract-ls'
+        Should -Invoke Disable-ScheduledTask -ParameterFilter { $TaskName -eq 'zz-d0test-bithumb-wallet' } -Times 1 -Exactly
+        Should -Invoke Register-ScheduledTask -ParameterFilter { $TaskName -eq 'zz-d0test-bithumb-wallet' } -Times 0 -Exactly
         Should -Invoke Register-ScheduledTask -Times 6 -Exactly
     }
 

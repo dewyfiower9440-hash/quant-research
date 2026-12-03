@@ -1,17 +1,19 @@
 """HTTP adapter with the D0 guard rails: stop file (418), per-venue cooldown (429), header-based skipping,
-Upbit Remaining-Req pacing, bounded retries for transient errors. No API keys, public endpoints only."""
+Upbit Remaining-Req pacing, bounded retries for transient errors. No API keys of its own: a keyed job (data
+expansion 2: the Upbit wallet, Coinalyze) passes its auth header per call, and every error text is redacted."""
 
 from __future__ import annotations
 
 import json
 import os
 import random
+import re
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NoReturn, Protocol
+from typing import NoReturn, Protocol, cast
 
 import httpx
 import structlog
@@ -30,6 +32,7 @@ from quant_research.d0.budget import (
     upbit_wait_s,
     used_weight_1m,
 )
+from quant_research.d0.keys import Secret, redact
 
 log = structlog.get_logger(__name__)
 
@@ -38,7 +41,25 @@ BASE: dict[str, str] = {
     "eapi": "https://eapi.binance.com",
     "upbit": "https://api.upbit.com",
     "bithumb": "https://api.bithumb.com",
+    "coinalyze": "https://api.coinalyze.net",
+    "deribit": "https://www.deribit.com",
 }
+_UPBIT_ERROR_NAME = re.compile(r"[a-z_]{1,64}")
+BODY_REDACT_CHARS = 4096  # head of an error body that is redacted before it is cut to 200 characters
+
+
+def _upbit_error_name(r: httpx.Response) -> str:
+    """`: <name>` of an Upbit error answer (`{"error": {"name": "no_authorization_ip", ...}}`), only when the name
+    is a plain lower-case identifier; nothing else of the body is kept."""
+    try:
+        body: object = r.json()
+    except ValueError:
+        return ""
+    error = cast(dict[str, object], body).get("error") if isinstance(body, dict) else None
+    name = cast(dict[str, object], error).get("name") if isinstance(error, dict) else None
+    return f": {name}" if isinstance(name, str) and _UPBIT_ERROR_NAME.fullmatch(name) else ""
+
+
 STOP_STATE = "STOP-418"
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MAX_RETRIES = 2
@@ -96,12 +117,10 @@ class CycleSkippedAfterError(CycleSkippedError):
 
 
 def base_for(path: str, venue: Venue = "binance") -> str:
-    """The host of an endpoint: Bithumb and Upbit by venue, Binance by path (`/fapi/` and `/futures/data/` on the
-    futures host, `/eapi/` on the options host)."""
-    if venue == "bithumb":
-        return BASE["bithumb"]
-    if venue == "upbit":
-        return BASE["upbit"]
+    """The host of an endpoint: every venue but Binance by venue, Binance by path (`/fapi/` and `/futures/data/` on
+    the futures host, `/eapi/` on the options host)."""
+    if venue != "binance":
+        return BASE[venue]
     if path.startswith(("/fapi/", "/futures/")):
         return BASE["fapi"]
     if path.startswith("/eapi/"):
@@ -132,19 +151,20 @@ class Guard:
         with self.stop_flag.open("w", encoding="utf-8") as fh:
             fh.write(reason + "\n")
 
-    def cooldown_until_ns(self, venue: Venue) -> int:
-        st = store.load_state(self.root, f"cooldown-{venue}")
+    def cooldown_until_ns(self, key: str) -> int:
+        """`key` is a venue, or an endpoint's own cooldown key (`upbit-wallet`, budget.Endpoint.cooldown_key)."""
+        st = store.load_state(self.root, f"cooldown-{key}")
         until = st.get("until_ns") if st else None
         return until if isinstance(until, int) else 0
 
-    def check_cooldown(self, venue: Venue) -> None:
-        until = self.cooldown_until_ns(venue)
+    def check_cooldown(self, key: str) -> None:
+        until = self.cooldown_until_ns(key)
         if until > self.clock.now_ns():
-            raise CycleSkippedError(f"{venue} cooldown until {until}")
+            raise CycleSkippedError(f"{key} cooldown until {until}")
 
-    def set_cooldown(self, venue: Venue, wait_s: float, reason: str) -> None:
+    def set_cooldown(self, key: str, wait_s: float, reason: str) -> None:
         until = self.clock.now_ns() + int(wait_s * 1e9)
-        store.save_state(self.root, f"cooldown-{venue}", {"until_ns": until, "reason": reason})
+        store.save_state(self.root, f"cooldown-{key}", {"until_ns": until, "reason": reason})
 
     def hard_stop(self, reason: str) -> None:
         store.save_state(self.root, STOP_STATE, {"at_ns": self.clock.now_ns(), "reason": reason})
@@ -230,7 +250,7 @@ class Fetcher:
     def _minute(self) -> int:
         return self.clock.now_ns() // 60_000_000_000
 
-    def _precheck(self, endpoint: str, ep_weight: int, venue: Venue) -> None:
+    def _precheck(self, endpoint: str, ep_weight: int, venue: Venue, cooldown_key: str) -> None:
         """Before every attempt (first try and retries): in-process stop flag, stop file, venue cooldown, and for
         Binance the minute's projected weight: all D0 processes' sent weight (shared ledger) + this call against
         the 120 cap, and the IP's last `X-MBX-USED-WEIGHT-1M` + this call against 60 % of 2400. A call that would
@@ -238,7 +258,7 @@ class Fetcher:
         if self.stopped is not None:
             raise HardStopError(self.stopped)
         self.guard.check_stop()
-        self.guard.check_cooldown(venue)
+        self.guard.check_cooldown(cooldown_key)
         if venue == "binance":
             # Documented weight 0 is reserved as 1: unmeasured, and insuranceBalance's documented 1 proved to be 40
             w = max(1, ep_weight)
@@ -268,44 +288,72 @@ class Fetcher:
             self.exit_process(EXIT_STOPPED)  # end this process now whatever was written
         raise HardStopError(reason)
 
-    def get(self, endpoint: str, params: Mapping[str, str | int] | None = None) -> Response:
+    def get(
+        self,
+        endpoint: str,
+        params: Mapping[str, str | int] | None = None,
+        *,
+        headers: Mapping[str, str] | None = None,
+        secrets: Sequence[Secret] = (),
+    ) -> Response:
+        """One call with the guard rails. `headers` (a keyed call's auth header) belong to this call only;
+        every error text goes through `keys.redact` with `secrets`, and a keyed call's errors chain nothing (an
+        httpx error's request object carries the header). Cooldowns use the endpoint's cooldown key."""
         ep = ENDPOINTS[endpoint]
         url = base_for(ep.path, ep.venue) + ep.path
+        # a keyed call is sent once: its header carries a one-time nonce (Upbit answers a reused one with 401
+        # `nonce_used`), so a 5xx or transport error fails the call and the next run tries again (review, data-x2)
+        retries = 0 if ep.private else MAX_RETRIES
         attempt = 0
         while True:
-            self._precheck(endpoint, ep.weight, ep.venue)
+            self._precheck(endpoint, ep.weight, ep.venue, ep.cooldown_key)
             sent = self.clock.now_ns()
+            # A keyed call's error is raised after the `except` block: raised inside it (even `from None`), the
+            # httpx error and its request, auth header included, stay reachable as __context__ (security audit).
+            r: httpx.Response | None = None
+            failure = ""
             try:
-                r = self.client.get(url, params=dict(params or {}), timeout=TIMEOUT)
+                r = self.client.get(url, params=dict(params or {}), headers=dict(headers or {}), timeout=TIMEOUT)
             except httpx.TransportError as e:
                 self._count(endpoint, ep.weight)  # the ledger already holds it (reserved before sending)
-                if attempt >= MAX_RETRIES:
-                    raise CallFailedError(f"{endpoint}: transport error after {attempt + 1} tries: {e!r}") from e
-                self.clock.sleep(backoff_s(attempt, jitter=self.jitter()))
-                attempt += 1
-                continue
+                if attempt < retries:
+                    self.clock.sleep(backoff_s(attempt, jitter=self.jitter()))
+                    attempt += 1
+                    continue
+                failure = f"{endpoint}: transport error after {attempt + 1} tries: {redact(repr(e), secrets)}"
+                if not ep.private:
+                    raise CallFailedError(failure) from e
+            except httpx.HTTPError as e:  # DecodingError, TooManyRedirects ...: not transient, not a crash either
+                self._count(endpoint, ep.weight)
+                failure = f"{endpoint}: {type(e).__name__}: {redact(str(e), secrets)}"
+                if not ep.private:
+                    raise CallFailedError(failure) from e
+            if r is None:
+                raise CallFailedError(failure)
             recv = self.clock.now_ns()
-            headers = {k.lower(): v for k, v in r.headers.items()}
-            outcome = classify(r.status_code, headers, venue=ep.venue)
+            rheaders = {k.lower(): v for k, v in r.headers.items()}
+            outcome = classify(r.status_code, rheaders, venue=ep.venue, private=ep.private)
             if outcome.decision is Decision.HARD_STOP:  # before any other write: nothing may get in its way
                 self._hard_stop(f"{outcome.reason} on {endpoint}")
             self._count(endpoint, ep.weight)
-            used = used_weight_1m(headers)
+            used = used_weight_1m(rheaders)
             if used is not None and ep.venue == "binance":
                 self._ip_used[self._minute()] = used
             if outcome.decision is Decision.COOLDOWN:
-                self.guard.set_cooldown(ep.venue, outcome.wait_s, outcome.reason)
-                self.guard.alert("warn", f"{outcome.reason} on {endpoint}; cooldown {outcome.wait_s:.0f}s")
-                raise CycleSkippedError(outcome.reason)
+                reason = outcome.reason + _upbit_error_name(r) if ep.private else outcome.reason
+                self.guard.set_cooldown(ep.cooldown_key, outcome.wait_s, reason)
+                self.guard.alert("warn", f"{reason} on {endpoint}; {ep.cooldown_key} cooldown {outcome.wait_s:.0f}s")
+                raise CycleSkippedError(reason)
             if outcome.decision is Decision.RETRY:
-                if attempt >= MAX_RETRIES:
+                if attempt >= retries:
                     raise CallFailedError(f"{endpoint}: {outcome.reason} after {attempt + 1} tries")
                 self.clock.sleep(backoff_s(attempt, jitter=self.jitter()))
                 attempt += 1
                 continue
             if outcome.decision is Decision.FAIL:
-                raise CallFailedError(f"{endpoint}: {outcome.reason} body={r.text[:200]!r}")
-            resp = self._finish(endpoint, ep.venue, r, headers, sent=sent, recv=recv)
+                body = redact(r.text[:BODY_REDACT_CHARS], secrets)[:200]
+                raise CallFailedError(f"{endpoint}: {outcome.reason} body={body!r}")
+            resp = self._finish(endpoint, ep.venue, r, rheaders, sent=sent, recv=recv)
             if outcome.decision is Decision.SKIP_CYCLE:
                 log.warning("d0.cycle_skipped", endpoint=endpoint, reason=outcome.reason)
                 raise CycleSkippedAfterError(outcome.reason, resp)

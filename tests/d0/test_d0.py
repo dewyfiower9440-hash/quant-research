@@ -17,15 +17,33 @@ import httpx
 import pytest
 
 from quant_research.d0 import budget, store
+from quant_research.d0 import jobs as jobs_module
 from quant_research.d0.budget import Decision
-from quant_research.d0.cli import EXIT_LOCKED, EXIT_OK, EXIT_STOPPED, due_jobs, jobs_due_between, run_once
+from quant_research.d0.cli import (
+    EXIT_FAILED,
+    EXIT_LOCKED,
+    EXIT_OK,
+    EXIT_STOPPED,
+    due_jobs,
+    jobs_due_between,
+    run_once,
+)
 from quant_research.d0.jobs import (
+    COINALYZE_PACE_S,
+    COINALYZE_SYMBOLS,
     CONTRACT_MAX_CALLS,
     CONTRACT_WINDOW_MS,
+    EXT_STATE,
     MAX_OPTION_OI_CALLS,
+    STALE_LOCK_S,
+    KeyFiles,
     Run,
+    coinalyze_cursor_key,
+    coinalyze_points,
     contract_series,
     exchange_ts_ms,
+    ext_due,
+    ext_tried_key,
     job_1d,
     job_1h,
     job_binance_contract_ls,
@@ -34,6 +52,7 @@ from quant_research.d0.jobs import (
     option_pairs,
     quarter_symbols,
 )
+from quant_research.d0.keys import Secret
 from quant_research.d0.net import STOP_STATE, CallFailedError, CycleSkippedError, Fetcher, Guard, HardStopError
 
 T0_NS = 1_796_000_000_000_000_000  # 2026-12-01T...Z, whole second
@@ -1134,7 +1153,440 @@ def test_the_new_jobs_run_in_their_own_minutes() -> None:
     for t in range(day, day + 86_400):
         for job in due_jobs(t):
             minutes.setdefault(job, set()).add((t // 60) % 60)
-    assert minutes["bithumb-wallet"] == {22} and minutes["binance-contract-ls"] == {37}
+    # data expansion 2 (design choice 1): the hh:22:15 task runs the `ext` bundle, which runs bithumb-wallet
+    assert minutes["ext"] == {22} and minutes["binance-contract-ls"] == {37}
+    assert "bithumb-wallet" not in minutes  # no task of its own any more
     assert not (minutes["binance-contract-ls"] & minutes["1h"]) and not (
         minutes["binance-contract-ls"] & minutes["upbit-sec"]
     )
+
+
+# --- data expansion 2: isolated Coinalyze / Deribit venues, the keyed Upbit wallet endpoint ------------------
+
+FAKE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJhY2Nlc3Nfa2V5IjoiZmFrZSJ9.c2lnbmF0dXJlLWZha2UtZmFrZS1mYWtlLWZha2UtZmFrZQ"
+FAKE_CA = "fake-coinalyze-key-0000-1111-2222-3333"
+
+
+@pytest.mark.parametrize(
+    ("status", "venue", "private", "decision"),
+    [
+        (418, "coinalyze", True, Decision.COOLDOWN),
+        (403, "coinalyze", True, Decision.COOLDOWN),
+        (429, "coinalyze", True, Decision.COOLDOWN),
+        (502, "coinalyze", True, Decision.COOLDOWN),
+        (401, "coinalyze", True, Decision.FAIL),  # a wrong key: recorded each run, nothing else stops
+        (418, "deribit", False, Decision.COOLDOWN),
+        (500, "deribit", False, Decision.COOLDOWN),
+        (400, "deribit", False, Decision.FAIL),
+        (200, "deribit", False, Decision.PROCEED),
+        (401, "upbit", True, Decision.COOLDOWN),  # the keyed wallet: allowed-IP mismatch while away
+        (403, "upbit", True, Decision.COOLDOWN),
+        (418, "upbit", True, Decision.HARD_STOP),  # Upbit's IP block is shared with T0: still the global stop
+        (401, "upbit", False, Decision.FAIL),
+    ],
+)
+def test_classify_isolates_the_new_venues_and_the_keyed_upbit_call(
+    status: int, venue: budget.Venue, private: bool, decision: Decision
+) -> None:
+    assert budget.classify(status, {}, venue=venue, private=private).decision is decision
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "host"), [("coinalyze_liquidations", "api.coinalyze.net"), ("deribit_rv", "www.deribit.com")]
+)
+@pytest.mark.parametrize("status", [418, 403, 429, 500])
+def test_a_coinalyze_or_deribit_block_is_a_cooldown_of_that_venue_only(
+    tmp_path: Path, endpoint: str, host: str, status: int
+) -> None:
+    """User instruction (data expansion 2): Coinalyze and Deribit share no IP budget with T0. Their blocks and
+    errors pause that venue alone: no stop file, nothing in the Binance ledger, every other venue goes on."""
+    clock = FakeClock()
+
+    def h(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(status) if req.url.host == host else ok([])
+
+    f, seen = make(tmp_path, h, clock)
+    venue = budget.ENDPOINTS[endpoint].venue
+    with pytest.raises(CycleSkippedError):
+        f.get(endpoint)
+    assert len(seen) == 1
+    assert store.load_state(tmp_path, STOP_STATE) is None and not f.guard.stop_flag.exists()
+    assert f.guard.minute_weight(_minute(f)) == 0
+    assert f.guard.cooldown_until_ns(venue) > clock.t
+    with pytest.raises(CycleSkippedError):
+        f.get(endpoint)  # cooling down: nothing sent
+    assert len(seen) == 1
+    other = "deribit_rv" if endpoint == "coinalyze_liquidations" else "coinalyze_liquidations"
+    assert f.get(other).status == 200
+    assert f.get("bithumb_assets_status").status == 200
+    assert f.get("premium_index_all").status == 200
+    assert f.get("upbit_candles_sec", {"market": "KRW-BTC"}).status == 200
+
+
+def test_the_new_endpoints_go_to_their_own_hosts(tmp_path: Path) -> None:
+    f, seen = make(tmp_path, lambda r: ok([]))
+    f.get("coinalyze_liquidations", {"symbols": "BTCUSDT.6"}, headers={"api_key": FAKE_CA})
+    f.get("deribit_rv", {"currency": "BTC"})
+    f.get("upbit_wallet_status", headers={"Authorization": f"Bearer {FAKE_JWT}"})
+    assert [(r.url.host, r.url.path) for r in seen] == [
+        ("api.coinalyze.net", "/v1/liquidation-history"),
+        ("www.deribit.com", "/api/v2/public/get_historical_volatility"),
+        ("api.upbit.com", "/v1/status/wallet"),
+    ]
+    assert seen[0].headers["api_key"] == FAKE_CA and FAKE_CA not in str(seen[0].url)
+    assert seen[2].headers["authorization"] == f"Bearer {FAKE_JWT}"
+    assert "authorization" not in {k.lower() for k in seen[1].headers}  # headers belong to the one call
+    assert f.guard.minute_weight(_minute(f)) == 0
+
+
+def test_an_upbit_wallet_auth_failure_cools_down_the_wallet_only(tmp_path: Path) -> None:
+    """User instruction: a 401 (allowed IP list, key) is normal away from home. It cools down `upbit-wallet` and
+    writes one warn line naming the Upbit error; the public Upbit candles and every other job go on."""
+    clock = FakeClock()
+    error = {"error": {"name": "no_authorization_ip", "message": "This is not a verified IP."}}
+
+    def h(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json=error) if req.url.path == "/v1/status/wallet" else ok([])
+
+    f, seen = make(tmp_path, h, clock)
+    with pytest.raises(CycleSkippedError):
+        f.get("upbit_wallet_status", headers={"Authorization": f"Bearer {FAKE_JWT}"})
+    assert f.guard.cooldown_until_ns("upbit-wallet") > clock.t
+    assert f.guard.cooldown_until_ns("upbit") == 0
+    assert store.load_state(tmp_path, STOP_STATE) is None
+    alerts = (tmp_path / "alerts.log").read_text(encoding="utf-8").splitlines()
+    assert len(alerts) == 1 and "no_authorization_ip" in alerts[0] and '"warn"' in alerts[0]
+    assert FAKE_JWT not in alerts[0]
+    with pytest.raises(CycleSkippedError):
+        f.get("upbit_wallet_status", headers={"Authorization": f"Bearer {FAKE_JWT}"})
+    assert len(seen) == 1  # cooling down: nothing sent
+    assert f.get("upbit_candles_sec", {"market": "KRW-BTC"}).status == 200
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+
+
+def test_an_upbit_wallet_418_still_stops_every_job(tmp_path: Path) -> None:
+    f, seen = make(tmp_path, lambda r: httpx.Response(418))
+    with pytest.raises(HardStopError):
+        f.get("upbit_wallet_status", headers={"Authorization": f"Bearer {FAKE_JWT}"})
+    with pytest.raises(HardStopError):
+        f.get("coinalyze_liquidations")  # the D0 stop holds every job
+    assert len(seen) == 1
+
+
+def test_errors_of_keyed_calls_carry_no_key_token_or_chained_request(tmp_path: Path) -> None:
+    mode = {"now": "400"}
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if mode["now"] == "down":
+            raise httpx.ConnectError(f"failed with Authorization: Bearer {FAKE_JWT} api_key={FAKE_CA}", request=req)
+        if mode["now"] == "redirects":  # an httpx error that is not a TransportError (re-review, data-x2)
+            raise httpx.TooManyRedirects(f"loop with Bearer {FAKE_JWT} api_key={FAKE_CA}", request=req)
+        return httpx.Response(400, text=f"bad request echo Bearer {FAKE_JWT} key {FAKE_CA}")
+
+    f, _ = make(tmp_path, h)
+    for now in ("400", "down", "redirects"):
+        mode["now"] = now
+        for endpoint, headers in (
+            ("upbit_wallet_status", {"Authorization": f"Bearer {FAKE_JWT}"}),
+            ("coinalyze_liquidations", {"api_key": FAKE_CA}),
+        ):
+            with pytest.raises(CallFailedError) as caught:
+                f.get(endpoint, headers=headers, secrets=(Secret(FAKE_CA),))
+            text = str(caught.value)
+            assert FAKE_JWT not in text and FAKE_CA not in text and FAKE_JWT.split(".")[2] not in text
+            err = caught.value
+            # security audit (low): `from None` only hides the httpx error; its request (auth header included)
+            # stayed reachable as __context__. A keyed call's error now has no context at all.
+            assert err.__cause__ is None and err.__context__ is None
+
+
+@pytest.mark.parametrize("failure", ["502", "timeout"])
+def test_a_keyed_call_is_never_retried_with_the_same_token(tmp_path: Path, failure: str) -> None:
+    """Review of data expansion 2 (medium): a retry re-sent the same JWT; when Upbit had already used its nonce the
+    retry answered 401 `nonce_used`, and one transient error became a three-hour auth cooldown. A keyed call is
+    sent once per run: a 5xx or transport error fails the call, no cooldown is set, the next run tries again."""
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if failure == "timeout":
+            raise httpx.ReadTimeout("timed out", request=req)
+        return httpx.Response(502)
+
+    f, seen = make(tmp_path, h)
+    with pytest.raises(CallFailedError):
+        f.get("upbit_wallet_status", headers={"Authorization": f"Bearer {FAKE_JWT}"})
+    assert len(seen) == 1
+    assert f.guard.cooldown_until_ns("upbit-wallet") == 0
+    public, seen_public = make(tmp_path / "public", h)
+    with pytest.raises(CallFailedError):
+        public.get("upbit_candles_sec", {"market": "KRW-BTC"})
+    assert len(seen_public) == 1 + 2  # public calls keep their bounded retries
+
+
+def test_an_upbit_wallet_429_cools_down_the_wallet_only(tmp_path: Path) -> None:
+    clock = FakeClock()
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/status/wallet":
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        return ok([])
+
+    f, _ = make(tmp_path, h, clock)
+    with pytest.raises(CycleSkippedError):
+        f.get("upbit_wallet_status", headers={"Authorization": f"Bearer {FAKE_JWT}"})
+    assert f.guard.cooldown_until_ns("upbit-wallet") > clock.t
+    assert f.guard.cooldown_until_ns("upbit") == 0
+    assert f.get("upbit_candles_sec", {"market": "KRW-BTC"}).status == 200
+
+
+# --- data expansion 2: the jobs ---------------------------------------------------------------------------------
+
+HOUR_NS = 3_600 * 10**9
+DAY0_NS = int(datetime(2026, 12, 4, tzinfo=UTC).timestamp()) * 10**9
+WALLET_OK = [{"currency": "BTC", "wallet_state": "working", "net_type": "BTC", "network_name": "Bitcoin"}]
+RV_OK = {"result": [[1_700_000_000_000, 41.5], [1_700_003_600_000, 42.0]]}
+
+
+def _obj(value: store.Json) -> dict[str, store.Json]:
+    """A JSON object of a stored record (the test fails if it is not one)."""
+    assert isinstance(value, dict)
+    return value
+
+
+def _keys(tmp_path: Path, *, upbit: bool = True, coinalyze: bool = True) -> KeyFiles:
+    up, ca = tmp_path / "secrets" / "upbit.env", tmp_path / "secrets" / "coinalyze.env"
+    up.parent.mkdir(parents=True, exist_ok=True)
+    if upbit:
+        up.write_bytes(b"UPBIT_ACCESS_KEY=fake-access-key-0000000000\nUPBIT_SECRET_KEY=fake-secret-key-1111111111\n")
+    if coinalyze:
+        ca.write_bytes(f"COINALYZE_API_KEY={FAKE_CA}\n".encode())
+    return KeyFiles(upbit=up, coinalyze=ca)
+
+
+def _liq_answer(req: httpx.Request, points: dict[int, float]) -> httpx.Response:
+    lo, hi = int(req.url.params["from"]), int(req.url.params["to"])
+    history = [{"t": t, "l": v, "s": 0.0} for t, v in sorted(points.items()) if lo <= t <= hi]
+    return ok([{"symbol": req.url.params["symbols"], "history": history}])
+
+
+def _ext_handler(points: dict[int, float], failing: str | None = None) -> Handler:
+    def h(req: httpx.Request) -> httpx.Response:
+        host = req.url.host
+        if failing is not None and failing in (host, req.url.path):
+            return httpx.Response(400, text="bad request")
+        if host == "api.bithumb.com":
+            return ok(BITHUMB_OK)
+        if req.url.path == "/v1/status/wallet":
+            return ok(WALLET_OK)
+        if host == "www.deribit.com":
+            return ok(RV_OK)
+        if host == "api.coinalyze.net":
+            return _liq_answer(req, points)
+        return ok([])
+
+    return h
+
+
+def test_ext_runs_the_wallets_hourly_deribit_daily_and_coinalyze_1m_and_5m_in_separate_runs() -> None:
+    assert ext_due(DAY0_NS, {}) == ["bithumb-wallet", "upbit-wallet", "deribit-rv", "coinalyze-1m"]
+    done = {"deribit-rv": DAY0_NS, "coinalyze-1m": DAY0_NS}
+    assert ext_due(DAY0_NS + HOUR_NS, done) == ["bithumb-wallet", "upbit-wallet", "coinalyze-5m"]
+    done["coinalyze-5m"] = DAY0_NS + HOUR_NS
+    assert ext_due(DAY0_NS + 2 * HOUR_NS, done) == ["bithumb-wallet", "upbit-wallet"]
+    assert ext_due(DAY0_NS + 6 * HOUR_NS - 9 * 60 * 10**9, done)[-1] == "coinalyze-1m"  # every sixth hourly run
+    next_day = ext_due(DAY0_NS + 24 * HOUR_NS + 60 * 10**9, {**done, "coinalyze-1m": DAY0_NS + 23 * HOUR_NS})
+    assert next_day == ["bithumb-wallet", "upbit-wallet", "deribit-rv", "coinalyze-5m"]
+
+
+def test_ext_writes_every_sub_job_without_any_binance_call(tmp_path: Path) -> None:
+    clock = FakeClock(DAY0_NS + 22 * 60 * 10**9)
+    points = {DAY0_NS // 10**9 - 600: 1000.0}
+    f, seen = make(tmp_path, _ext_handler(points), clock)
+    assert run_once(tmp_path, "ext", f, _keys(tmp_path)) == EXIT_OK
+    assert {r.url.host for r in seen} == {"api.bithumb.com", "api.upbit.com", "www.deribit.com", "api.coinalyze.net"}
+    assert f.guard.minute_weight(_minute(f)) == 0
+    [wallet] = _parts(tmp_path, "upbit.wallet_status")
+    assert wallet["payload"] == WALLET_OK
+    wallet_req = next(r for r in seen if r.url.path == "/v1/status/wallet")
+    assert wallet_req.headers["authorization"].startswith("Bearer ey")
+    currencies = sorted(str(_obj(rec["payload"])["currency"]) for rec in _parts(tmp_path, "deribit.realized_vol_1h"))
+    assert currencies == ["BTC", "ETH"]
+    liq = _parts(tmp_path, "coinalyze.liquidations_1m")
+    assert len(liq) == len(COINALYZE_SYMBOLS) == 18
+    calls = [r for r in seen if r.url.host == "api.coinalyze.net"]
+    assert all(r.headers["api_key"] == FAKE_CA and FAKE_CA not in str(r.url) for r in calls)
+    assert clock.sleeps.count(3.0) == 18  # one call per 3 s: half of Coinalyze's 40 per minute
+    assert _parts(tmp_path, "coinalyze.liquidations_5m") == []  # never in the same run as 1m
+
+
+def test_ext_sub_jobs_are_isolated_from_each_other(tmp_path: Path) -> None:
+    f, seen = make(tmp_path, _ext_handler({}, failing="www.deribit.com"), FakeClock(DAY0_NS))
+    assert run_once(tmp_path, "ext", f, _keys(tmp_path)) == EXIT_FAILED  # the failure is reported...
+    assert _parts(tmp_path, "bithumb.wallet_status") and _parts(tmp_path, "upbit.wallet_status")  # ...others ran
+    assert any(r.url.host == "api.coinalyze.net" for r in seen)
+    st = store.load_state(tmp_path, EXT_STATE)
+    assert st is not None and "deribit-rv" not in st and "upbit-wallet" in st  # only what succeeded counts done
+
+
+def test_a_missing_key_skips_that_sub_job_only_and_exits_ok(tmp_path: Path) -> None:
+    f, seen = make(tmp_path, _ext_handler({}), FakeClock(DAY0_NS))
+    keys = _keys(tmp_path, upbit=False, coinalyze=False)
+    assert run_once(tmp_path, "ext", f, keys) == EXIT_OK
+    assert {r.url.host for r in seen} == {"api.bithumb.com", "www.deribit.com"}
+    st = store.load_state(tmp_path, EXT_STATE)
+    assert st is not None and "upbit-wallet" not in st and "coinalyze-1m" not in st  # still due next run
+    assert run_once(tmp_path, "upbit-wallet", f, keys) == EXIT_OK  # alone too: a skip, not a failure
+    assert run_once(tmp_path, "coinalyze-5m", f, keys) == EXIT_OK
+    assert {r.url.host for r in seen} == {"api.bithumb.com", "www.deribit.com"}  # still no keyed call sent
+
+
+def test_an_upbit_418_inside_ext_stops_d0(tmp_path: Path) -> None:
+    def h(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(418) if req.url.path == "/v1/status/wallet" else _ext_handler({})(req)
+
+    f, _ = make(tmp_path, h, FakeClock(DAY0_NS))
+    assert run_once(tmp_path, "ext", f, _keys(tmp_path)) == EXIT_STOPPED
+
+
+def test_coinalyze_cursors_are_per_series_move_after_the_write_and_overlaps_write_no_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(DAY0_NS)
+    t0 = DAY0_NS // 10**9
+    points = {t0 - 3_600: 1.0, t0 - 1_800: 2.0, t0 - 300: 3.0}
+    f, seen = make(tmp_path, _ext_handler(points), clock)
+    keys = _keys(tmp_path)
+    assert run_once(tmp_path, "coinalyze-1m", f, keys) == EXIT_OK
+    btc = coinalyze_cursor_key("coinalyze-1m", "BTCUSDT_PERP.A")
+    assert store.load_state(tmp_path, btc) == {"newest_s": t0 - 300}
+    assert store.load_state(tmp_path, coinalyze_cursor_key("coinalyze-5m", "BTCUSDT_PERP.A")) is None
+    points[t0 + 60] = 4.0
+    clock.t += 10 * 60 * 10**9
+    seen.clear()
+    assert run_once(tmp_path, "coinalyze-1m", f, keys) == EXIT_OK
+    first = next(r for r in seen if r.url.params["symbols"] == "BTCUSDT_PERP.A")
+    assert int(first.url.params["from"]) == t0 - 300 + 1  # continues after the cursor
+    ts: list[store.Json] = []
+    for rec in _parts(tmp_path, "coinalyze.liquidations_1m"):
+        payload = _obj(rec["payload"])
+        history = payload["history"]
+        if payload["symbol"] == "BTCUSDT_PERP.A" and isinstance(history, list):
+            ts.extend(_obj(p)["t"] for p in history)
+    assert ts == [t0 - 3_600, t0 - 1_800, t0 - 300, t0 + 60]  # in order, no duplicate
+
+    def broken_write(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    points[t0 + 900] = 5.0
+    clock.t += 30 * 60 * 10**9
+    monkeypatch.setattr(store, "write_part", broken_write)
+    assert run_once(tmp_path, "coinalyze-1m", f, keys) == EXIT_FAILED
+    assert store.load_state(tmp_path, btc) == {"newest_s": t0 + 60}  # the cursor did not move past unwritten rows
+
+
+def test_the_d0_coinalyze_symbols_match_the_external_source() -> None:
+    from quant_research.bulk.external import COINALYZE_BASES as EXTERNAL_BASES
+    from quant_research.bulk.external import COINALYZE_EXCHANGES, coinalyze_symbol
+
+    expected = tuple(coinalyze_symbol(b, c) for b in EXTERNAL_BASES for c in COINALYZE_EXCHANGES)
+    assert expected == COINALYZE_SYMBOLS
+    assert COINALYZE_PACE_S >= 60 / 20  # 20 calls / minute at most
+
+
+def test_coinalyze_points_keep_the_symbol_after_the_cursor_and_reject_other_shapes() -> None:
+    body: store.Json = [
+        {"symbol": "BTCUSDT.6", "history": [{"t": 60, "l": 1}, {"t": 120, "l": 2}, {"t": 120, "l": 3}]},
+        {"symbol": "ETHUSDT.6", "history": [{"t": 60, "l": 9}]},
+    ]
+    assert coinalyze_points(body, "BTCUSDT.6", after_s=60, to_s=179) == [{"t": 120, "l": 3}]
+    assert coinalyze_points(body, "BTCUSDT.6", after_s=None, to_s=60) == [{"t": 60, "l": 1}]
+    bads: list[store.Json] = [
+        {"x": 1},
+        [{"symbol": "BTCUSDT.6", "history": "x"}],
+        [{"symbol": "BTCUSDT.6", "history": [{}]}],
+    ]
+    for bad in bads:
+        with pytest.raises(ValueError, match="coinalyze"):
+            coinalyze_points(bad, "BTCUSDT.6", after_s=None, to_s=10)
+
+
+# --- review of step 6 (data expansion 2) ------------------------------------------------------------------------
+
+
+def test_a_failing_coinalyze_1m_does_not_starve_5m() -> None:
+    """Review (medium): 1m only counted successes, so while it kept failing it was due every hour and 5m (never in
+    the same run) never ran. The 1m rhythm now follows its last attempt; done still means success."""
+    state: dict[str, int] = {"deribit-rv": DAY0_NS}
+    for hour in range(1, 7):
+        now = DAY0_NS + hour * HOUR_NS
+        due = ext_due(now, state)
+        if "coinalyze-1m" in due:
+            state[ext_tried_key("coinalyze-1m")] = now  # tried and failed: no success recorded
+        if "coinalyze-5m" in due:
+            state["coinalyze-5m"] = now
+    assert "coinalyze-5m" in state  # 5m ran on the day 1m kept failing
+    assert "coinalyze-1m" not in state  # 1m never counted done
+    assert ext_due(DAY0_NS + 7 * HOUR_NS, state)[-1] == "coinalyze-1m"  # and is tried again six hours later
+
+
+def test_ext_and_a_sub_job_run_alone_share_the_sub_jobs_lock(tmp_path: Path) -> None:
+    """Review (medium): ext held only `ext.lock`, so `--once coinalyze-1m` beside it read the same cursors, wrote
+    the same rows twice and doubled the calls on the key. ext now takes each sub-job's own lock and skips a held one."""
+    f, seen = make(tmp_path, _ext_handler({}), FakeClock(DAY0_NS))
+    with store.job_lock(tmp_path, "coinalyze-1m", now_ns=f.clock.now_ns(), stale_after_s=STALE_LOCK_S["coinalyze-1m"]):
+        assert run_once(tmp_path, "ext", f, _keys(tmp_path)) == EXIT_OK
+    assert not any(r.url.host == "api.coinalyze.net" for r in seen)  # the held sub-job was skipped...
+    assert _parts(tmp_path, "upbit.wallet_status")  # ...the others ran
+    st = store.load_state(tmp_path, EXT_STATE)
+    assert st is not None and "coinalyze-1m" not in st
+
+
+def test_a_corrupt_ext_schedule_does_not_stop_the_bundle(tmp_path: Path) -> None:
+    """Review (low): an unreadable ext-schedule.json raised before any sub-job, so every hour collected nothing."""
+    state = store.state_path(tmp_path, EXT_STATE)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_bytes(b"{not json")
+    f, _ = make(tmp_path, _ext_handler({}), FakeClock(DAY0_NS))
+    assert run_once(tmp_path, "ext", f, _keys(tmp_path)) == EXIT_OK
+    assert _parts(tmp_path, "bithumb.wallet_status") and _parts(tmp_path, "upbit.wallet_status")
+
+
+@pytest.mark.parametrize("endpoint", ["premium_index_all", "upbit_wallet_status"])
+def test_an_undecodable_response_is_a_failed_call_not_a_crash(tmp_path: Path, endpoint: str) -> None:
+    """Review (low): httpx DecodingError / TooManyRedirects are not TransportErrors and escaped every handler."""
+
+    def h(req: httpx.Request) -> httpx.Response:
+        raise httpx.DecodingError(f"broken gzip with Bearer {FAKE_JWT}", request=req)
+
+    f, _ = make(tmp_path, h)
+    headers = {"Authorization": f"Bearer {FAKE_JWT}"} if endpoint == "upbit_wallet_status" else None
+    with pytest.raises(CallFailedError) as caught:
+        f.get(endpoint, headers=headers)
+    assert FAKE_JWT not in str(caught.value)
+
+
+def test_coinalyze_asks_only_closed_intervals_and_stops_at_its_run_budget(tmp_path: Path) -> None:
+    clock = FakeClock(DAY0_NS + 90 * 10**9)  # 00:01:30: the 00:01 minute is still forming
+    budget_s = int(jobs_module.COINALYZE_RUN_BUDGET_S)
+
+    def h(req: httpx.Request) -> httpx.Response:
+        clock.t += 60 * 10**9  # each call takes a minute: the budget ends the run early
+        return _ext_handler({})(req)
+
+    f, seen = make(tmp_path, h, clock)
+    assert run_once(tmp_path, "coinalyze-1m", f, _keys(tmp_path)) == EXIT_OK
+    assert {int(r.url.params["to"]) for r in seen} == {DAY0_NS // 10**9 + 60 - 1}  # the last closed minute
+    assert 1 < len(seen) <= budget_s // 60 + 1 < len(COINALYZE_SYMBOLS)
+
+
+def test_a_coinalyze_cooldown_inside_ext_is_a_skip_and_the_others_run(tmp_path: Path) -> None:
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "api.coinalyze.net":
+            return httpx.Response(429, headers={"Retry-After": "600"})
+        return _ext_handler({})(req)
+
+    f, _ = make(tmp_path, h, FakeClock(DAY0_NS))
+    assert run_once(tmp_path, "ext", f, _keys(tmp_path)) == EXIT_OK
+    assert f.guard.cooldown_until_ns("coinalyze") > 0
+    assert _parts(tmp_path, "deribit.realized_vol_1h") and _parts(tmp_path, "upbit.wallet_status")
+    st = store.load_state(tmp_path, EXT_STATE)
+    assert st is not None and "coinalyze-1m" not in st and st[ext_tried_key("coinalyze-1m")] is not None

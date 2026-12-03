@@ -20,11 +20,19 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
-Venue = Literal["binance", "upbit", "bithumb"]
-# Bithumb (data expansion 1, user memo 1): T0 does not use it and it shares no IP budget with Binance or Upbit, so
-# its blocks and errors (418, 403, 429, 5xx) only pause Bithumb: a cooldown of its own, no stop file, no weight.
+Venue = Literal["binance", "upbit", "bithumb", "coinalyze", "deribit"]
+# Isolated venues: T0 does not use them and they share no IP budget with Binance or Upbit, so their blocks and
+# errors (418, 403, 429, 5xx) only pause that venue: a cooldown of its own, no stop file, no weight. Bithumb by
+# user memo 1 of data expansion 1; Coinalyze and Deribit by the user instruction of data expansion 2.
+ISOLATED_VENUES: frozenset[str] = frozenset({"bithumb", "coinalyze", "deribit"})
 BITHUMB_COOLDOWN_S = 3_600.0  # one hourly cycle, or the server's Retry-After when it sends one
+ISOLATED_COOLDOWN_S = BITHUMB_COOLDOWN_S
 BITHUMB_COOLDOWN_STATUSES = frozenset({403, 418, 429})
+# The keyed Upbit wallet call (data expansion 2): an auth failure (401 / 403: allowed-IP list, key, nonce) is the
+# normal state away from home, so it cools down that call alone (cooldown key `upbit-wallet`) for three hourly
+# runs, with one warn line each time. Upbit's 418 stays the global stop (the IP is shared with T0).
+UPBIT_AUTH_COOLDOWN_S = 3 * 3_600.0 - 60.0
+UPBIT_AUTH_STATUSES = frozenset({401, 403})
 
 BINANCE_IP_WEIGHT_LIMIT_1M = 2400
 D0_SHARE = 0.05  # D0 may use at most 5 % of the IP budget: T0 shares the same IP
@@ -42,6 +50,12 @@ class Endpoint:
     weight: int  # Binance IP weight; Upbit endpoints count requests, weight 0 here
     group: str  # Upbit rate-limit group, "ip" for Binance
     doc: str
+    cooldown: str | None = None  # the cooldown state's key; None = the venue (data expansion 2)
+    private: bool = False  # keyed: the job passes the auth header, every error text is redacted
+
+    @property
+    def cooldown_key(self) -> str:
+        return self.cooldown or self.venue
 
 
 FAPI_DOC = "https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api"
@@ -97,6 +111,28 @@ ENDPOINTS: dict[str, Endpoint] = {
         0,
         "public",
         "https://apidocs.bithumb.com/reference/%EC%9E%85%EC%B6%9C%EA%B8%88-%EC%A7%80%EC%9B%90-%ED%98%84%ED%99%A9-multichain",
+    ),
+    # Data expansion 2 (docs/measurements/2026-12-03-data-x2-endpoints.md). Upbit wallet: keyed (JWT), group
+    # `default` (30 / s; one call an hour), its own cooldown key so an auth failure never pauses the public calls.
+    "upbit_wallet_status": Endpoint(
+        "upbit",
+        "/v1/status/wallet",
+        0,
+        "default",
+        "https://docs.upbit.com/kr/reference/rate-limits",  # the wallet page's own URL was not recorded
+        cooldown="upbit-wallet",
+        private=True,
+    ),
+    # Coinalyze: 40 calls / minute per key, each symbol one call; the job paces at half (one call per 3 s)
+    "coinalyze_liquidations": Endpoint(
+        "coinalyze", "/v1/liquidation-history", 0, "key", "https://api.coinalyze.net/v1/doc/", private=True
+    ),
+    "deribit_rv": Endpoint(
+        "deribit",
+        "/api/v2/public/get_historical_volatility",
+        0,
+        "public",
+        "https://docs.deribit.com/#public-get_historical_volatility",
     ),
 }
 
@@ -161,18 +197,21 @@ def used_weight_1m(headers: Mapping[str, str]) -> int | None:
         return None
 
 
-def classify(status: int, headers: Mapping[str, str], *, venue: Venue) -> Outcome:
-    """What to do after a response. 418 stops everything on Binance or Upbit (stricter than T0 for Upbit). Bithumb
-    never stops D0: its 418, 403, 429 and 5xx are a Bithumb cooldown only (user memo 1, data expansion 1)."""
-    if venue == "bithumb":
+def classify(status: int, headers: Mapping[str, str], *, venue: Venue, private: bool = False) -> Outcome:
+    """What to do after a response. 418 stops everything on Binance or Upbit (stricter than T0 for Upbit). An
+    isolated venue (Bithumb, Coinalyze, Deribit) never stops D0: its 418, 403, 429 and 5xx are a cooldown of that
+    venue only. The keyed Upbit wallet call's 401 / 403 cool down that call only (data expansion 2)."""
+    if venue in ISOLATED_VENUES:
         if status in BITHUMB_COOLDOWN_STATUSES or status >= 500:
-            wait = retry_after_s(headers, BITHUMB_COOLDOWN_S)
-            return Outcome(Decision.COOLDOWN, wait, f"bithumb HTTP {status}")
+            wait = retry_after_s(headers, ISOLATED_COOLDOWN_S)
+            return Outcome(Decision.COOLDOWN, wait, f"{venue} HTTP {status}")
         if not 200 <= status < 300:
-            return Outcome(Decision.FAIL, 0.0, f"bithumb HTTP {status}")
+            return Outcome(Decision.FAIL, 0.0, f"{venue} HTTP {status}")
         return Outcome(Decision.PROCEED)
     if status == 418:
         return Outcome(Decision.HARD_STOP, retry_after_s(headers), f"{venue} HTTP 418 (IP ban)")
+    if private and venue == "upbit" and status in UPBIT_AUTH_STATUSES:
+        return Outcome(Decision.COOLDOWN, UPBIT_AUTH_COOLDOWN_S, f"upbit keyed HTTP {status} (auth / allowed IP)")
     if status == 429:
         return Outcome(Decision.COOLDOWN, retry_after_s(headers), f"{venue} HTTP 429")
     if status >= 500:

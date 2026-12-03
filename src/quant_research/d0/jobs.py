@@ -9,7 +9,10 @@ see working/2026-12-01-d0-budget.md):
 - binance-contract-ls (data expansion 1) time 1 + at most CONTRACT_MAX_CALLS (60) /futures/data calls
 - bithumb-wallet (data expansion 1) no Binance call at all: one Bithumb call, no clock measurement
 Worst real minutes: hh:07 = 1m + 1h <= 108, 00:17 = 1m + 1d = 53, upbit-sec minutes = 1m + 1 = 12,
-hh:37 = 1m + binance-contract-ls <= 72 (the tasks run it at hh:37:15, bithumb-wallet at hh:22:15).
+hh:37 = 1m + binance-contract-ls <= 72 (the tasks run it at hh:37:15, ext at hh:22:15).
+- ext (data expansion 2; replaces the bithumb-wallet task) no Binance call: bithumb-wallet and the keyed
+  upbit-wallet every hour, deribit-rv daily, Coinalyze minute liquidations (1m every 6 h, 5m daily, never in the
+  same run, 18 symbols at one call per 3 s = 20 / minute, half of Coinalyze's 40)
 """
 
 from __future__ import annotations
@@ -24,13 +27,53 @@ from typing import Literal, cast
 import structlog
 
 from quant_research.d0 import store
-from quant_research.d0.net import CallFailedError, CycleSkippedAfterError, Fetcher, Response
+from quant_research.d0.keys import (
+    COINALYZE_KEY_NAMES,
+    DEFAULT_COINALYZE_ENV,
+    DEFAULT_UPBIT_ENV,
+    UPBIT_KEY_NAMES,
+    KeyMissingError,
+    load_keys,
+    upbit_auth_header,
+)
+from quant_research.d0.net import (
+    CallFailedError,
+    CycleSkippedAfterError,
+    CycleSkippedError,
+    Fetcher,
+    HardStopError,
+    Response,
+)
 from quant_research.d0.store import Json, Record
 
 log = structlog.get_logger(__name__)
 
-JobName = Literal["1m", "1h", "1d", "upbit-sec", "bithumb-wallet", "binance-contract-ls"]
-JOBS: tuple[JobName, ...] = ("1m", "1h", "1d", "upbit-sec", "bithumb-wallet", "binance-contract-ls")
+JobName = Literal[
+    "1m",
+    "1h",
+    "1d",
+    "upbit-sec",
+    "bithumb-wallet",
+    "binance-contract-ls",
+    "upbit-wallet",
+    "deribit-rv",
+    "coinalyze-1m",
+    "coinalyze-5m",
+    "ext",
+]
+JOBS: tuple[JobName, ...] = (
+    "1m",
+    "1h",
+    "1d",
+    "upbit-sec",
+    "bithumb-wallet",
+    "binance-contract-ls",
+    "upbit-wallet",
+    "deribit-rv",
+    "coinalyze-1m",
+    "coinalyze-5m",
+    "ext",
+)
 STALE_LOCK_S: dict[JobName, float] = {
     "1m": 120,
     "1h": 1800,
@@ -38,7 +81,21 @@ STALE_LOCK_S: dict[JobName, float] = {
     "upbit-sec": 900,
     "bithumb-wallet": 1800,
     "binance-contract-ls": 1800,
+    "upbit-wallet": 1800,
+    "deribit-rv": 1800,
+    "coinalyze-1m": 1800,
+    "coinalyze-5m": 1800,
+    "ext": 1800,  # sub-job budgets: Coinalyze 120 s, the others one or two calls of <= 10 s each
 }
+
+
+@dataclass(frozen=True, slots=True)
+class KeyFiles:
+    """Where the keyed jobs read their keys (data expansion 2; paths are settings, the defaults the user's)."""
+
+    upbit: Path = DEFAULT_UPBIT_ENV
+    coinalyze: Path = DEFAULT_COINALYZE_ENV
+
 
 MAX_ABS_OFFSET_MS = 250.0  # same threshold as quant_research.capture.clockref.ClockReference
 CONSTITUENT_SYMBOLS: tuple[str, ...] = (
@@ -79,6 +136,7 @@ class Run:
     offset_ms: float | None = None
     clock_suspect: bool = True
     parts: dict[str, int] = field(default_factory=dict[str, int])
+    keys: KeyFiles = field(default_factory=KeyFiles)
 
     def now_ns(self) -> int:
         return self.fetcher.clock.now_ns()
@@ -632,6 +690,230 @@ def job_binance_contract_ls(run: Run) -> int:
     return calls
 
 
+# --- data expansion 2: keyed Upbit wallet status, Coinalyze minute liquidations, Deribit realized vol, `ext` ------
+
+
+def job_upbit_wallet(run: Run) -> None:
+    """The whole answer of Upbit `GET /v1/status/wallet` (keyed, one call). No Binance call. A missing key file or
+    empty variable raises KeyMissingError (a skip, never a failure); a 401 / 403 (allowed IP, key) cools down this
+    call alone (budget.classify); the call is never retried (one nonce per JWT, net.Fetcher.get)."""
+    keys = load_keys(run.keys.upbit, UPBIT_KEY_NAMES)
+    access, secret = (keys[n] for n in UPBIT_KEY_NAMES)
+    r = run.fetcher.get("upbit_wallet_status", headers=upbit_auth_header(access, secret), secrets=(access, secret))
+    if not isinstance(r.body, list):
+        raise CallFailedError("upbit_wallet_status: the answer is not a list")
+    run.write("upbit.wallet_status", [run.record(r.recv_ns, r.body, None)])
+
+
+DERIBIT_RV_CURRENCIES: tuple[str, ...] = ("BTC", "ETH")
+
+
+def job_deribit_rv(run: Run) -> None:
+    """Deribit's realized volatility (the ~16 days of hourly points the API keeps) of each currency, the whole
+    `result` list per record; daily runs accumulate the history (data expansion 2). Isolated venue: a block or a
+    5xx is a Deribit cooldown only."""
+    rows: list[Record] = []
+    try:
+        for currency in DERIBIT_RV_CURRENCIES:
+            r = run.fetcher.get("deribit_rv", {"currency": currency})
+            result = r.body.get("result") if isinstance(r.body, dict) else None
+            if not isinstance(result, list):
+                raise CallFailedError(f"deribit_rv {currency}: no `result` list in the answer")
+            stamps = [_int(p[0]) for p in result if isinstance(p, list) and p]
+            newest = max((t for t in stamps if t is not None), default=None)
+            rows.append(run.record(r.recv_ns, {"currency": currency, "result": result}, newest))
+    finally:
+        run.write("deribit.realized_vol_1h", rows)
+
+
+COINALYZE_BASES: tuple[str, ...] = ("BTC", "ETH", "SOL", "XRP", "DOGE", "BNB")
+# USDT perpetuals on Binance (A), Bybit (6) and OKX (3); the same list as bulk/external.py (a test keeps them equal)
+COINALYZE_SYMBOLS: tuple[str, ...] = tuple(
+    s for b in COINALYZE_BASES for s in (f"{b}USDT_PERP.A", f"{b}USDT.6", f"{b}USDT_PERP.3")
+)
+COINALYZE_PACE_S = 3.0  # 20 calls / minute: half of the documented 40 per key (each symbol is one call)
+COINALYZE_RUN_BUDGET_S = 120.0  # 18 calls x 3 s = 54 s; a slower run leaves the rest for the next one
+CoinalyzeJob = Literal["coinalyze-1m", "coinalyze-5m"]
+
+
+@dataclass(frozen=True, slots=True)
+class CoinalyzeSeries:
+    interval: str  # the API's interval name
+    step_s: int
+    source: str  # the D0 source (dataset) the records go to
+    first_span_s: int  # how far back a symbol without a cursor starts (the API keeps 1500-2000 points)
+
+
+COINALYZE_SERIES: dict[CoinalyzeJob, CoinalyzeSeries] = {
+    "coinalyze-1m": CoinalyzeSeries("1min", 60, "coinalyze.liquidations_1m", 2 * 86_400),
+    "coinalyze-5m": CoinalyzeSeries("5min", 300, "coinalyze.liquidations_5m", 7 * 86_400),
+}
+
+
+def coinalyze_cursor_key(job: CoinalyzeJob, symbol: str) -> str:
+    """The cursor state of one symbol of one series: 1m and 5m never share a cursor."""
+    return f"{job}-" + symbol.lower().replace("_", "-").replace(".", "-")
+
+
+def coinalyze_points(body: Json, symbol: str, *, after_s: int | None, to_s: int) -> list[Json]:
+    """The history points of `symbol` with after_s < t <= to_s, ascending and one per t. An answer of another
+    shape is a ValueError (malformed exchange data)."""
+    if not isinstance(body, list):
+        raise ValueError(f"coinalyze {symbol}: the answer is not a list")
+    out: dict[int, Json] = {}
+    for item in body:
+        if not isinstance(item, dict) or item.get("symbol") != symbol:
+            continue
+        history = item.get("history")
+        if not isinstance(history, list):
+            raise ValueError(f"coinalyze {symbol}: `history` is not a list")
+        for point in history:
+            t = _int(point.get("t")) if isinstance(point, dict) else None
+            if t is None:
+                raise ValueError(f"coinalyze {symbol}: a point without an integer `t`")
+            if (after_s is None or t > after_s) and t <= to_s:
+                out[t] = point
+    return [out[t] for t in sorted(out)]
+
+
+def _job_coinalyze(run: Run, job: CoinalyzeJob) -> None:
+    """Minute liquidations of COINALYZE_SYMBOLS for one series, each symbol from its cursor (or the series' first
+    span) to the last closed interval. Records hold only points after the cursor, so overlapping runs write no
+    duplicates. The cursors move only after the part with their points is written. A failed call ends this series'
+    run (its fetched points are still written); a missing key raises KeyMissingError (a skip)."""
+    series = COINALYZE_SERIES[job]
+    key = load_keys(run.keys.coinalyze, COINALYZE_KEY_NAMES)[COINALYZE_KEY_NAMES[0]]
+    now_s = run.now_ns() // 10**9
+    to_s = now_s // series.step_s * series.step_s - 1  # the forming interval is never asked for
+    started = run.now_ns()
+    rows: list[Record] = []
+    cursors: dict[str, int] = {}
+    try:
+        for symbol in COINALYZE_SYMBOLS:
+            if (run.now_ns() - started) / 1e9 > COINALYZE_RUN_BUDGET_S:
+                log.warning("d0.coinalyze_budget", job=job, next_symbol=symbol)
+                break
+            ckey = coinalyze_cursor_key(job, symbol)
+            st = store.load_state(run.root, ckey)
+            newest = _int(st.get("newest_s")) if st else None
+            start = now_s - series.first_span_s if newest is None else max(newest + 1, now_s - series.first_span_s)
+            if start > to_s:
+                continue
+            params: dict[str, str | int] = {
+                "symbols": symbol,
+                "interval": series.interval,
+                "from": start,
+                "to": to_s,
+                "convert_to_usd": "true",
+            }
+            r = run.fetcher.get("coinalyze_liquidations", params, headers={"api_key": key.reveal()}, secrets=(key,))
+            run.sleep(COINALYZE_PACE_S)
+            points = coinalyze_points(r.body, symbol, after_s=newest, to_s=to_s)
+            if points:
+                last = _int(cast(dict[str, Json], points[-1]).get("t"))
+                payload: Json = {"symbol": symbol, "interval": series.interval, "history": points}
+                rows.append(run.record(r.recv_ns, payload, None if last is None else last * 1000))
+                if last is not None:
+                    cursors[ckey] = last
+    finally:
+        run.write(series.source, rows)  # raises on failure: the cursors below are then not moved
+        for ckey, newest_s in cursors.items():
+            store.save_state(run.root, ckey, {"newest_s": newest_s})
+
+
+def job_coinalyze_1m(run: Run) -> None:
+    _job_coinalyze(run, "coinalyze-1m")
+
+
+def job_coinalyze_5m(run: Run) -> None:
+    _job_coinalyze(run, "coinalyze-5m")
+
+
+DAY_NS = 86_400 * 10**9
+COINALYZE_1M_EVERY_NS = 6 * 3_600 * 10**9 - 10 * 60 * 10**9  # every sixth hourly `ext` run (10 min of slack)
+EXT_STATE = "ext-schedule"
+
+
+def ext_tried_key(sub: str) -> str:
+    """The EXT_STATE key of a sub-job's last attempt (the plain name holds its last success)."""
+    return f"tried:{sub}"
+
+
+def ext_due(now_ns: int, state: Mapping[str, int]) -> list[JobName]:
+    """The sub-jobs of one hourly `ext` run: the two wallet snapshots every run, Deribit realized vol once per UTC
+    day (by its last success), Coinalyze 1m every 6 h by its last attempt, and Coinalyze 5m once per UTC day (by
+    its last success) but never in the same run as 1m (the two series never share a minute of the key's rate
+    limit). 1m follows its attempts, not its successes: a 1m that keeps failing would otherwise be due every hour
+    and starve 5m (review of data expansion 2)."""
+    due: list[JobName] = ["bithumb-wallet", "upbit-wallet"]
+    today = now_ns // DAY_NS
+    rv = state.get("deribit-rv")
+    if rv is None or rv // DAY_NS < today:
+        due.append("deribit-rv")
+    one = max((t for t in (state.get("coinalyze-1m"), state.get(ext_tried_key("coinalyze-1m"))) if t is not None),
+              default=None)  # fmt: skip
+    five = state.get("coinalyze-5m")
+    if one is None or now_ns - one >= COINALYZE_1M_EVERY_NS:
+        due.append("coinalyze-1m")
+    elif five is None or five // DAY_NS < today:
+        due.append("coinalyze-5m")
+    return due
+
+
+def _load_ext_state(root: Path) -> dict[str, int]:
+    """EXT_STATE, or an empty one (every sub-job due) when it cannot be read: a damaged schedule file must not stop
+    the hourly bundle (review of data expansion 2)."""
+    try:
+        st = store.load_state(root, EXT_STATE) or {}
+    except (store.StoreError, OSError) as e:
+        log.warning("d0.ext_state_unreadable", detail=str(e))
+        return {}
+    return {k: v for k, v in st.items() if isinstance(v, int) and not isinstance(v, bool)}
+
+
+def _save_ext_state(root: Path, state: Mapping[str, int]) -> None:
+    try:
+        store.save_state(root, EXT_STATE, dict(state))
+    except OSError as e:  # the sub-job ran; at worst it runs again next hour
+        log.warning("d0.ext_state_unwritable", detail=str(e))
+
+
+def job_ext(run: Run) -> None:
+    """The hourly bundle (data expansion 2, design choice 1: one scheduled task, `qr-d0-ext`). Its sub-jobs are
+    isolated: a skip (cooldown, a sub-job's lock held by a run of it alone), a missing key or a failure of one never
+    stops the others. Each sub-job runs under its own job lock, the one `--once <sub-job>` takes, so the two never
+    read the same cursors at once. Only a D0 stop (418 of Binance or Upbit) ends the run early. A sub-job counts as
+    done only when it ran without an error. After all ran, a failure raises CallFailedError (exit code 2)."""
+    state = _load_ext_state(run.root)
+    failed: list[str] = []
+    for sub in ext_due(run.now_ns(), state):
+        state[ext_tried_key(sub)] = run.now_ns()
+        try:
+            with store.job_lock(run.root, sub, now_ns=run.now_ns(), stale_after_s=STALE_LOCK_S[sub]):
+                RUNNERS[sub](run)
+        except HardStopError:
+            raise
+        except store.LockedError as e:
+            log.warning("d0.ext_locked", sub=sub, detail=str(e))
+            continue
+        except KeyMissingError as e:
+            log.warning("d0.ext_key_missing", sub=sub, detail=str(e))
+            continue
+        except CycleSkippedError as e:
+            log.warning("d0.ext_skipped", sub=sub, detail=str(e))
+            continue
+        except (CallFailedError, store.StoreError, OSError, ValueError) as e:
+            log.warning("d0.ext_failed", sub=sub, detail=str(e))
+            failed.append(sub)
+            continue
+        finally:
+            _save_ext_state(run.root, state)
+        state[sub] = run.now_ns()
+        _save_ext_state(run.root, state)
+    if failed:
+        raise CallFailedError(f"ext: {', '.join(failed)} failed (the other sub-jobs ran)")
+
+
 RUNNERS: dict[JobName, Callable[[Run], object]] = {
     "1m": job_1m,
     "1h": job_1h,
@@ -639,4 +921,9 @@ RUNNERS: dict[JobName, Callable[[Run], object]] = {
     "upbit-sec": job_upbit_sec,
     "bithumb-wallet": job_bithumb_wallet,
     "binance-contract-ls": job_binance_contract_ls,
+    "upbit-wallet": job_upbit_wallet,
+    "deribit-rv": job_deribit_rv,
+    "coinalyze-1m": job_coinalyze_1m,
+    "coinalyze-5m": job_coinalyze_5m,
+    "ext": job_ext,
 }

@@ -19,7 +19,8 @@ import httpx
 import structlog
 
 from quant_research.d0 import store
-from quant_research.d0.jobs import JOBS, RUNNERS, STALE_LOCK_S, JobName, Run, option_pairs
+from quant_research.d0.jobs import JOBS, RUNNERS, STALE_LOCK_S, JobName, KeyFiles, Run, option_pairs
+from quant_research.d0.keys import DEFAULT_COINALYZE_ENV, DEFAULT_UPBIT_ENV, KeyMissingError
 from quant_research.d0.net import (
     CallFailedError,
     CycleSkippedError,
@@ -56,13 +57,13 @@ def make_fetcher(root: Path, client: httpx.Client) -> Fetcher:
     return Fetcher(client=client, guard=Guard(root, clock), clock=clock)
 
 
-def run_once(root: Path, job: JobName, fetcher: Fetcher) -> int:
+def run_once(root: Path, job: JobName, fetcher: Fetcher, keys: KeyFiles | None = None) -> int:
     log = structlog.get_logger("d0")
     t0 = time.perf_counter()
     try:
         fetcher.guard.check_stop()
         with store.job_lock(root, job, now_ns=fetcher.clock.now_ns(), stale_after_s=STALE_LOCK_S[job]):
-            run = Run(root=root, fetcher=fetcher, job=job)
+            run = Run(root=root, fetcher=fetcher, job=job, keys=keys or KeyFiles())
             try:
                 RUNNERS[job](run)
             finally:
@@ -84,6 +85,9 @@ def run_once(root: Path, job: JobName, fetcher: Fetcher) -> int:
     except CycleSkippedError as e:
         log.warning("d0.skipped", job=job, detail=str(e))
         return EXIT_OK
+    except KeyMissingError as e:  # a keyed job without its key file / variable: skipped, never a failure
+        log.warning("d0.key_missing", job=job, detail=str(e))
+        return EXIT_OK
     except (CallFailedError, store.StoreError, OSError, ValueError) as e:  # ValueError: malformed exchange data
         log.exception("d0.failed", job=job, detail=str(e))
         return EXIT_FAILED
@@ -92,7 +96,8 @@ def run_once(root: Path, job: JobName, fetcher: Fetcher) -> int:
 
 def due_jobs(t_s: int) -> list[JobName]:
     """Schedule of `--loop` (UTC): 1m every minute at :05 s, upbit-sec every 5 min at :30 s, 1h at hh:07:15,
-    1d at 00:17:15, bithumb-wallet at hh:22:15, binance-contract-ls at hh:37:15. Matches the scheduled tasks
+    1d at 00:17:15, ext at hh:22:15 (data expansion 2: bithumb-wallet, upbit-wallet, deribit-rv and the Coinalyze
+    series by their own rhythm, jobs.ext_due), binance-contract-ls at hh:37:15. Matches the scheduled tasks
     (tools/register_d0_task.ps1)."""
     tm = time.gmtime(t_s)
     due: list[JobName] = []
@@ -105,7 +110,7 @@ def due_jobs(t_s: int) -> list[JobName]:
     if tm.tm_sec == 15 and tm.tm_min == 17 and tm.tm_hour == 0:
         due.append("1d")
     if tm.tm_sec == 15 and tm.tm_min == 22:
-        due.append("bithumb-wallet")
+        due.append("ext")
     if tm.tm_sec == 15 and tm.tm_min == 37:
         due.append("binance-contract-ls")
     return due
@@ -120,14 +125,14 @@ def jobs_due_between(last_s: int, now_s: int) -> list[JobName]:
     return [j for j in JOBS if j in due]
 
 
-def loop(root: Path, fetcher: Fetcher) -> int:
+def loop(root: Path, fetcher: Fetcher, keys: KeyFiles | None = None) -> int:
     last = int(time.time())
     while True:
         now = int(time.time())
         if now > last:
             due, last = jobs_due_between(last, now), now
             for job in due:
-                if run_once(root, job, fetcher) == EXIT_STOPPED:
+                if run_once(root, job, fetcher, keys) == EXIT_STOPPED:
                     return EXIT_STOPPED
         time.sleep(0.2)
 
@@ -142,6 +147,7 @@ PROBE: list[tuple[str, dict[str, str | int]]] = [
     ("option_mark", {}),
     ("upbit_candles_sec", {"market": "KRW-BTC", "count": 200}),
     ("upbit_orderbook_instruments", {"markets": "KRW-BTC,KRW-ETH"}),
+    ("deribit_rv", {"currency": "BTC"}),  # keyed endpoints are not probed: --probe reads no key file
 ]
 
 
@@ -198,7 +204,10 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--once", choices=JOBS)
     mode.add_argument("--loop", action="store_true")
     mode.add_argument("--probe", action="store_true", help="one call per endpoint; writes nothing under --root")
+    p.add_argument("--upbit-env", type=Path, default=DEFAULT_UPBIT_ENV, help="UPBIT_ACCESS_KEY / UPBIT_SECRET_KEY")
+    p.add_argument("--coinalyze-env", type=Path, default=DEFAULT_COINALYZE_ENV, help="COINALYZE_API_KEY")
     args = p.parse_args(argv)
+    keys = KeyFiles(upbit=cast(Path, args.upbit_env), coinalyze=cast(Path, args.coinalyze_env))
     try:
         root = store.check_root(cast(Path, args.root))
     except store.StoreError as e:  # a refused root is an operator mistake: one line, no traceback
@@ -212,8 +221,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             fetcher = make_fetcher(root, client)
             if args.loop:
-                return loop(root, fetcher)
-            return run_once(root, cast(JobName, args.once), fetcher)
+                return loop(root, fetcher, keys)
+            return run_once(root, cast(JobName, args.once), fetcher, keys)
         finally:
             fh.close()
 

@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Moves the D0 collector tasks (qr-d0-1m, -1h, -1d, -upbit-sec, and the repository-only -bithumb-wallet and
+    Moves the D0 collector tasks (qr-d0-1m, -1h, -1d, -upbit-sec, and the repository-only -ext and
     -binance-contract-ls) to the repository's D0 package, or back (-Rollback leaves the two new tasks disabled).
+    qr-d0-ext (data expansion 2) replaces qr-d0-bithumb-wallet: a task of that name is disabled, not re-registered.
 .DESCRIPTION
     The tasks keep their names, start times, repetition, S4U logon (they run whether or not the user is logged
     on) and settings. Only what they run changes:
@@ -87,23 +88,31 @@ $jobs = @(
     [pscustomobject]@{ Name = "$TaskPrefix-upbit-sec"; Job = 'upbit-sec'
         Trigger = New-ScheduledTaskTrigger -Once -At '00:00:30' -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration $forever }
 )
-# Data expansion 1: two hourly jobs of the repository package only (the collector outside the repository has
+# Data expansion 1 and 2: two hourly jobs of the repository package only (the collector outside the repository has
 # neither). hh:22:15 and hh:37:15 share their minute with qr-d0-1m alone (KST is a whole-hour offset of UTC).
+# Data expansion 2: the bundle `ext` (bithumb-wallet, the keyed upbit-wallet, deribit-rv and the Coinalyze minute
+# liquidations, each by its own rhythm: quant_research.d0.jobs.ext_due) takes the place of the bithumb-wallet task
+# at the same minute, so the number of tasks stays six.
 $newJobs = @(
-    [pscustomobject]@{ Name = "$TaskPrefix-bithumb-wallet"; Job = 'bithumb-wallet'
+    [pscustomobject]@{ Name = "$TaskPrefix-ext"; Job = 'ext'
         Trigger = New-ScheduledTaskTrigger -Once -At '00:22:15' -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration $forever }
     [pscustomobject]@{ Name = "$TaskPrefix-binance-contract-ls"; Job = 'binance-contract-ls'
         Trigger = New-ScheduledTaskTrigger -Once -At '00:37:15' -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration $forever }
 )
+# A task of a retired name is disabled with the others and never registered again (ext runs its job): otherwise
+# Bithumb would be collected twice. Delete it by hand once the new tasks run (docs\d0.md).
+$retired = @("$TaskPrefix-bithumb-wallet")
+Write-Output "retired (replaced by $TaskPrefix-ext; disabled if present, not registered again): $($retired -join ', ')"
 if ($Rollback) {
     # Disabled with the others in step 1 and not registered again: the old collector cannot run them.
     $leftOff = @($newJobs | ForEach-Object { $_.Name })
-    $names = @(@($jobs + $newJobs) | ForEach-Object { $_.Name })
+    $names = @(@($jobs + $newJobs) | ForEach-Object { $_.Name }) + $retired
     Write-Output "left disabled (no such job outside the repository): $($leftOff -join ', ')"
 } else {
     $jobs = @($jobs + $newJobs)
-    $names = @($jobs | ForEach-Object { $_.Name })
+    $names = @($jobs | ForEach-Object { $_.Name }) + $retired
 }
+$planned = @($jobs | ForEach-Object { $_.Name })  # what this run registers
 foreach ($j in $jobs) {
     Write-Output "$($j.Name): -m $module --once $($j.Job)"
 }
@@ -148,7 +157,7 @@ try {
     }
 } catch {
     # Step 1 disabled every task: a failure here must not leave them silently off (nothing would be collected).
-    $left = @($names | Where-Object { $registered -notcontains $_ })
+    $left = @($planned | Where-Object { $registered -notcontains $_ })
     $done = if ($registered.Count -gt 0) { $registered -join ', ' } else { 'none' }
     throw ("registering failed: $($_.Exception.Message) " +
         "Registered and enabled with the new definition: $done. " +
@@ -159,5 +168,5 @@ try {
 
 # 4. Show where the tasks ended up.
 if ($registered.Count -gt 0) {
-    Get-ScheduledTask | Where-Object { $names -contains $_.TaskName } | Select-Object TaskName, State
+    Get-ScheduledTask | Where-Object { $planned -contains $_.TaskName } | Select-Object TaskName, State
 }
