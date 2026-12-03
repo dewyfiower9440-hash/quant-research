@@ -36,11 +36,13 @@ from quant_research.bulk.tiers import (
     Action,
     TierState,
     after_exit,
+    dataset_of,
     decide,
     next_action,
     parse_state,
     project,
     tier_for,
+    total_units,
     with_tick,
 )
 from quant_research.capture.lock import AlreadyRunningError, InstanceLock
@@ -159,13 +161,14 @@ def run_step(
     report: Mapping[str, object],
 ) -> int:
     tier, state = tier_for(request), states.get(request, TierState())
+    dataset = dataset_of(request)  # an optional tier (`<dataset>@top30`) writes the dataset's own lake folder
     # the entry exists before the first file does: a campaign tick that starts now sees the tier as unready
     states[request] = state
     write_json(state_path, {k: asdict(v) for k, v in states.items()})
     started = time.monotonic()
-    files_before = symbol_months(root, request) if tier.source == "bulk" else 0
+    files_before = symbol_months(root, dataset) if tier.source == "bulk" else 0
     code = asyncio.run(run_child(cmd, a.max_hours * 3_600))
-    gained = symbol_months(root, request) - files_before if tier.source == "bulk" else 0
+    gained = symbol_months(root, dataset) - files_before if tier.source == "bulk" else 0
     progressed = gained > 0
     new = after_exit(state, action, code, progressed=progressed, gate_reason=pause_reason(root) if code == 3 else "")
     if code < 0 and action == "full" and tier.source == "bulk":
@@ -176,15 +179,17 @@ def run_step(
     if action == "pilot" and code == 0 and tier.source == "bulk":
         # bytes per symbol-month from everything this dataset holds (an earlier pilot's files count too: a pilot
         # that found its month already there adds 0 bytes and must not project 0), scaled to what is still missing
-        have = symbol_months(root, request)
+        have = symbol_months(root, dataset)
         months = [m for m in cast(list[str], report["months"]) if tier.since is None or m >= tier.since]
         # a whole-universe tier downloads each symbol's member months: as many (symbol, month) files as the klines
-        total = symbol_months(root, KLINES_DATASET, tier.since) if tier.top is None else tier.top * len(months)
+        # top N x months, a listed-folder tier's registered bound, or every universe symbol's member months
+        universe = symbol_months(root, KLINES_DATASET, tier.since) if tier.top is None and tier.units is None else 0
+        total = total_units(tier, months=len(months), universe_units=universe)
         if have == 0:
             new = after_exit(state, action, 1, progressed=False)  # the pilot wrote nothing: a failed attempt
         else:
             projected = project(
-                pilot_bytes=lake_bytes(root / "lake" / request), pilot_units=have, total_units=max(0, total - have)
+                pilot_bytes=lake_bytes(root / "lake" / dataset), pilot_units=have, total_units=max(0, total - have)
             )
             # the cap counts the extras folders, like the download tool's own guard (tools/bulk_extras.py)
             extras = sum(lake_bytes(root / "lake" / d) for d in TIERS)

@@ -7,6 +7,14 @@
 - bookDepth (daily, ±1..5 % depth and notional per ~30 s snapshot)
 - spot klines (monthly, same format as futures klines; µs timestamps since 2025)
 
+Data expansion 1 (plan docs/plans/2026-12-03-data-expansion-1.md,
+endpoints docs/measurements/2026-12-03-data-x1-endpoints.md):
+- bookTicker (UM daily, ~7 million rows a day for BTCUSDT): aggregated to one row per minute while parsing
+- `MARKET_KINDS`: kinds whose symbols are the folders the source lists (not the UM universe): COIN-M liquidation
+  snapshots (published 2023-06-25 .. 2024-10-14 only), COIN-M 1m klines and funding, UM / COIN-M delivery
+  (quarterly) 1h klines of BTC and ETH, option BVOLIndex (1 s rows, aggregated per minute) and EOHSummary.
+  There are no UM liquidation snapshot files at all (checked 2026-12-03), so there is no such kind.
+
 Daily files of one symbol-month are combined into ONE immutable lake file (hundreds of thousands of tiny
 Parquet files would be unusable). Every source file is checksum-verified and recorded in `bulk_file`;
 when a month gains or regenerates a file, the whole month is written again as a newer version
@@ -17,20 +25,23 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import polars as pl
 
 from quant_research.bulk.download import BulkTarget, DownloadResult, always_allowed, month_bounds_ns
-from quant_research.bulk.klines import missing_minutes
+from quant_research.bulk.klines import MINUTE_NS, missing_minutes, parse_kline_csv
 from quant_research.catalog.store import Catalog
 from quant_research.data.lake import write_frame
 
 FIVE_MIN_NS = 300 * 10**9
+MINUTE_MS = 60_000
 Parser = Callable[[str], pl.DataFrame]
 
 
@@ -76,6 +87,259 @@ def parse_book_depth_csv(text: str) -> pl.DataFrame:
     return raw.select(_utc_text_ns("timestamp"), "percentage", "depth", "notional").sort(
         ["event_ns", "percentage"], maintain_order=True
     )
+
+
+_LIQUIDATION_TEXT = ("side", "order_type", "time_in_force", "order_status")
+_LIQUIDATION_NUMBERS = (
+    "original_quantity",
+    "price",
+    "average_price",
+    "last_fill_quantity",
+    "accumulated_fill_quantity",
+)
+
+
+def parse_liquidation_csv(text: str) -> pl.DataFrame:
+    """COIN-M liquidation snapshot rows. Identical rows in one file are kept apart by `seq` (their position in the
+    file): two liquidations of one contract in the same millisecond look exactly alike, and the month merge drops
+    exact duplicates."""
+    schema = {
+        "time": pl.Int64,
+        "side": pl.String,
+        "order_type": pl.String,
+        "time_in_force": pl.String,
+        "original_quantity": pl.Float64,
+        "price": pl.Float64,
+        "average_price": pl.Float64,
+        "order_status": pl.String,
+        "last_fill_quantity": pl.Float64,
+        "accumulated_fill_quantity": pl.Float64,
+    }
+    raw = pl.read_csv(io.StringIO(_body(text)), has_header=False, schema=pl.Schema(schema))
+    return raw.with_row_index("seq").select(
+        (pl.col("time") * 1_000_000).alias("event_ns"),
+        pl.col("seq").cast(pl.Int64),
+        *_LIQUIDATION_TEXT,
+        *_LIQUIDATION_NUMBERS,
+    )
+
+
+def _minute_ns(ms_column: str) -> pl.Expr:
+    return (pl.col(ms_column) // MINUTE_MS * MINUTE_MS * 1_000_000).alias("event_ns")
+
+
+def parse_book_ticker_1m(text: str) -> pl.DataFrame:
+    """UM best bid / ask updates -> one row per minute of `transaction_time` (the raw day is ~7 million rows):
+    first and last mid, spread in basis points (mean, max, last), mean top quantities and the update count."""
+    schema = pl.Schema(
+        {
+            "update_id": pl.Int64,
+            "best_bid_price": pl.Float64,
+            "best_bid_qty": pl.Float64,
+            "best_ask_price": pl.Float64,
+            "best_ask_qty": pl.Float64,
+            "transaction_time": pl.Int64,
+            "event_time": pl.Int64,
+        }
+    )
+    raw = pl.read_csv(io.StringIO(_body(text)), has_header=False, schema=schema)
+    mid = (pl.col("best_bid_price") + pl.col("best_ask_price")) / 2
+    quotes = raw.sort(["transaction_time", "update_id"]).with_columns(
+        _minute_ns("transaction_time"),
+        mid.alias("mid"),
+        ((pl.col("best_ask_price") - pl.col("best_bid_price")) / mid * 1e4).alias("spread_bps"),
+    )
+    return (
+        quotes.group_by("event_ns", maintain_order=True)
+        .agg(
+            pl.col("mid").first().alias("mid_open"),
+            pl.col("mid").last().alias("mid_close"),
+            pl.col("spread_bps").mean().alias("spread_bps_mean"),
+            pl.col("spread_bps").max().alias("spread_bps_max"),
+            pl.col("spread_bps").last().alias("spread_bps_last"),
+            pl.col("best_bid_qty").mean().alias("bid_qty_mean"),
+            pl.col("best_ask_qty").mean().alias("ask_qty_mean"),
+            pl.len().cast(pl.Int64).alias("updates"),
+        )
+        .sort("event_ns")
+    )
+
+
+def parse_bvol_1m(text: str) -> pl.DataFrame:
+    """Option BVOLIndex (one value per second) -> per minute open / high / low / close and the sample count."""
+    schema = pl.Schema(
+        {
+            "calc_time": pl.Int64,
+            "symbol": pl.String,
+            "base_asset": pl.String,
+            "quote_asset": pl.String,
+            "index_value": pl.Float64,
+        }
+    )
+    raw = pl.read_csv(io.StringIO(_body(text)), has_header=False, schema=schema)
+    return (
+        raw.sort("calc_time")
+        .with_columns(_minute_ns("calc_time"))
+        .group_by("event_ns", maintain_order=True)
+        .agg(
+            pl.col("index_value").first().alias("open"),
+            pl.col("index_value").max().alias("high"),
+            pl.col("index_value").min().alias("low"),
+            pl.col("index_value").last().alias("close"),
+            pl.len().cast(pl.Int64).alias("samples"),
+        )
+        .sort("event_ns")
+    )
+
+
+_EOH_TEXT = ("symbol", "underlying", "type", "strike")
+_EOH_NUMBERS = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume_contracts",
+    "volume_usdt",
+    "best_bid_price",
+    "best_ask_price",
+    "best_bid_qty",
+    "best_ask_qty",
+    "best_buy_iv",
+    "best_sell_iv",
+    "mark_price",
+    "mark_iv",
+    "delta",
+    "gamma",
+    "vega",
+    "theta",
+    "openinterest_contracts",
+    "openinterest_usdt",
+)
+
+
+def parse_eoh_csv(text: str) -> pl.DataFrame:
+    """Option EOHSummary: one row per option and UTC hour. `event_ns` is the start of the `date` + `hour` the row
+    names; whether a row describes that hour or its end is not documented (the catalog lag covers a full hour).
+    Empty fields ("" in the files, e.g. best_buy_iv) are null."""
+    schema = {"date": pl.String, "hour": pl.Int64, **dict.fromkeys(_EOH_TEXT, pl.String)}
+    schema |= dict.fromkeys(_EOH_NUMBERS, pl.String)
+    order = ["date", "hour", "symbol", "underlying", "type", "strike", *_EOH_NUMBERS]
+    raw = pl.read_csv(io.StringIO(_body(text)), has_header=False, schema=pl.Schema({k: schema[k] for k in order}))
+    day_ns = pl.col("date").str.strptime(pl.Datetime("ns", "UTC"), "%Y-%m-%d").dt.epoch("ns")
+    numbers = [
+        pl.when(pl.col(c).str.strip_chars() == "").then(None).otherwise(pl.col(c)).cast(pl.Float64).alias(c)
+        for c in _EOH_NUMBERS
+    ]
+    return raw.select((day_ns + pl.col("hour") * 3_600 * 10**9).alias("event_ns"), *_EOH_TEXT, *numbers).sort(
+        ["event_ns", "symbol"]
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MarketKind:
+    """A bulk kind whose symbols are the folders the source lists under `folder` (not the UM universe).
+    `scans` are the listing prefixes that find them (a narrow prefix keeps a delivery scan under one S3 page),
+    `symbols` the folder names taken, `suffix` the part of the file path after the symbol (e.g. `1m/`)."""
+
+    dataset_id: str
+    folder: str
+    scans: tuple[str, ...]
+    symbols: re.Pattern[str]
+    daily: bool
+    parse: Parser
+    grid_ns: int | None = None
+    suffix: str = ""
+
+    def prefix(self, symbol: str) -> str:
+        return f"{self.folder}{symbol}/{self.suffix}"
+
+
+_CM_LIQ = "data/futures/cm/daily/liquidationSnapshot/"
+_CM_KLINES = "data/futures/cm/monthly/klines/"
+_CM_FUNDING = "data/futures/cm/monthly/fundingRate/"
+_UM_KLINES = "data/futures/um/monthly/klines/"
+_BVOL = "data/option/daily/BVOLIndex/"
+_EOH = "data/option/daily/EOHSummary/"
+
+MARKET_KINDS: dict[str, MarketKind] = {
+    "cmLiquidationSnapshot": MarketKind(
+        "binance.cm.bulk.liquidation_snapshot",
+        _CM_LIQ,
+        (_CM_LIQ,),
+        re.compile(r"[A-Z0-9]+USD_(PERP|\d{6})"),
+        True,
+        parse_liquidation_csv,
+    ),
+    "cmKlines": MarketKind(
+        "binance.cm.bulk.klines",
+        _CM_KLINES,
+        (_CM_KLINES,),
+        re.compile(r"[A-Z0-9]+USD_PERP"),
+        False,
+        parse_kline_csv,
+        MINUTE_NS,
+        "1m/",
+    ),
+    "cmFunding": MarketKind(
+        "binance.cm.bulk.funding",
+        _CM_FUNDING,
+        (_CM_FUNDING,),
+        re.compile(r"[A-Z0-9]+USD_PERP"),
+        False,
+        parse_funding_csv,
+    ),
+    "umDeliveryKlines": MarketKind(
+        "binance.um.bulk.delivery_klines",
+        _UM_KLINES,
+        (f"{_UM_KLINES}BTCUSDT_", f"{_UM_KLINES}ETHUSDT_"),
+        re.compile(r"(BTC|ETH)USDT_\d{6}"),
+        False,
+        parse_kline_csv,
+        None,  # a quarterly trades for a few months only: missing hours outside its life are not gaps
+        "1h/",
+    ),
+    "cmDeliveryKlines": MarketKind(
+        "binance.cm.bulk.delivery_klines",
+        _CM_KLINES,
+        (f"{_CM_KLINES}BTCUSD_", f"{_CM_KLINES}ETHUSD_"),
+        re.compile(r"(BTC|ETH)USD_\d{6}"),
+        False,
+        parse_kline_csv,
+        None,
+        "1h/",
+    ),
+    "bvolIndex": MarketKind(
+        "binance.option.bulk.bvol_index", _BVOL, (_BVOL,), re.compile(r"[A-Z0-9]+BVOLUSDT"), True, parse_bvol_1m
+    ),
+    "eohSummary": MarketKind(
+        "binance.option.bulk.eoh_summary", _EOH, (_EOH,), re.compile(r"[A-Z0-9]+USDT"), True, parse_eoh_csv
+    ),
+}
+
+
+def common_prefixes(xml: str) -> list[str]:
+    """The `<CommonPrefixes><Prefix>` entries of one S3 delimiter listing page (the request's own prefix is not one)."""
+    return re.findall(r"<CommonPrefixes><Prefix>([^<]+)</Prefix></CommonPrefixes>", xml)
+
+
+def market_symbols(kind: MarketKind, prefixes: Iterable[str]) -> list[str]:
+    """Symbols of the listed folders that the kind takes, BTC first, then ETH, then by name (a pilot's `--top`
+    takes the head of this order)."""
+    names = {p[len(kind.folder) :].rstrip("/") for p in prefixes if p.startswith(kind.folder)}
+    taken = [n for n in names if kind.symbols.fullmatch(n)]
+    return sorted(taken, key=lambda s: (0 if s.startswith("BTC") else 1 if s.startswith("ETH") else 2, s))
+
+
+def file_month(key: str, *, daily: bool) -> str:
+    """YYYY-MM of a bulk file key (`...-YYYY-MM-DD.zip` daily, `...-YYYY-MM.zip` monthly)."""
+    return key[-14:-7] if daily else key[-11:-4]
+
+
+def market_months(keys: Iterable[str], *, daily: bool, before: str, since: str | None) -> set[str]:
+    """The months a market kind wants for one symbol: every listed month before `before` (the current, unfinished
+    UTC month) and, with `since`, not before it. What the source does not list is not wanted: it never existed."""
+    months = {file_month(k, daily=daily) for k in keys}
+    return {m for m in months if m < before and (since is None or m >= since)}
 
 
 def fetch_verified_csv(client: httpx.Client, url: str) -> tuple[str, str, int]:

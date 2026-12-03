@@ -12,9 +12,18 @@ import pytest
 from quant_research.bulk.download import BulkTarget
 from quant_research.bulk.extras import (
     FIVE_MIN_NS,
+    MARKET_KINDS,
+    common_prefixes,
     download_month_group,
+    file_month,
+    market_months,
+    market_symbols,
     parse_book_depth_csv,
+    parse_book_ticker_1m,
+    parse_bvol_1m,
+    parse_eoh_csv,
     parse_funding_csv,
+    parse_liquidation_csv,
     parse_metrics_csv,
 )
 from quant_research.bulk.s3 import listing, wanted_months
@@ -227,3 +236,135 @@ def test_wanted_months_adds_warmup_and_treats_the_end_month_as_exclusive() -> No
     months = ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05"]
     assert wanted_months([["2026-03", "2026-05"]], months, 1) == {"2026-02", "2026-03", "2026-04"}
     assert wanted_months([["2026-01", None]], months, 3) == set(months)
+
+
+# --- data expansion 1: formats as read from one file of each kind on 2026-12-03 --------------------------------
+
+LIQ = (
+    "time,side,order_type,time_in_force,original_quantity,price,average_price,order_status,last_fill_quantity,"
+    "accumulated_fill_quantity\n"
+    "1728866962145,SELL,LIMIT,IOC,1,62246.2,62472.0,FILLED,1,1\n"
+    "1728866962145,SELL,LIMIT,IOC,1,62246.2,62472.0,FILLED,1,1\n"
+    "1728867000000,BUY,LIMIT,IOC,3,63000.5,62900.0,FILLED,3,3\n"
+)
+TICKER_HEADER = "update_id,best_bid_price,best_bid_qty,best_ask_price,best_ask_qty,transaction_time,event_time\n"
+T0_MS = 1_711_756_800_000  # 2024-03-30 00:00 UTC
+
+
+def test_liquidation_rows_keep_identical_liquidations_apart_and_convert_ms_to_ns() -> None:
+    frame = parse_liquidation_csv(LIQ)
+    assert frame.height == 3
+    assert frame["seq"].to_list() == [0, 1, 2]
+    assert frame["event_ns"].to_list()[0] == 1_728_866_962_145 * 10**6
+    assert frame["side"].to_list() == ["SELL", "SELL", "BUY"]
+    assert frame["average_price"].to_list() == [62472.0, 62472.0, 62900.0]
+    assert frame.unique().height == 3  # the month merge drops exact duplicates only
+
+
+def test_identical_liquidations_survive_the_month_merge(tmp_path: Path) -> None:
+    path = "/data/futures/cm/daily/liquidationSnapshot/BTCUSD_PERP/BTCUSD_PERP-liquidationSnapshot-2024-10-14.zip"
+    dataset = "binance.cm.bulk.liquidation_snapshot"
+    modified = "2024-10-15T00:00:00.000Z"
+    target = BulkTarget(dataset, "cmLiquidationSnapshot", "BTCUSD_PERP", "2024-10", f"https://h{path}", 1, modified)
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    try:
+        with _server({path: _zip("l.csv", LIQ)}) as client:
+            done = download_month_group(
+                [target], data_root=tmp_path, catalog=catalog, client=client, parse=parse_liquidation_csv, grid_ns=None
+            )
+        assert (done.downloaded, done.rows, done.failed) == (1, 3, [])
+    finally:
+        catalog.close()
+
+
+def test_book_ticker_updates_become_one_row_per_minute_with_spread_in_bps() -> None:
+    rows = [
+        (1, 100.0, 2.0, 100.2, 4.0, T0_MS + 1_000),
+        (3, 100.1, 1.0, 100.3, 1.0, T0_MS + 59_999),  # out of order in the file: sorted by time, then update id
+        (2, 100.0, 1.0, 100.4, 2.0, T0_MS + 30_000),
+        (4, 101.0, 1.0, 101.1, 1.0, T0_MS + 60_000),  # first update of the next minute
+    ]
+    text = TICKER_HEADER + "".join(f"{u},{b},{bq},{a},{aq},{t},{t + 6}\n" for u, b, bq, a, aq, t in rows)
+    frame = parse_book_ticker_1m(text)
+    assert frame["event_ns"].to_list() == [T0_MS * 10**6, (T0_MS + 60_000) * 10**6]
+    first = frame.row(0, named=True)
+    assert first["updates"] == 3
+    assert first["mid_open"] == pytest.approx(100.1) and first["mid_close"] == pytest.approx(100.2)
+    spreads = [0.2 / 100.1 * 1e4, 0.4 / 100.2 * 1e4, 0.2 / 100.2 * 1e4]
+    assert first["spread_bps_mean"] == pytest.approx(sum(spreads) / 3)
+    assert first["spread_bps_max"] == pytest.approx(spreads[1])
+    assert first["spread_bps_last"] == pytest.approx(spreads[2])
+    assert first["bid_qty_mean"] == pytest.approx(4 / 3) and first["ask_qty_mean"] == pytest.approx(7 / 3)
+    assert frame.row(1, named=True)["updates"] == 1
+
+
+def test_bvol_seconds_become_minute_candles() -> None:
+    header = "calc_time,symbol,base_asset,quote_asset,index_value\n"
+    values = [(5, 51.0), (1_000, 52.5), (59_000, 50.5), (61_000, 49.0)]
+    text = header + "".join(f"{T0_MS + ms},BTCBVOLUSDT,BTCBVOL,USDT,{v}\n" for ms, v in values)
+    frame = parse_bvol_1m(text)
+    assert frame.rows() == [
+        (T0_MS * 10**6, 51.0, 52.5, 50.5, 50.5, 3),
+        ((T0_MS + 60_000) * 10**6, 49.0, 49.0, 49.0, 49.0, 1),
+    ]
+
+
+def test_eoh_rows_take_the_hour_they_name_and_read_empty_fields_as_null() -> None:
+    header = (
+        "date,hour,symbol,underlying,type,strike,open,high,low,close,volume_contracts,volume_usdt,best_bid_price,"
+        "best_ask_price,best_bid_qty,best_ask_qty,best_buy_iv,best_sell_iv,mark_price,mark_iv,delta,gamma,vega,theta,"
+        "openinterest_contracts,openinterest_usdt\n"
+    )
+    row = (
+        "2023-10-23,05,BTC-231027-33000-C,BTCUSDT,C,231027-33000,75.0,100.0,65.0,90.0,29.71,29.71,80.0,90.0,8.71,"
+        '16.48,"",0.629,84.9,0.6198,0.0925,0.00008,5.41,-39.08,44.79,0E-8\n'
+    )
+    frame = parse_eoh_csv(header + row)
+    got = frame.row(0, named=True)
+    assert got["event_ns"] == (1_698_019_200 + 5 * 3600) * 10**9  # 2023-10-23 05:00 UTC
+    assert (got["symbol"], got["type"], got["strike"]) == ("BTC-231027-33000-C", "C", "231027-33000")
+    assert got["best_buy_iv"] is None
+    assert got["best_sell_iv"] == pytest.approx(0.629) and got["openinterest_usdt"] == 0.0
+
+
+def test_market_kinds_take_the_listed_folders_they_name_btc_and_eth_first() -> None:
+    kind = MARKET_KINDS["cmLiquidationSnapshot"]
+    xml = (
+        "<ListBucketResult><Prefix>data/futures/cm/daily/liquidationSnapshot/</Prefix>"
+        + "".join(
+            f"<CommonPrefixes><Prefix>data/futures/cm/daily/liquidationSnapshot/{s}/</Prefix></CommonPrefixes>"
+            for s in ("ADAUSD_PERP", "ETHUSD_PERP", "BTCUSD_240329", "BTCUSD_PERP", "odd name", "ADAUSDT")
+        )
+        + "</ListBucketResult>"
+    )
+    prefixes = common_prefixes(xml)
+    assert len(prefixes) == 6
+    assert market_symbols(kind, prefixes) == ["BTCUSD_240329", "BTCUSD_PERP", "ETHUSD_PERP", "ADAUSD_PERP"]
+    klines = MARKET_KINDS["cmKlines"]
+    as_klines = [p.replace("liquidationSnapshot", "klines").replace("daily", "monthly") for p in prefixes]
+    assert market_symbols(klines, as_klines) == ["BTCUSD_PERP", "ETHUSD_PERP", "ADAUSD_PERP"]
+    assert klines.prefix("BTCUSD_PERP") == "data/futures/cm/monthly/klines/BTCUSD_PERP/1m/"
+    delivery = MARKET_KINDS["umDeliveryKlines"]
+    listed = [f"data/futures/um/monthly/klines/{s}/" for s in ("BTCUSDT_240329", "BTCUSDT_", "ETHUSDT_PERP")]
+    assert market_symbols(delivery, listed) == ["BTCUSDT_240329"]
+    assert delivery.prefix("BTCUSDT_240329").endswith("BTCUSDT_240329/1h/")
+
+
+def test_there_is_no_usdt_margined_liquidation_kind() -> None:
+    # data.binance.vision has no UM liquidationSnapshot files (checked 2026-12-03): no kind asks for them
+    assert all("futures/um" not in k.folder for k in MARKET_KINDS.values() if "liquidation" in k.dataset_id)
+    assert not any(k.dataset_id.startswith("binance.um.bulk.liquidation") for k in MARKET_KINDS.values())
+
+
+def test_market_months_are_the_listed_finished_months_from_since() -> None:
+    keys = [
+        "x/BTCUSD_PERP-liquidationSnapshot-2024-09-30.zip",
+        "x/BTCUSD_PERP-liquidationSnapshot-2024-10-01.zip",
+        "x/BTCUSD_PERP-liquidationSnapshot-2024-10-14.zip",
+    ]
+    assert file_month(keys[0], daily=True) == "2024-09"
+    assert file_month("x/BTCUSD_PERP-1m-2026-11.zip", daily=False) == "2026-11"
+    assert market_months(keys, daily=True, before="2026-12", since=None) == {"2024-09", "2024-10"}
+    assert market_months(keys, daily=True, before="2026-12", since="2024-10") == {"2024-10"}
+    assert market_months(["x/BTCUSD_PERP-1m-2026-12.zip"], daily=False, before="2026-12", since=None) == set()
+    assert market_months([], daily=True, before="2026-12", since=None) == set()

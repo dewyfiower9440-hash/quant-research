@@ -10,6 +10,12 @@ Kinds, in this order (cheap first):
 - spotKlines   monthly 1m, the spot pair of every universe symbol (1000SHIBUSDT -> SHIBUSDT), if listed
 - aggTrades    (only when named) monthly, the AGG_FLOW_TOP symbols, aggregated to 1m taker flow (bulk/flow.py);
                the raw zip is deleted after aggregation (v2.2 B4 tier T5)
+- bookTicker   (only when named) daily, the BOOK_TICKER_TOP symbols, aggregated to 1 row per minute while parsing
+               (files exist 2023-05-16 .. 2024-03-30; later member months are recorded as unavailable)
+- market kinds (only when named; bulk/extras.py MARKET_KINDS): cmLiquidationSnapshot, cmKlines, cmFunding,
+               umDeliveryKlines, cmDeliveryKlines, bvolIndex, eohSummary. Their symbols are the folders the source
+               lists (not the universe) and their months every listed finished month; `--top N` takes the first N
+               symbols (BTC, ETH, then by name), `--symbols` filters by folder name.
 v2.2 B4 tiers: `--top N` keeps the N symbols with the most membership months for every kind of the run,
 `--since YYYY-MM` skips earlier months (bookDepth tier T4 from 2023).
 Only finished months are taken (the current UTC month is skipped). Daily files are combined per
@@ -39,6 +45,7 @@ BOOK_DEPTH_TOP = 20
 EXIT_OK, EXIT_ERROR, EXIT_RUNNING, EXIT_PAUSED, EXIT_FAILED_FILES = 0, 1, 2, 3, 4
 ALL_KINDS = ["fundingRate", "bookDepth", "metrics", "spotKlines"]
 AGG_FLOW_TOP = 10
+BOOK_TICKER_TOP = 30
 
 
 def positive_int(text: str) -> int:
@@ -57,7 +64,11 @@ def year_month(text: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--universe", type=Path, required=True)
-    ap.add_argument("--kinds", nargs="*", default=ALL_KINDS, choices=[*ALL_KINDS, "aggTrades"])
+    from quant_research.bulk.extras import MARKET_KINDS
+
+    ap.add_argument(
+        "--kinds", nargs="*", default=ALL_KINDS, choices=[*ALL_KINDS, "aggTrades", "bookTicker", *MARKET_KINDS]
+    )
     ap.add_argument("--top", type=positive_int, default=None, help="tier: the N symbols with the most member months")
     ap.add_argument("--since", type=year_month, default=None, help="tier: skip months before YYYY-MM")
     ap.add_argument("--symbols", nargs="*", default=None, help="futures symbols (pilot)")
@@ -75,8 +86,13 @@ def main() -> int:
     from quant_research.bulk.extras import (
         FIVE_MIN_NS,
         Parser,
+        common_prefixes,
         download_month_group,
+        file_month,
+        market_months,
+        market_symbols,
         parse_book_depth_csv,
+        parse_book_ticker_1m,
         parse_funding_csv,
         parse_metrics_csv,
     )
@@ -84,7 +100,7 @@ def main() -> int:
     from quant_research.bulk.guard import Limits, Sample, combine, resource_gate
     from quant_research.bulk.klines import MINUTE_NS, parse_kline_csv
     from quant_research.bulk.plan import RESEARCH_WINDOWS, Checked, coverage, order_symbols, unavailable_months
-    from quant_research.bulk.s3 import listing, wanted_months
+    from quant_research.bulk.s3 import S3, listing, wanted_months
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
     from quant_research.capture.thermal import heavy_work_allowed, read_state
     from quant_research.catalog.bootstrap import bootstrap
@@ -121,6 +137,13 @@ def main() -> int:
             False,
             parse_kline_csv,
             MINUTE_NS,
+        ),
+        "bookTicker": (
+            "binance.um.bulk.book_ticker",
+            "data/futures/um/daily/bookTicker/{s}/",
+            True,
+            parse_book_ticker_1m,
+            None,  # minutes without an update have no row; not a gap of the source
         ),
     }
 
@@ -169,9 +192,11 @@ def main() -> int:
         symbols = order_symbols({s: wants[s] for s in symbols})
     depth_symbols = by_months[:BOOK_DEPTH_TOP] if not a.top else symbols
     flow_symbols = by_months[:AGG_FLOW_TOP] if not a.top else symbols
+    ticker_symbols = by_months[:BOOK_TICKER_TOP] if not a.top else symbols
     limits = Limits()
     state_path = root / "run" / "ssd_state.json"
     lake_dirs = [root / "lake" / spec[0] for spec in kinds.values()]
+    lake_dirs += [root / "lake" / mk.dataset_id for mk in MARKET_KINDS.values()]
 
     def bulk_bytes() -> int:
         return sum(p.stat().st_size for d in lake_dirs if d.exists() for p in d.rglob("*.parquet"))
@@ -217,6 +242,9 @@ def main() -> int:
         (`kind` empty) the last kind's numbers stay."""
         if not kind:
             return last_coverage
+        if kind in MARKET_KINDS:  # not drawn from the universe: no research-window coverage to count
+            last_coverage.clear()
+            return last_coverage
         dataset_id = kinds[kind][0]
         if kind not in held:
             rows = catalog.conn.execute(
@@ -260,12 +288,90 @@ def main() -> int:
             },
         )
 
+    def folder_symbols(client: httpx.Client, kind: str) -> list[str]:
+        """The symbols a market kind takes: the folders under its scan prefixes (S3 delimiter listing, paged)."""
+        found: list[str] = []
+        for scan in MARKET_KINDS[kind].scans:
+            marker = ""
+            while True:
+                r = client.get(S3, params={"prefix": scan, "delimiter": "/", "marker": marker})
+                r.raise_for_status()
+                if "<ListBucketResult" not in r.text:
+                    raise httpx.HTTPError(f"S3 listing of {scan!r} is not a ListBucketResult: {r.text[:80]!r}")
+                page = common_prefixes(r.text)
+                found += page
+                if "<IsTruncated>true</IsTruncated>" not in r.text or not page:
+                    break
+                marker = page[-1]
+        return market_symbols(MARKET_KINDS[kind], found)
+
+    def run_market(client: httpx.Client, kind: str) -> int | None:
+        """One market kind (symbols listed by the source, every listed finished month); EXIT_PAUSED on a gate."""
+        nonlocal current_bulk
+        mk = MARKET_KINDS[kind]
+        targets = folder_symbols(client, kind)
+        if a.symbols:
+            targets = [s for s in targets if s in a.symbols]
+        if a.top:
+            targets = targets[: a.top]
+        kind_targets[kind] = targets
+        for n, sym in enumerate(targets, 1):
+            files = listing(client, mk.prefix(sym))
+            wanted = market_months([k for k, _, _ in files], daily=mk.daily, before=current_month, since=a.since)
+            by_month: dict[str, list[BulkTarget]] = {}
+            for key, size, mod in files:
+                month = file_month(key, daily=mk.daily)
+                if month in wanted:
+                    url = f"https://data.binance.vision/{key}"
+                    by_month.setdefault(month, []).append(BulkTarget(mk.dataset_id, kind, sym, month, url, size, mod))
+            chosen = sorted(by_month)[-a.limit_months :] if a.limit_months else sorted(by_month)
+            for month in chosen:
+                done = download_month_group(
+                    by_month[month],
+                    data_root=root,
+                    catalog=catalog,
+                    client=client,
+                    parse=mk.parse,
+                    grid_ns=mk.grid_ns,
+                    pause_s=a.pause,
+                    heavy_allowed=gate,
+                )
+                if done.paused_reason:
+                    log(f"PAUSED at {kind} {sym} {month}: {done.paused_reason}; rerun resumes")
+                    progress("paused", kind, n, len(targets), sym, done.paused_reason)
+                    return EXIT_PAUSED
+                totals["months_downloaded"] += 1 if done.downloaded else 0
+                totals["files"] += done.downloaded
+                totals["already"] += done.already_have
+                totals["rows"] += done.rows if done.downloaded else 0
+                totals["bytes"] += done.zip_bytes
+                totals["gaps"] += done.gaps
+                totals["failed"] += len(done.failed)
+                for url, why in done.failed:
+                    log(f"FAILED {url}: {why}")
+            if n % 10 == 0 or n == len(targets):
+                current_bulk = bulk_bytes()
+            progress("running", kind, n, len(targets), sym)
+            log(f"[{kind} {n}/{len(targets)}] {sym} months={len(chosen)} totals={totals}")
+        current_bulk = bulk_bytes()
+        progress("running", kind, len(targets), len(targets), "")
+        log(f"[{kind}] finished: symbols={len(targets)}")
+        return None
+
     try:
         log(f"START pid={os.getpid()} kinds={a.kinds} symbols={len(symbols)} full_run={full_run} limits={limits}")
         with httpx.Client(timeout=60, headers={"User-Agent": "quant-research-bulk"}) as client:
             for kind in a.kinds:
+                if kind in MARKET_KINDS:
+                    paused = run_market(client, kind)
+                    if paused is not None:
+                        exit_code = paused
+                        return exit_code
+                    continue
                 dataset_id, prefix, daily, parse, grid = kinds[kind]
-                targets = {"bookDepth": depth_symbols, "aggTrades": flow_symbols}.get(kind, symbols)
+                targets = {"bookDepth": depth_symbols, "aggTrades": flow_symbols, "bookTicker": ticker_symbols}.get(
+                    kind, symbols
+                )
                 kind_targets[kind] = list(targets)
                 processed = 0
                 for n, sym in enumerate(targets, 1):

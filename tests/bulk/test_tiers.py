@@ -11,14 +11,17 @@ from quant_research.bulk.tiers import (
     GB,
     MAX_ATTEMPTS,
     MAX_STALLS,
+    OPTIONAL_TIERS,
     Action,
     TierState,
     after_exit,
+    dataset_of,
     decide,
     next_action,
     parse_state,
     project,
     tier_for,
+    total_units,
     unready_datasets,
     usable_datasets,
     visible_coverage,
@@ -135,6 +138,7 @@ def test_a_pause_at_the_lake_cap_or_the_disk_reserve_is_a_user_decision() -> Non
 
 
 FUNDING, METRICS, SPOT_DS = "binance.um.bulk.funding", "binance.um.bulk.metrics_5m", "binance.spot.bulk.klines_1m"
+AGG_FLOW = "binance.um.bulk.agg_flow_1m"
 
 
 def test_a_tier_is_unready_only_while_its_download_is_known_to_be_incomplete() -> None:
@@ -158,6 +162,45 @@ def test_panels_drop_only_optional_unready_datasets_and_coverage_hides_them() ->
     assert usable_datasets((*default, SPOT_DS), unready, keep=default) == (*default, SPOT_DS)
     found = {"w1": {FUNDING: "1", METRICS: "2"}, "w2": {SPOT_DS: "3"}}
     assert visible_coverage(found, unready) == {"w1": {}, "w2": {SPOT_DS: "3"}}
+
+
+def test_expansion_tiers_map_to_their_bulk_kinds_and_none_is_queued_by_default() -> None:
+    """Data expansion 1: every new tier names a kind of tools/bulk_extras.py; the listed-folder kinds carry a
+    registered bound of (symbol, month) files, and the campaign's default tiers do not include any of them."""
+    from quant_research.bulk.extras import MARKET_KINDS
+    from quant_research.search.campaign import DEFAULT_DATA_TIERS
+
+    ticker = tier_for("binance.um.bulk.book_ticker")
+    assert (ticker.bulk_kind, ticker.top, ticker.since) == ("bookTicker", 30, "2023-05")
+    for kind, mk in MARKET_KINDS.items():
+        tier = tier_for(mk.dataset_id)
+        assert tier.bulk_kind == kind and tier.top is None and tier.units is not None and tier.units > 0
+    new = {"binance.um.bulk.book_ticker", *(mk.dataset_id for mk in MARKET_KINDS.values()), *OPTIONAL_TIERS}
+    assert not new & set(DEFAULT_DATA_TIERS)
+    with pytest.raises(ValueError, match="no tier"):
+        tier_for("binance.um.bulk.liquidation_snapshot")  # no USDT-M liquidation files exist
+
+
+def test_the_top_30_flow_is_an_optional_tier_writing_the_top_10_dataset() -> None:
+    wide = f"{AGG_FLOW}@top30"
+    assert tier_for(wide).top == 30 and tier_for(wide).bulk_kind == "aggTrades"
+    assert tier_for(AGG_FLOW).top == 10  # the default stays the top 10
+    assert dataset_of(wide) == AGG_FLOW and dataset_of(AGG_FLOW) == AGG_FLOW
+    # while the wider download runs, the dataset is incomplete; once done it is not
+    assert unready_datasets({AGG_FLOW: TierState("done"), wide: TierState("running")}) == frozenset({AGG_FLOW})
+    assert unready_datasets({AGG_FLOW: TierState("done"), wide: TierState("done")}) == frozenset()
+
+
+def test_the_pilot_projects_over_top_n_months_a_registered_bound_or_the_universe() -> None:
+    assert total_units(tier_for("binance.um.bulk.book_ticker"), months=11, universe_units=9_999) == 330
+    cm_liq = tier_for("binance.cm.bulk.liquidation_snapshot")
+    assert total_units(cm_liq, months=11, universe_units=9_999) == 118 * 17
+    assert total_units(tier_for(METRICS), months=11, universe_units=9_999) == 9_999
+    # a small listed-folder tier fits after a pilot of one month of three symbols
+    projected = project(
+        pilot_bytes=3 * 2**20, pilot_units=3, total_units=total_units(cm_liq, months=0, universe_units=0)
+    )
+    assert decide(projected=projected, lake_bytes=93 * GB, free_disk=205 * GB)[0]
 
 
 def test_feature_tiers_cover_every_universe_symbol_not_the_longest_lived_ones() -> None:

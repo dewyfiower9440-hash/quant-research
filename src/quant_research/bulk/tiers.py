@@ -34,6 +34,9 @@ class Tier:
     bulk_kind: str | None = None  # tools/bulk_extras.py --kinds
     top: int | None = None  # --top (None: every universe symbol)
     since: str | None = None  # --since YYYY-MM
+    # A tier whose symbols are the folders the source lists (bulk.extras.MARKET_KINDS), not the universe: the
+    # pre-registered upper bound of its (symbol, month) files, the denominator of the pilot projection.
+    units: int | None = None
 
 
 # ADR-044 tiers T1..T5, T7 (T6 Upbit backfill is a user-registered task)
@@ -46,17 +49,52 @@ TIERS: dict[str, Tier] = {
     "binance.spot.bulk.klines_1m": Tier("bulk", "spotKlines"),
     "binance.um.bulk.book_depth": Tier("bulk", "bookDepth", top=30, since="2023-01"),
     "binance.um.bulk.agg_flow_1m": Tier("bulk", "aggTrades", top=10),
+    # Data expansion 1 (ADR-063 draft; not in any default queue). Units are the counts listed on 2026-12-03
+    # (docs/measurements/2026-12-03-data-x1-endpoints.md) times the months each can have, rounded up.
+    "binance.um.bulk.book_ticker": Tier("bulk", "bookTicker", top=30, since="2023-05"),  # files end 2024-03
+    "binance.cm.bulk.liquidation_snapshot": Tier("bulk", "cmLiquidationSnapshot", units=118 * 17),
+    "binance.cm.bulk.klines": Tier("bulk", "cmKlines", units=50 * 77),
+    "binance.cm.bulk.funding": Tier("bulk", "cmFunding", units=49 * 77),
+    "binance.um.bulk.delivery_klines": Tier("bulk", "umDeliveryKlines", units=50 * 12),
+    "binance.cm.bulk.delivery_klines": Tier("bulk", "cmDeliveryKlines", units=52 * 12),
+    "binance.option.bulk.bvol_index": Tier("bulk", "bvolIndex", units=2 * 43),
+    "binance.option.bulk.eoh_summary": Tier("bulk", "eohSummary", units=5 * 7),
+}
+AGG_FLOW_WIDE_TOP = 30
+# Optional tiers: never queued by default (data expansion 1: the 1-minute flow of the top 30, about three times the
+# transfer of the top 10). The part before "@" is the dataset the files land in.
+OPTIONAL_TIERS: dict[str, Tier] = {
+    f"binance.um.bulk.agg_flow_1m@top{AGG_FLOW_WIDE_TOP}": Tier("bulk", "aggTrades", top=AGG_FLOW_WIDE_TOP),
 }
 EXTERNAL = Tier("external")
 
 
+def dataset_of(request: str) -> str:
+    """The dataset (lake folder) a queued request writes: the request without an `@option` suffix."""
+    return request.split("@", 1)[0]
+
+
 def tier_for(request: str) -> Tier:
-    """The tier of a queued request: a dataset id, or the 'external (...)' entry of the default tiers."""
+    """The tier of a queued request: a dataset id, an optional tier, or the 'external (...)' entry of the default
+    tiers."""
     if request.startswith("external"):
         return EXTERNAL
+    if request in OPTIONAL_TIERS:
+        return OPTIONAL_TIERS[request]
     if request not in TIERS:
-        raise ValueError(f"no tier for the data request {request!r} (known: {', '.join(TIERS)}, external)")
+        known = ", ".join([*TIERS, *OPTIONAL_TIERS])
+        raise ValueError(f"no tier for the data request {request!r} (known: {known}, external)")
     return TIERS[request]
+
+
+def total_units(tier: Tier, *, months: int, universe_units: int) -> int:
+    """(symbol, month) files a full tier holds, for the pilot projection: top N symbols x the tier's months, a
+    listed-folder tier's registered bound, otherwise every universe symbol's member months (`universe_units`)."""
+    if tier.top is not None:
+        return tier.top * months
+    if tier.units is not None:
+        return tier.units
+    return universe_units
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +150,10 @@ def unready_datasets(states: Mapping[str, TierState]) -> frozenset[str]:
     """Tier datasets whose download is known to be incomplete (a state entry that is not `done`): research must
     not use them yet. A campaign cell that ran while a tier was still downloading judged the family on a fraction
     of the symbols and spent a pull (c1 round 2, v2.3 step 11). A tier without an entry is not judged here (no
-    state file hides nothing); datasets outside the tiers are never listed."""
-    return frozenset(d for d in TIERS if d in states and states[d].status != "done")
+    state file hides nothing); datasets outside the tiers are never listed. An optional tier that is still running
+    makes its dataset unready too: its files are landing in the same folder."""
+    requests = [*TIERS, *OPTIONAL_TIERS]
+    return frozenset(dataset_of(r) for r in requests if r in states and states[r].status != "done")
 
 
 def usable_datasets(datasets: Sequence[str], unready: frozenset[str], *, keep: Sequence[str]) -> tuple[str, ...]:
