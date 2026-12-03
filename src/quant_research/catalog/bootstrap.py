@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from quant_research.catalog.epochs import register_epoch2
+from quant_research.catalog.epochs import epoch2_candidates, register_epoch2
 from quant_research.catalog.store import Catalog, CatalogError, Dataset, LagPolicy, SealEpoch
 from quant_research.config import load_settings
 
@@ -190,6 +190,112 @@ def bootstrap(c: Catalog) -> BootstrapResult:
     # v2.2 B4 (ADR-040): a bulk dataset registered here starts on the ADR-013 epoch 1, under which research could
     # read the historical holdout; move it to epoch 2 at once (no-op for datasets already there)
     seals += len(register_epoch2(c, apply=True))
+    return BootstrapResult(datasets, lags, seals)
+
+
+# Data expansion 1 (plan docs/plans/2026-12-03-data-expansion-1.md, ADR-063 draft, PROPOSED). Deliberately NOT in
+# BULK_DATASETS: `bootstrap()` runs in every download and measurement tool, so an entry there would be registered by
+# the next scheduled run. These are registered only by `bootstrap_expansion_1`, which nothing calls until the ADR is
+# accepted; until then research cannot read them. `upbit.candles_1m` (more markets) is registered already.
+EXPANSION_1_DATASETS: tuple[Dataset, ...] = (
+    Dataset(
+        "binance.cm.bulk.liquidation_snapshot", "binance", "event", None,
+        "data.binance.vision daily COIN-M liquidationSnapshot (published 2023-06-25 .. 2024-10-14 only)",
+    ),
+    Dataset("binance.cm.bulk.klines", "binance", "interval_start", ONE_MIN_MS, "data.binance.vision COIN-M perp 1m"),
+    Dataset("binance.cm.bulk.funding", "binance", "event", None, "data.binance.vision monthly COIN-M fundingRate"),
+    Dataset(
+        "binance.um.bulk.delivery_klines", "binance", "interval_start", HOUR_MS,
+        "data.binance.vision UM BTC/ETH quarterly 1h klines",
+    ),
+    Dataset(
+        "binance.cm.bulk.delivery_klines", "binance", "interval_start", HOUR_MS,
+        "data.binance.vision COIN-M BTC/ETH quarterly 1h klines",
+    ),
+    Dataset(
+        "binance.um.bulk.book_ticker", "binance", "interval_start", ONE_MIN_MS,
+        "data.binance.vision daily bookTicker -> 1m mid / spread bps / updates (files 2023-05 .. 2024-03)",
+    ),
+    Dataset("binance.option.bulk.bvol_index", "binance", "interval_start", ONE_MIN_MS, "option BVOLIndex -> 1m OHLC"),
+    Dataset(
+        "binance.option.bulk.eoh_summary", "binance", "unknown_interval", HOUR_MS,
+        "option EOHSummary hourly per option (files 2023-05-18 .. 2023-10-23)",
+    ),
+    Dataset("coinbase.candles_1m", "external", "interval_start", ONE_MIN_MS, "Coinbase Exchange public 1m candles"),
+    Dataset(
+        "deribit.trades_flow_1h", "external", "interval_start", HOUR_MS,
+        "Deribit history trades -> hourly taker / call-put / block notional (trades not kept)",
+    ),
+    Dataset("deribit.funding_1h", "external", "event", None, "Deribit perpetual funding history (hour end)"),
+    Dataset("deribit.index_1h", "external", "event", None, "Deribit index price from the funding history (hour end)"),
+    Dataset("deribit.realized_vol_1h", "external", "event", None, "Deribit historical volatility (16-day rolling API)"),
+    Dataset(
+        "bybit.trading_flow_1m", "external", "interval_start", ONE_MIN_MS,
+        "public.bybit.com trades -> 1m taker flow (raw not kept)",
+    ),
+    Dataset("defillama.stablecoins_1d", "external", "interval_start", DAY_MS, "DefiLlama stablecoin supply, daily"),
+    Dataset(
+        "exchange.announcements", "external", "event", None,
+        "Upbit / Binance CMS / Bitget notices (title, category, listing / delisting / warning)",
+    ),
+    # venue "external": the dataset table's venue check (migration 0009) has no Bithumb; no schema change for it
+    Dataset("bithumb.wallet_status", "external", "snapshot", None, "D0 hourly Bithumb public deposit/withdraw state"),
+    Dataset(
+        "binance.um.contract_long_short", "binance", "unknown_interval", HOUR_MS,
+        "D0 hourly per-quarterly OI and long/short ratios (30-day API window)",
+    ),
+)  # fmt: skip
+# Lag priors (v2.1 §5.4 style, conservative where publication is undocumented). Datasets not named here take
+# `initial_lag_ns` (one interval for interval data, 0 on top of the receive time for events and snapshots) plus
+# nothing else; events from bulk files take one minute, like the other bulk events.
+EXPANSION_1_LAG_NS: dict[str, int] = {
+    "binance.cm.bulk.liquidation_snapshot": ONE_MIN_MS * 1_000_000,
+    "binance.cm.bulk.funding": ONE_MIN_MS * 1_000_000,
+    "binance.option.bulk.eoh_summary": 2 * HOUR_MS * 1_000_000,  # unknown whether a row is the hour or its end
+    "deribit.funding_1h": 5 * ONE_MIN_MS * 1_000_000,
+    "deribit.index_1h": 5 * ONE_MIN_MS * 1_000_000,
+    "deribit.realized_vol_1h": 5 * ONE_MIN_MS * 1_000_000,
+    "defillama.stablecoins_1d": 2 * DAY_MS * 1_000_000,  # day D known at D+2 at the earliest (like Coin Metrics)
+    "exchange.announcements": ONE_MIN_MS * 1_000_000,
+}
+
+
+def expansion_1_lag_ns(d: Dataset) -> int:
+    return EXPANSION_1_LAG_NS.get(d.dataset_id, initial_lag_ns(d))
+
+
+def bootstrap_expansion_1(c: Catalog) -> BootstrapResult:
+    """Register the data expansion 1 datasets, their lag priors and the epoch-2 seal windows (ADR-040), the way
+    `bootstrap` registers a bulk dataset (ADR-013 epoch 1, then moved to epoch 2 at once). Not called by any tool:
+    the user runs it after ADR-063 is accepted. Idempotent."""
+    datasets = lags = seals = 0
+    for d in EXPANSION_1_DATASETS:
+        try:
+            c.register_dataset(d)
+            datasets += 1
+        except sqlite3.IntegrityError:
+            pass
+
+        def lag_exists(ds: str = d.dataset_id) -> bool:
+            return c.conn.execute("select 1 from lag_policy where dataset_id = ?", (ds,)).fetchone() is not None
+
+        def seal_exists(ds: str = d.dataset_id) -> bool:
+            return c.conn.execute("select 1 from seal_policy where dataset_id = ?", (ds,)).fetchone() is not None
+
+        if not lag_exists():
+            policy = LagPolicy(d.dataset_id, expansion_1_lag_ns(d), "ADR-063 draft: data expansion 1 prior")
+            lags += tolerate_race(lambda p=policy: c.add_lag_policy(p), exists=lag_exists)
+        if not seal_exists():
+            epoch1 = SealEpoch(
+                d.dataset_id,
+                1,
+                research_until_ns=BULK_RESEARCH_UNTIL_NS,
+                holdout_until_ns=BULK_HOLDOUT_UNTIL_NS,
+                rationale="ADR-013: research < 2026-07-01 (after LLM cutoff 2026-06), holdout to 2026-11-01",
+            )
+            seals += tolerate_race(lambda e=epoch1: c.add_seal_epoch(e), exists=seal_exists)
+    ids = [d.dataset_id for d in EXPANSION_1_DATASETS]
+    seals += len(register_epoch2(c, apply=True, candidates=[ds for ds in epoch2_candidates(c) if ds in ids]))
     return BootstrapResult(datasets, lags, seals)
 
 

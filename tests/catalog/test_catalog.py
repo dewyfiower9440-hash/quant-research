@@ -190,6 +190,51 @@ def test_bootstrap_registers_t0_datasets_priors_and_seal_once(tmp_path: Path) ->
     c.close()
 
 
+def test_expansion_datasets_are_not_registered_by_the_bootstrap_every_tool_runs(tmp_path: Path) -> None:
+    """Data expansion 1: tools call `bootstrap()` on every run, so the new datasets must not be in it (ADR-063 is a
+    draft); only `bootstrap_expansion_1`, which nothing calls yet, registers them."""
+    from quant_research.catalog.bootstrap import BULK_DATASETS, EXPANSION_1_DATASETS, T0_DATASETS, bootstrap
+
+    new = {d.dataset_id for d in EXPANSION_1_DATASETS}
+    assert not new & {d.dataset_id for d in (*T0_DATASETS, *BULK_DATASETS)}
+    assert len(new) == len(EXPANSION_1_DATASETS)
+    c = _catalog(tmp_path)
+    bootstrap(c)
+    for ds in new:
+        assert c.conn.execute("select 1 from dataset where dataset_id = ?", (ds,)).fetchone() is None
+        with pytest.raises(CatalogError, match="no seal policy"):
+            c.seal(ds)
+    c.close()
+
+
+def test_bootstrap_expansion_registers_lags_and_the_epoch_2_windows_once(tmp_path: Path) -> None:
+    from quant_research.catalog.bootstrap import EXPANSION_1_DATASETS, bootstrap, bootstrap_expansion_1
+    from quant_research.catalog.epochs import EPOCH2_WINDOWS
+
+    c = _catalog(tmp_path)
+    bootstrap(c)  # the usual registrations exist first, as on the real catalog
+    first = bootstrap_expansion_1(c)
+    second = bootstrap_expansion_1(c)
+    n = len(EXPANSION_1_DATASETS)
+    assert (first.datasets_added, first.lag_policies_added, first.seal_epochs_added) == (n, n, 2 * n)
+    assert (second.datasets_added, second.lag_policies_added, second.seal_epochs_added) == (0, 0, 0)
+    for d in EXPANSION_1_DATASETS:
+        seal = c.seal(d.dataset_id)
+        assert seal.epoch == 2 and seal.rationale.startswith("ADR-040")
+        windows = c.conn.execute(
+            "select role, from_ns, to_ns from seal_window where dataset_id = ? and epoch = 2 order by from_ns",
+            (d.dataset_id,),
+        ).fetchall()
+        assert [(r, s, e) for r, s, e in windows] == [(w.role, w.from_ns, w.to_ns) for w in EPOCH2_WINDOWS]
+    assert c.lag_ns("binance.cm.bulk.klines") == 60 * NS  # one 1m interval
+    assert c.lag_ns("binance.um.bulk.delivery_klines") == 3_600 * NS
+    assert c.lag_ns("defillama.stablecoins_1d") == 2 * DAY  # day D known at D+2
+    assert c.lag_ns("binance.option.bulk.eoh_summary") == 2 * 3_600 * NS
+    assert c.lag_ns("bithumb.wallet_status") == 0  # a snapshot: known when received
+    assert c.lag_ns("upbit.candles_1m") == 60 * NS  # unchanged: it was registered by `bootstrap`
+    c.close()
+
+
 def test_failed_commit_rolls_back_and_leaves_the_connection_usable(tmp_path: Path) -> None:
     """Review-2 #4: a commit that fails (deferred FK check) must not leave the transaction open."""
     c = _catalog(tmp_path)
