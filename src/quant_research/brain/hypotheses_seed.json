@@ -1,0 +1,154 @@
+[
+ {
+  "id": "H-001",
+  "title": "펀딩 정산 전후의 포지션 정리",
+  "mechanism": "펀딩비가 크게 양수(음수)일 때 정산 직전에 롱(숏) 보유자가 펀딩을 내지 않으려고 포지션을 줄이고, 정산 뒤에 다시 잡는다. 정산 시각 전후로 한쪽 방향의 강제적 주문 흐름이 생긴다.",
+  "actors": [
+   "레버리지 방향성 트레이더",
+   "펀딩 차익 거래자"
+  ],
+  "data_needs": [
+   "binance.um.bulk.funding",
+   "binance.um.bulk.klines_1m"
+  ],
+  "expression": "이벤트 셀: 정산 시각 기준 -2h~+2h, 직전 펀딩의 분위(상위·하위 10%)로 방향, 1h 봉",
+  "falsifiers": [
+   "펀딩 분위와 정산 전후 수익률의 부호 관계가 무작위 시각 대조군과 다르지 않다",
+   "효과가 펀딩 크기와 단조 관계가 아니다"
+  ],
+  "horizon": "1h-4h",
+  "origin": "human",
+  "status": "ready",
+  "notes": "데이터는 연구 경로에 있다(펀딩·1h 봉). 펀딩 주기 변경(8h→4h/1h) 종목은 H-007과 함께 처리."
+ },
+ {
+  "id": "H-002",
+  "title": "청산 연쇄 뒤의 과잉 반응 되돌림",
+  "mechanism": "가격이 레버리지 포지션의 청산 가격대에 닿으면 강제 청산 주문이 시장가로 몰려 가격을 더 밀고, 그것이 다음 청산을 부른다. 강제 매도가 끝나면 정보 없는 가격 이탈이 되돌려진다.",
+  "actors": [
+   "강제 청산 엔진",
+   "고레버리지 개인"
+  ],
+  "data_needs": [
+   "planned:binance.um.bulk.liquidation_snapshot",
+   "binance.um.force_order",
+   "binance.um.bulk.klines_1m"
+  ],
+  "expression": "이벤트 셀: 5분 청산액이 자기 과거 99분위 초과 직후, 반대 방향 진입, 1h 이하 봉",
+  "falsifiers": [
+   "청산 급증 뒤 수익률이 같은 크기의 비청산 급변 뒤와 다르지 않다",
+   "되돌림이 청산 규모와 무관하다"
+  ],
+  "horizon": "15m-4h",
+  "origin": "human",
+  "status": "waiting_data",
+  "notes": "청산 벌크(~2024-03) 미수집, T0 청산은 연구 경로 없음(공동 달력 D2 뒤). 2021-04-27 수집 정책 변경 전후 분리."
+ },
+ {
+  "id": "H-003",
+  "title": "Upbit 투자 경보 지정·해제 전후",
+  "mechanism": "투자 유의·경보 지정은 일부 투자자의 매수를 막거나 매도를 부른다(정책·심리). 해제 시에는 반대 흐름이 생긴다. 국내 개인 비중이 큰 원화 시장에서 흐름이 한쪽으로 몰린다.",
+  "actors": [
+   "Upbit 개인 투자자",
+   "거래소 정책"
+  ],
+  "data_needs": [
+   "upbit.markets",
+   "upbit.candles_1m"
+  ],
+  "expression": "이벤트 셀: 플래그 변경 시각 기준, Upbit 원화 현물, 롱 전용(숏은 선물 다리로만)",
+  "falsifiers": [
+   "지정 뒤 수익률이 비지정 종목의 같은 시각 대조군과 다르지 않다",
+   "지정과 해제의 효과 부호가 같다"
+  ],
+  "horizon": "1h-3d",
+  "origin": "human",
+  "status": "waiting_data",
+  "notes": "플래그 이력은 T0 일간 스냅샷에서만 생긴다(과거 없음). Upbit 1분봉 백필 미완."
+ },
+ {
+  "id": "H-004",
+  "title": "상장·폐지 공지 직후의 흐름",
+  "mechanism": "상장 공지는 새 매수 수요를, 폐지 공지는 보유자의 강제 정리를 만든다. 공지 시각이 정해져 있어 흐름이 짧은 시간에 몰린다.",
+  "actors": [
+   "거래소",
+   "공지에 반응하는 개인·봇"
+  ],
+  "data_needs": [
+   "planned:upbit.announcement",
+   "binance.um.bulk.klines_1m"
+  ],
+  "expression": "이벤트 셀: 공지 시각 기준, 대상 종목의 다른 거래소 선물(신호 전용 D-27 규칙 준수)",
+  "falsifiers": [
+   "공지 뒤 움직임이 공지 없는 같은 시각대의 변동과 구분되지 않는다",
+   "효과가 공지 전에 이미 끝나 있다(정보 유출)"
+  ],
+  "horizon": "5m-1d",
+  "origin": "human",
+  "status": "waiting_data",
+  "notes": "공지는 T0 수집 중, 연구 경로 없음. LLM 사전지식 오염 주의(ADR-037)."
+ },
+ {
+  "id": "H-005",
+  "title": "지수 구성 변경에 따른 재조정",
+  "mechanism": "마크·지수 가격 산정에 쓰이는 현물 거래소 구성이 바뀌면 지수 가격과 마크 가격이 일시적으로 어긋나고, 그 차이로 청산·펀딩이 기계적으로 움직인다.",
+  "actors": [
+   "거래소 지수 산정",
+   "베이시스 차익 거래자"
+  ],
+  "data_needs": [
+   "planned:binance.um.constituents_snapshot",
+   "binance.um.bulk.premium_klines_1m"
+  ],
+  "expression": "이벤트 셀: 구성 변경 감지 시각 기준, 프리미엄 지수 변화",
+  "falsifiers": [
+   "구성 변경 전후 프리미엄 변화가 무작위 시각과 다르지 않다"
+  ],
+  "horizon": "1h-1d",
+  "origin": "human",
+  "status": "waiting_data",
+  "notes": "구성 스냅샷은 D0(5a) 수집기 대상. 과거 이력 없음."
+ },
+ {
+  "id": "H-006",
+  "title": "분기물 만기 전후의 베이시스 수렴",
+  "mechanism": "분기물은 만기에 현물 지수로 수렴해야 한다. 만기 직전 차익 거래자와 롤오버 수요가 베이시스와 무기한 펀딩을 한쪽으로 민다.",
+  "actors": [
+   "롤오버 기관",
+   "베이시스 차익 거래자"
+  ],
+  "data_needs": [
+   "planned:binance.um.bulk.delivery_klines",
+   "binance.um.bulk.funding"
+  ],
+  "expression": "이벤트 셀: 만기일 기준 -7d~+2d, 무기한 대비 분기물 프리미엄의 기간구조",
+  "falsifiers": [
+   "만기 전후 무기한 펀딩·프리미엄 변화가 만기가 없는 달과 같다"
+  ],
+  "horizon": "1d-7d",
+  "origin": "human",
+  "status": "waiting_data",
+  "notes": "분기물 klines·정산가 미수집(v2.6 §3.2 (2))."
+ },
+ {
+  "id": "H-007",
+  "title": "펀딩 주기 변경(8h→4h/1h) 뒤의 흐름 변화",
+  "mechanism": "거래소가 변동성이 큰 종목의 펀딩 주기를 줄이면 정산 횟수가 늘어 H-001의 정리 흐름이 더 자주, 더 작게 나뉜다. 주기 변경 공지 자체가 레버리지 축소를 부른다.",
+  "actors": [
+   "거래소 리스크 정책",
+   "레버리지 트레이더"
+  ],
+  "data_needs": [
+   "planned:binance.um.funding_info_snapshot",
+   "binance.um.bulk.funding"
+  ],
+  "expression": "이벤트 셀: 주기 변경 시각 기준, 변경 전후 정산 이벤트의 효과 비교",
+  "falsifiers": [
+   "주기 변경 전후 정산 효과의 크기 분포가 같다"
+  ],
+  "horizon": "1h-1d",
+  "origin": "human",
+  "status": "waiting_data",
+  "notes": "fundingInfo 스냅샷은 D0 대상. 펀딩 벌크의 시각 간격으로 과거 변경을 일부 추정할 수 있음(확인 필요)."
+ }
+]

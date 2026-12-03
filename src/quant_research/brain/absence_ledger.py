@@ -1,0 +1,229 @@
+"""Ledger of the evidence of absence (metacognition, design v3.1 section 7; brain review section 2.6 item 2).
+
+Every "nothing found" conclusion on a hypothesis, family, dataset or cell is written down with what was tested,
+the power behind it (`power_statement`), the minimum detectable effect, the date, and the versions of data,
+harness and search space it holds for. When one of those versions changes the entry is due for reopening: an
+absence is only evidence for the world it was measured in.
+
+`parse` / `to_json` are the boundary; `load` / `save` are the only I/O (one JSON file the caller names).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from datetime import date
+from pathlib import Path
+from typing import Literal, cast
+
+from quant_research.brain.power_statement import PowerStatement
+
+ScopeKind = Literal["hypothesis", "family", "dataset", "cell"]
+EntryStatus = Literal["absent", "reopened"]
+_SCOPES: tuple[ScopeKind, ...] = ("hypothesis", "family", "dataset", "cell")
+_STATUSES: tuple[EntryStatus, ...] = ("absent", "reopened")
+
+
+class LedgerError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Versions:
+    """What the conclusion holds for. `data` maps dataset id -> version / content hash."""
+
+    data: Mapping[str, str]
+    harness: str  # funnel power harness / calibration set version the power came from
+    space: str  # search space version
+
+
+@dataclass(frozen=True, slots=True)
+class Entry:
+    id: str  # e.g. "A-0001"
+    scope: str  # H-001, family name, dataset id or cell key
+    scope_kind: ScopeKind
+    tested: str  # what was searched: cells, windows, batches
+    batches: int
+    power: float  # requested power the statement guarantees (Wilson lower bound)
+    min_detectable_z: float
+    min_detectable_daily_sr: float | None
+    recorded: date
+    versions: Versions
+    status: EntryStatus = "absent"
+    reopen_reason: str = ""
+
+
+def entry_from_statement(
+    entry_id: str,
+    st: PowerStatement,
+    *,
+    scope_kind: ScopeKind,
+    tested: str,
+    batches: int,
+    recorded: date,
+    versions: Versions,
+) -> Entry:
+    """Only an `absent_with_power` statement becomes an entry: "found" is no absence and "undetermined" is no
+    evidence (it stays a do-not-know state and is never used to close anything)."""
+    if st.verdict != "absent_with_power" or st.min_detectable_z is None:
+        raise LedgerError(f"{st.scope}: only an absence with power is recorded (verdict {st.verdict})")
+    return Entry(
+        id=entry_id,
+        scope=st.scope,
+        scope_kind=scope_kind,
+        tested=tested,
+        batches=batches,
+        power=st.power,
+        min_detectable_z=st.min_detectable_z,
+        min_detectable_daily_sr=st.min_detectable_daily_sr,
+        recorded=recorded,
+        versions=versions,
+    )
+
+
+def reopen_reasons(e: Entry, current: Versions) -> list[str]:
+    """Why the entry no longer holds (empty = it still holds). Only datasets the entry used are compared."""
+    out: list[str] = []
+    for ds, ver in sorted(e.versions.data.items()):
+        now = current.data.get(ds)
+        if now is None:
+            out.append(f"data {ds}: no longer available")
+        elif now != ver:
+            out.append(f"data {ds}: {ver} -> {now}")
+    if current.harness != e.versions.harness:
+        out.append(f"harness: {e.versions.harness} -> {current.harness}")
+    if current.space != e.versions.space:
+        out.append(f"space: {e.versions.space} -> {current.space}")
+    return out
+
+
+def due_for_reopening(ledger: Sequence[Entry], current: Versions) -> list[tuple[Entry, list[str]]]:
+    return [(e, r) for e in ledger if e.status == "absent" and (r := reopen_reasons(e, current))]
+
+
+def reopen(ledger: Sequence[Entry], current: Versions) -> list[Entry]:
+    """New ledger: entries whose versions changed are marked `reopened` with the reason (nothing is deleted)."""
+    out: list[Entry] = []
+    for e in ledger:
+        r = reopen_reasons(e, current) if e.status == "absent" else []
+        out.append(replace(e, status="reopened", reopen_reason="; ".join(r)) if r else e)
+    return out
+
+
+def standing(ledger: Sequence[Entry], scope: str) -> list[Entry]:
+    """Absence entries that still stand for a scope (query)."""
+    return [e for e in ledger if e.scope == scope and e.status == "absent"]
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerDiff:
+    added: tuple[Entry, ...]
+    reopened: tuple[Entry, ...]
+    removed: tuple[str, ...]  # ids that disappeared (should not happen: the ledger only grows)
+
+
+def diff(before: Sequence[Entry], after: Sequence[Entry]) -> LedgerDiff:
+    b = {e.id: e for e in before}
+    a = {e.id: e for e in after}
+    return LedgerDiff(
+        added=tuple(a[i] for i in sorted(set(a) - set(b))),
+        reopened=tuple(a[i] for i in sorted(set(a) & set(b)) if a[i].status == "reopened" and b[i].status == "absent"),
+        removed=tuple(sorted(set(b) - set(a))),
+    )
+
+
+def to_json(ledger: Sequence[Entry]) -> str:
+    rows: list[dict[str, object]] = []
+    for e in ledger:
+        d = asdict(e)
+        d["recorded"] = e.recorded.isoformat()
+        d["versions"] = {"data": dict(e.versions.data), "harness": e.versions.harness, "space": e.versions.space}
+        rows.append(d)
+    return json.dumps(rows, ensure_ascii=False, indent=1, sort_keys=True)
+
+
+def _str(raw: Mapping[str, object], key: str) -> str:
+    v = raw.get(key)
+    if not isinstance(v, str):
+        raise LedgerError(f"{key} must be a string")
+    return v
+
+
+def _num(raw: Mapping[str, object], key: str, *, optional: bool = False) -> float | None:
+    v = raw.get(key)
+    if v is None and optional:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        raise LedgerError(f"{key} must be a number")
+    return float(v)
+
+
+def parse(raw: Mapping[str, object]) -> Entry:
+    scope_kind = _str(raw, "scope_kind")
+    status = _str(raw, "status")
+    if scope_kind not in _SCOPES:
+        raise LedgerError(f"bad scope_kind {scope_kind!r}")
+    if status not in _STATUSES:
+        raise LedgerError(f"bad status {status!r}")
+    power = _num(raw, "power")
+    mdz = _num(raw, "min_detectable_z")
+    batches = raw.get("batches")
+    if power is None or not 0.0 < power < 1.0:
+        raise LedgerError("power must be in (0, 1)")
+    if mdz is None:
+        raise LedgerError("min_detectable_z is required")
+    if isinstance(batches, bool) or not isinstance(batches, int) or batches < 0:
+        raise LedgerError("batches must be a non-negative int")
+    v = raw.get("versions")
+    if not isinstance(v, dict):
+        raise LedgerError("versions must be an object")
+    vv = cast(dict[str, object], v)
+    data = vv.get("data")
+    if not isinstance(data, dict):
+        raise LedgerError("versions.data must be an object")
+    data_map: dict[str, str] = {}
+    for k, ver in cast(dict[object, object], data).items():
+        if not isinstance(k, str) or not isinstance(ver, str):
+            raise LedgerError("versions.data must map strings to strings")
+        data_map[k] = ver
+    try:
+        recorded = date.fromisoformat(_str(raw, "recorded"))
+    except ValueError as e:
+        raise LedgerError(f"recorded is not an ISO date: {raw.get('recorded')!r}") from e
+    return Entry(
+        id=_str(raw, "id"),
+        scope=_str(raw, "scope"),
+        scope_kind=scope_kind,
+        tested=_str(raw, "tested"),
+        batches=batches,
+        power=power,
+        min_detectable_z=mdz,
+        min_detectable_daily_sr=_num(raw, "min_detectable_daily_sr", optional=True),
+        recorded=recorded,
+        versions=Versions(data_map, _str(vv, "harness"), _str(vv, "space")),
+        status=status,
+        reopen_reason=_str(raw, "reopen_reason"),
+    )
+
+
+def from_json(text: str) -> list[Entry]:
+    raw = json.loads(text)
+    if not isinstance(raw, list):
+        raise LedgerError("ledger must be a JSON list")
+    items = [parse(cast(Mapping[str, object], r)) for r in cast(list[object], raw) if isinstance(r, dict)]
+    if len(items) != len(cast(list[object], raw)):
+        raise LedgerError("every ledger item must be an object")
+    ids = [e.id for e in items]
+    if len(set(ids)) != len(ids):
+        raise LedgerError("duplicate entry ids")
+    return items
+
+
+def load(path: Path) -> list[Entry]:
+    return from_json(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def save(ledger: Sequence[Entry], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(to_json(ledger), encoding="utf-8")

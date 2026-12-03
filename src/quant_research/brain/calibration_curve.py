@@ -1,0 +1,146 @@
+"""Calibration curve of the funnel (metacognition, design v3.1 section 7). Pure.
+
+The funnel (or the submission policy, `decisions.SubmitInput.p_pass`) states a probability that a candidate passes
+the next stage; the calibration curve compares those stated probabilities with what actually happened. Predictions
+are grouped into equal-width bins on [0, 1]; each bin reports the mean prediction, the realised pass rate with its
+Wilson 95 % interval, and whether it holds fewer than `min_count` predictions (sparse: shown, never trusted alone).
+
+The calibration error is the expected calibration error (ECE) in percentage points: the count-weighted mean of
+|mean prediction - realised rate| over bins. It is reported twice, over all bins and over dense bins only, so a
+sparse bin cannot hide or create a miscalibration. Proposed bar (section 18, 9 points): ECE <= 10 %p.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from quant_research.brain.power_statement import wilson_interval
+
+# Proposal only (section 18): never used as a default; the verdict takes the bar as an argument.
+PROPOSED_MAX_ECE_PP = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class Prediction:
+    p_pass: float  # probability the funnel stated before the outcome
+    passed: bool
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.p_pass <= 1.0:
+            raise ValueError(f"p_pass must be in [0, 1], got {self.p_pass}")
+
+
+@dataclass(frozen=True, slots=True)
+class Bin:
+    lo: float
+    hi: float
+    n: int
+    mean_pred: float | None
+    realised: float | None
+    realised_lo: float | None  # Wilson 95 %
+    realised_hi: float | None
+    sparse: bool  # fewer than min_count predictions
+
+
+def bins(predictions: Sequence[Prediction], *, n_bins: int, min_count: int) -> list[Bin]:
+    if n_bins < 1:
+        raise ValueError("n_bins must be >= 1")
+    if min_count < 1:
+        raise ValueError("min_count must be >= 1")
+    groups: list[list[Prediction]] = [[] for _ in range(n_bins)]
+    for p in predictions:
+        groups[min(int(p.p_pass * n_bins), n_bins - 1)].append(p)  # p = 1.0 goes into the last bin
+    out: list[Bin] = []
+    for i, g in enumerate(groups):
+        n = len(g)
+        k = sum(1 for p in g if p.passed)
+        iv = wilson_interval(k, n)
+        out.append(
+            Bin(
+                lo=i / n_bins,
+                hi=(i + 1) / n_bins,
+                n=n,
+                mean_pred=sum(p.p_pass for p in g) / n if n else None,
+                realised=k / n if n else None,
+                realised_lo=None if iv is None else iv[0],
+                realised_hi=None if iv is None else iv[1],
+                sparse=n < min_count,
+            )
+        )
+    return out
+
+
+def ece_pp(bs: Sequence[Bin], *, dense_only: bool) -> float | None:
+    """Expected calibration error in percentage points; None when no (dense) bin has predictions."""
+    use = [b for b in bs if b.n > 0 and not (dense_only and b.sparse)]
+    total = sum(b.n for b in use)
+    if total == 0:
+        return None
+    err = sum(b.n * abs(b.mean_pred - b.realised) for b in use if b.mean_pred is not None and b.realised is not None)
+    return 100.0 * err / total
+
+
+CalibrationVerdict = Literal["calibrated", "miscalibrated", "undetermined"]
+
+
+@dataclass(frozen=True, slots=True)
+class Calibration:
+    n: int
+    bins: tuple[Bin, ...]
+    ece_pp: float | None
+    ece_dense_pp: float | None
+    sparse_share: float | None  # predictions in sparse bins / all predictions
+    verdict: CalibrationVerdict
+    reason: str
+
+
+def calibrate(
+    predictions: Sequence[Prediction], *, n_bins: int, min_count: int, max_ece_pp: float, min_dense_share: float
+) -> Calibration:
+    """Verdict: `undetermined` when fewer than `min_dense_share` of the predictions sit in dense bins (the curve
+    is mostly sparse bins, metacognition's "do not know" state); otherwise compares the dense-bin ECE with
+    `max_ece_pp`."""
+    bs = bins(predictions, n_bins=n_bins, min_count=min_count)
+    n = len(predictions)
+    all_err = ece_pp(bs, dense_only=False)
+    dense_err = ece_pp(bs, dense_only=True)
+    sparse_n = sum(b.n for b in bs if b.sparse)
+    sparse_share = sparse_n / n if n else None
+    if n == 0 or dense_err is None or (1.0 - (sparse_share or 0.0)) < min_dense_share:
+        dense = n - sparse_n
+        return Calibration(
+            n, tuple(bs), all_err, dense_err, sparse_share, "undetermined",
+            f"dense-bin predictions {dense}/{n} below the share {min_dense_share:.0%}: not enough to judge",
+        )  # fmt: skip
+    if dense_err <= max_ece_pp:
+        return Calibration(
+            n, tuple(bs), all_err, dense_err, sparse_share, "calibrated",
+            f"ECE {dense_err:.1f}%p <= {max_ece_pp:.1f}%p",
+        )  # fmt: skip
+    return Calibration(
+        n, tuple(bs), all_err, dense_err, sparse_share, "miscalibrated",
+        f"ECE {dense_err:.1f}%p > {max_ece_pp:.1f}%p",
+    )  # fmt: skip
+
+
+def to_markdown(c: Calibration) -> str:
+    def f(x: float | None, pct: bool = True) -> str:
+        if x is None:
+            return "-"
+        return f"{100 * x:.0f}%" if pct else f"{x:.1f}"
+
+    out = [
+        "| 예측 구간 | 표본 | 평균 예측 | 실제 통과율 | 95% 구간 | 표본 부족 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for b in c.bins:
+        iv = "-" if b.realised_lo is None else f"{f(b.realised_lo)}~{f(b.realised_hi)}"
+        out.append(
+            f"| {b.lo:.1f}~{b.hi:.1f} | {b.n} | {f(b.mean_pred)} | {f(b.realised)} | {iv} | "
+            f"{'예' if b.sparse else '-'} |"
+        )
+    out.append(f"\nECE(조밀 구간) {f(c.ece_dense_pp, False)}%p, ECE(전체) {f(c.ece_pp, False)}%p")
+    out.append(f"판정: {c.verdict} ({c.reason})")
+    return "\n".join(out)
