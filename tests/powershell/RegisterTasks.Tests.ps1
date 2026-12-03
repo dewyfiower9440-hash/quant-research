@@ -127,3 +127,138 @@ Describe 'build_collector_env.ps1' {
         $r.Output | Should -Not -Match 'collectors are running'
     }
 }
+
+Describe 'register_d0_task.ps1' {
+    BeforeAll {
+        $script:D0Env = Join-Path $TestDrive 'd0-env'
+        New-Item -ItemType Directory -Path (Join-Path $script:D0Env 'Scripts') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $script:D0Env 'Scripts/python.exe') | Out-Null
+        $script:OldD0 = Join-Path $TestDrive 'code-d0'
+        New-Item -ItemType Directory -Path (Join-Path $script:OldD0 '.venv/Scripts') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $script:OldD0 '.venv/Scripts/python.exe') | Out-Null
+    }
+
+    It 'runs the four jobs of the repository package from the D0 environment, and changes nothing with -WhatIf' {
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $script:D0Env)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'd0 interpreter: .*d0-env.*python\.exe'
+        $r.Output | Should -Not -Match '\.venv'
+        foreach ($job in '1m', '1h', '1d', 'upbit-sec') {
+            $r.Output | Should -Match "qr-d0-${job}: -m quant_research\.d0\.cli --once $job"
+        }
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+    }
+
+    It 'defaults to an environment of its own, neither the project .venv nor the T0 collector environment' {
+        $text = Get-Content -LiteralPath (Join-Path $script:Tools 'register_d0_task.ps1') -Raw
+        $text.Contains('$EnvDir = ''C:\dev\qr-d0-env''') | Should -BeTrue
+        $text | Should -Not -Match 'qr-collector-env'
+    }
+
+    It 'refuses to register when the D0 environment was not built' {
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', (Join-Path $TestDrive 'missing'))
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'python\.exe not found'
+        $r.Output | Should -Match 'd0\.md'
+        $r.Output | Should -Not -Match 'Register scheduled task'
+        $r.Output | Should -Not -Match 'Disable scheduled task'
+    }
+
+    It 'warns, and still goes on, when the environment does not name the commit it was installed from' {
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $script:D0Env)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match '_build_sha\.txt'
+        $r.Output | Should -Match 'git_sha\s+null'  # the console wraps the warning line
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+    }
+
+    It 'names the installed commit when the environment has its build file' {
+        $envDir = Join-Path $TestDrive 'd0-env-built'
+        New-Item -ItemType Directory -Path (Join-Path $envDir 'Scripts') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $envDir 'Scripts/python.exe') | Out-Null
+        $sha = '0123456789abcdef0123456789abcdef01234567'
+        [System.IO.File]::WriteAllText((Join-Path $envDir '_build_sha.txt'), "$sha`n", [System.Text.UTF8Encoding]::new($false))
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $envDir)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match "d0 build: $sha"
+        $r.Output | Should -Not -Match 'git_sha\s+null'
+    }
+
+    It 'warns, and still goes on, when the build file is <Name>' -ForEach @(
+        @{ Name = 'empty'; Content = '' }
+        @{ Name = 'a blank line'; Content = "`n" }
+        @{ Name = 'not a commit id'; Content = "main`n" }
+        @{ Name = 'too short'; Content = "0123456789abcdef`n" }
+    ) {
+        $envDir = Join-Path $TestDrive "d0-env-$($Name -replace ' ', '-')"
+        New-Item -ItemType Directory -Path (Join-Path $envDir 'Scripts') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $envDir 'Scripts/python.exe') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $envDir '_build_sha.txt'), $Content, [System.Text.UTF8Encoding]::new($false))
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $envDir)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'does not hold a commit'
+        $r.Output | Should -Not -Match 'd0 build:'
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+    }
+
+    It 'can put the tasks back on the collector outside the repository' {
+        $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-Rollback', '-OldProject', $script:OldD0)
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'd0 interpreter: .*code-d0.*\.venv.*python\.exe'
+        foreach ($job in '1m', '1h', '1d', 'upbit-sec') {
+            $r.Output | Should -Match "qr-d0-${job}: -m d0\.cli --once $job"
+        }
+        $r.Output | Should -Not -Match 'quant_research'
+    }
+
+    It 'says which tasks are left disabled when a registration fails half way' {
+        # In process with every task cmdlet mocked, and under a prefix no live task has: nothing real is touched.
+        $prefix = 'zz-d0test'
+        Mock Get-ScheduledTask {
+            foreach ($job in '1m', '1h', '1d', 'upbit-sec') {
+                [pscustomobject]@{ TaskName = "zz-d0test-$job"; State = 'Ready' }
+            }
+        }
+        Mock Disable-ScheduledTask { }
+        Mock Register-ScheduledTask { }  # the first task registers
+        Mock Register-ScheduledTask { throw 'Access is denied.' } -ParameterFilter { $TaskName -ne 'zz-d0test-1m' }
+        $path = Join-Path $script:Tools 'register_d0_task.ps1'
+        $failure = $null
+        try {
+            & $path -EnvDir $script:D0Env -TaskPrefix $prefix -WaitSeconds 0 3>$null | Out-Null
+        } catch {
+            $failure = "$_"
+        }
+        $failure | Should -Not -BeNullOrEmpty
+        $failure | Should -Match 'registering failed: Access is denied\.'
+        $failure | Should -Match 'Registered and enabled with the new definition: zz-d0test-1m\.'
+        $failure | Should -Match 'still DISABLED: zz-d0test-1h, zz-d0test-1d, zz-d0test-upbit-sec\.'
+        $failure | Should -Match 'Get-ScheduledTask zz-d0test-\* \| Enable-ScheduledTask'
+        Should -Invoke Disable-ScheduledTask -Times 4 -Exactly
+        Should -Invoke Register-ScheduledTask -Times 2 -Exactly
+    }
+
+    It 'shows the state of the four tasks after a full registration' {
+        Mock Get-ScheduledTask {
+            foreach ($job in '1m', '1h', '1d', 'upbit-sec') {
+                [pscustomobject]@{ TaskName = "zz-d0test-$job"; State = 'Ready' }
+            }
+        }
+        Mock Disable-ScheduledTask { }
+        Mock Register-ScheduledTask { }
+        $path = Join-Path $script:Tools 'register_d0_task.ps1'
+        $out = & $path -EnvDir $script:D0Env -TaskPrefix 'zz-d0test' -WaitSeconds 0 3>$null
+        $states = @($out | Where-Object { $_ -isnot [string] })
+        $states.Count | Should -Be 4
+        ($states | ForEach-Object { $_.TaskName }) -join ',' | Should -Be 'zz-d0test-1m,zz-d0test-1h,zz-d0test-1d,zz-d0test-upbit-sec'
+        Should -Invoke Register-ScheduledTask -Times 4 -Exactly
+    }
+
+    It 'disables before it registers and never kills a running instance' {
+        $text = Get-Content -LiteralPath (Join-Path $script:Tools 'register_d0_task.ps1') -Raw
+        $disable = $text.IndexOf('Disable-ScheduledTask -TaskName')
+        $disable | Should -BeGreaterThan 0
+        $disable | Should -BeLessThan $text.IndexOf('Register-ScheduledTask -TaskName')
+        $text | Should -Not -Match 'Stop-ScheduledTask|Stop-Process'
+    }
+}
