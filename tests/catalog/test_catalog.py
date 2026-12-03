@@ -232,7 +232,23 @@ def test_bootstrap_expansion_registers_lags_and_the_epoch_2_windows_once(tmp_pat
     assert c.lag_ns("binance.option.bulk.eoh_summary") == 2 * 3_600 * NS
     assert c.lag_ns("bithumb.wallet_status") == 0  # a snapshot: known when received
     assert c.lag_ns("upbit.candles_1m") == 60 * NS  # unchanged: it was registered by `bootstrap`
+    # data expansion 2 (ADR-063 addendum, proposed): same uncalled registration
+    assert c.lag_ns("coinalyze.liquidations_1d") == DAY + 3_600 * NS  # the day bar, plus an hour to publish
+    assert c.lag_ns("coinalyze.liquidations_1m") == 60 * NS + 5 * 60 * NS
+    assert c.lag_ns("coinalyze.liquidations_5m") == 5 * 60 * NS + 5 * 60 * NS
+    assert c.lag_ns("upbit.wallet_status") == 0  # a snapshot: known when received
     c.close()
+
+
+def test_data_expansion_2_datasets_sit_in_the_uncalled_registration() -> None:
+    from quant_research.catalog.bootstrap import EXPANSION_1_DATASETS
+
+    by_id = {d.dataset_id: d for d in EXPANSION_1_DATASETS}
+    for ds in ("coinalyze.liquidations_1d", "coinalyze.liquidations_1m", "coinalyze.liquidations_5m"):
+        assert by_id[ds].venue == "external"
+    wallet = by_id["upbit.wallet_status"]
+    assert (wallet.venue, wallet.time_semantics) == ("upbit", "snapshot")
+    assert "deribit.realized_vol_1h" in by_id  # deribit-rv (D0) accumulates the dataset data expansion 1 named
 
 
 def test_failed_commit_rolls_back_and_leaves_the_connection_usable(tmp_path: Path) -> None:

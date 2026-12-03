@@ -244,6 +244,21 @@ EXPANSION_1_DATASETS: tuple[Dataset, ...] = (
         "binance.um.contract_long_short", "binance", "unknown_interval", HOUR_MS,
         "D0 hourly per-quarterly OI and long/short ratios (30-day API window)",
     ),
+    # Data expansion 2 (plan docs/plans/2026-12-03-data-expansion-2.md, ADR-063 addendum, PROPOSED): same rule,
+    # registered only by `bootstrap_expansion_1`. `deribit.realized_vol_1h` above is what D0 `deribit-rv` accumulates.
+    Dataset(
+        "coinalyze.liquidations_1d", "external", "interval_start", DAY_MS,
+        "Coinalyze daily liquidations (USD) per exchange and summed, history from 2022-10",
+    ),
+    Dataset(
+        "coinalyze.liquidations_1m", "external", "interval_start", ONE_MIN_MS,
+        "D0 every 6 h: Coinalyze 1m liquidations, overlapping windows (main)",
+    ),
+    Dataset(
+        "coinalyze.liquidations_5m", "external", "interval_start", FIVE_MIN_MS,
+        "D0 daily: Coinalyze 5m liquidations, ~5-day retention (backup for 1m gaps)",
+    ),
+    Dataset("upbit.wallet_status", "upbit", "snapshot", None, "D0 hourly Upbit /v1/status/wallet (keyed)"),
 )  # fmt: skip
 # Lag priors (v2.1 §5.4 style, conservative where publication is undocumented). Datasets not named here take
 # `initial_lag_ns` (one interval for interval data, 0 on top of the receive time for events and snapshots) plus
@@ -257,6 +272,10 @@ EXPANSION_1_LAG_NS: dict[str, int] = {
     "deribit.realized_vol_1h": 5 * ONE_MIN_MS * 1_000_000,
     "defillama.stablecoins_1d": 2 * DAY_MS * 1_000_000,  # day D known at D+2 at the earliest (like Coin Metrics)
     "exchange.announcements": ONE_MIN_MS * 1_000_000,
+    # Coinalyze: one interval, plus a publication allowance (undocumented: an hour for days, 5 minutes for minutes)
+    "coinalyze.liquidations_1d": (DAY_MS + HOUR_MS) * 1_000_000,
+    "coinalyze.liquidations_1m": (ONE_MIN_MS + 5 * ONE_MIN_MS) * 1_000_000,
+    "coinalyze.liquidations_5m": (FIVE_MIN_MS + 5 * ONE_MIN_MS) * 1_000_000,
 }
 
 
