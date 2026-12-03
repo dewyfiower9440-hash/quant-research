@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import zipfile
@@ -16,10 +17,12 @@ from quant_research.bulk.flow import (
     AGG_FLOW_DATASET,
     LARGE_QUOTE,
     aggregate_minutes,
+    bybit_flow_from_gzip,
     download_flow_month,
     fetch_verified_to_file,
     flow_from_zip,
     parse_agg_chunk,
+    parse_bybit_chunk,
 )
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog
@@ -198,3 +201,55 @@ def test_an_empty_zip_or_checksum_fails_the_month_without_recording_anything(tmp
 
     with httpx.Client(transport=httpx.MockTransport(blank_checksum)) as client, pytest.raises(ValueError):
         fetch_verified_to_file(client, f"https://h{PATH}", tmp_path / "x.zip")
+
+
+# --- data expansion 1: Bybit public trade files (format read on 2026-12-03) ----------------------------------
+
+BYBIT_HEADER = "timestamp,symbol,side,size,price,tickDirection,trdMatchID,grossValue,homeNotional,foreignNotional\n"
+
+
+def _bybit_rows(trades: list[tuple[float, str, float, float]]) -> str:
+    return "".join(
+        f"{t},BTCUSDT,{side},{size},{price},PlusTick,id-{i},1.0,{size},{size * price}\n"
+        for i, (t, side, size, price) in enumerate(trades)
+    )
+
+
+def test_bybit_rows_newest_first_aggregate_to_minutes_and_keep_the_totals() -> None:
+    minute = 1_585_180_680  # 2020-03-26 00:00 UTC is not needed: any minute boundary
+    trades = [
+        (minute + 119.5, "Sell", 0.5, 6700.0),  # next minute, newest first as in the files
+        (minute + 59.9999, "Buy", 20.0, 6699.0),  # large: 133,980 USDT >= LARGE_QUOTE
+        (minute + 0.0647, "Buy", 0.042, 6698.5),
+        (minute + 0.02, "Sell", 0.072, 6698.0),
+    ]
+    flow = bybit_flow_from_gzip(gzip.compress((BYBIT_HEADER + _bybit_rows(trades)).encode()), chunk_bytes=64)
+    assert flow["event_ns"].to_list() == [minute * 10**9, (minute + 60) * 10**9]
+    first = flow.row(0, named=True)
+    assert first["trades"] == 3
+    assert first["buy_qty"] == pytest.approx(20.042) and first["sell_qty"] == pytest.approx(0.072)
+    assert first["large_buy_quote"] == pytest.approx(20.0 * 6699.0) and LARGE_QUOTE <= 20.0 * 6699.0
+    raw_quote = sum(size * price for _, _, size, price in trades)
+    flow_quote = sum(flow["buy_quote"].to_list()) + sum(flow["sell_quote"].to_list())
+    assert flow_quote == pytest.approx(raw_quote)
+    assert int(flow["trades"].sum()) == len(trades)
+
+
+def test_bybit_chunks_split_inside_a_line_lose_nothing() -> None:
+    base = 1_700_000_000
+    trades = [(base + i * 7.3, "Buy" if i % 3 else "Sell", 0.01 * (i + 1), 30_000.0 + i) for i in range(50)]
+    blob = gzip.compress((BYBIT_HEADER + _bybit_rows(trades)).encode())
+    whole, chunked = bybit_flow_from_gzip(blob), bybit_flow_from_gzip(blob, chunk_bytes=97)
+    assert whole["event_ns"].to_list() == chunked["event_ns"].to_list()
+    assert whole["trades"].to_list() == chunked["trades"].to_list()
+    for column in ("buy_qty", "sell_qty", "buy_quote", "sell_quote"):  # sums in another order: last-bit differences
+        assert whole[column].to_list() == pytest.approx(chunked[column].to_list())
+    assert int(whole["trades"].sum()) == 50
+
+
+def test_bybit_rows_with_an_unknown_side_or_wrong_width_are_refused() -> None:
+    with pytest.raises(ValueError, match="neither Buy nor Sell"):
+        parse_bybit_chunk(_bybit_rows([(1.0, "Long", 1.0, 1.0)]).encode())
+    with pytest.raises(ValueError, match="columns"):
+        parse_bybit_chunk(b"1.0,BTCUSDT,Buy,1.0\n")
+    assert parse_bybit_chunk(BYBIT_HEADER.encode()).is_empty()

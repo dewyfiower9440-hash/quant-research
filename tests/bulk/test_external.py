@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -10,17 +11,43 @@ import polars as pl
 import pytest
 
 from quant_research.bulk.external import (
+    ANNOUNCEMENT_KEYS,
+    ANNOUNCEMENTS_DATASET,
     COINMETRICS_DATASET,
     COINMETRICS_METRICS,
     DVOL_DATASET,
     FNG_DATASET,
     ExternalSourceError,
+    RateLimitedError,
+    aggregate_deribit_hours,
+    bybit_day_url,
+    classify_title,
+    covers_month,
+    fetch_bybit_day,
+    fetch_coinbase,
     fetch_coinmetrics,
+    fetch_deribit_funding,
+    fetch_deribit_trades,
     fetch_dvol,
     fetch_fng,
+    fetch_upbit_notices,
+    fetched_at,
+    lake_symbol,
+    month_done,
+    month_is_complete,
+    month_windows,
+    note_fetched,
+    parse_binance_cms,
+    parse_bitget_announcements,
     parse_coinmetrics,
+    parse_deribit_funding,
+    parse_deribit_realized_vol,
+    parse_deribit_trades,
     parse_dvol,
     parse_fng,
+    parse_stablecoin_chart,
+    parse_stablecoin_list,
+    parse_upbit_notices,
     write_monthly,
 )
 from quant_research.catalog.bootstrap import bootstrap
@@ -239,3 +266,348 @@ def test_provisional_coin_metrics_flow_metrics_are_not_fetched() -> None:
     """B4 review 1: exchange flows arrive as 'flash' values and are revised later; a backfill fetched today
     would hold the revised vintage as if known at D+2. Only metrics without that flag are fetched."""
     assert not any(m.startswith("Flow") for m in COINMETRICS_METRICS)
+
+
+# --- data expansion 1: shapes as read on 2026-12-03 (docs/measurements/2026-12-03-data-x1-endpoints.md) -------
+
+
+def _no_sleep(_s: float) -> None:
+    return None
+
+
+def test_month_windows_clip_the_range_and_cross_the_year() -> None:
+    start = (JAN1 - 10 * DAY_S) * 1000  # 2024-12-22
+    end = (JAN1 + 40 * DAY_S) * 1000  # 2025-02-10
+    windows = month_windows(start, end)
+    assert [m for m, _, _ in windows] == ["2024-12", "2025-01", "2025-02"]
+    assert windows[0][1] == start and windows[0][2] == JAN1 * 1000
+    assert windows[-1][2] == end
+    assert month_windows(start, start) == []
+
+
+def test_a_month_is_complete_only_when_fetched_a_day_after_it_ended() -> None:
+    end_ms = JAN1 * 1000
+    assert not month_is_complete(None, end_ms)
+    assert not month_is_complete(end_ms * 10**6, end_ms)  # fetched while it was ending
+    assert month_is_complete(end_ms * 10**6 + DAY_S * 10**9, end_ms)
+
+
+def test_a_month_refetched_with_the_same_content_becomes_complete(tmp_path: Path) -> None:
+    """Review 1 (data expansion 1): `write_monthly` records nothing when a refetch brings the same rows, so the
+    newest `bulk_file` row of a month fetched within a day of its end never moved past the completeness line and
+    the month was fetched again on every run. The fetch log records every fetch, an empty one included."""
+    month_end_ms = (JAN1 + 31 * DAY_S) * 1000
+    rows = _fng_rows(range(31))
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    log_path = tmp_path / "run" / "external-fetched.json"
+    try:
+        early = month_end_ms * 10**6 + 3_600 * 10**9  # an hour after the month ended
+        write_monthly(rows, data_root=tmp_path, catalog=catalog, dataset_id=FNG_DATASET, symbol="M", source_url="u",
+                      fetched_ns=early)  # fmt: skip
+        later = early + 3 * DAY_S * 10**9
+        written = write_monthly(rows, data_root=tmp_path, catalog=catalog, dataset_id=FNG_DATASET, symbol="M",
+                                source_url="u", fetched_ns=later)  # fmt: skip
+        assert written == 0  # same content: no new bulk_file row ...
+        newest = catalog.conn.execute("select max(fetched_ns) from bulk_file").fetchone()[0]
+        assert not month_is_complete(newest, month_end_ms)  # ... so the catalog alone never says complete
+        note_fetched(log_path, FNG_DATASET, "M", "2025-01", later)
+        assert month_is_complete(fetched_at(log_path, FNG_DATASET, "M", "2025-01"), month_end_ms)
+    finally:
+        catalog.close()
+
+
+def test_only_a_whole_month_window_may_be_logged_as_fetched() -> None:
+    """Re-review 1: a run with `--end 2025-01-15` fetched half of January; logging it would mark January complete
+    and January 15-31 would never be fetched. Only a window that covers its whole month is logged."""
+    windows = month_windows(JAN1 * 1000, (JAN1 + 14 * DAY_S) * 1000)
+    assert [covers_month(m, lo, hi) for m, lo, hi in windows] == [False]
+    whole = month_windows((JAN1 - 31 * DAY_S) * 1000, (JAN1 + 45 * DAY_S) * 1000)  # Dec 1 .. Feb 15
+    assert [(m, covers_month(m, lo, hi)) for m, lo, hi in whole] == [
+        ("2024-12", True),
+        ("2025-01", True),
+        ("2025-02", False),
+    ]
+
+
+def test_a_month_cut_by_the_end_argument_is_fetched_again_by_the_next_run(tmp_path: Path) -> None:
+    """Re-review 2: the catalog row that `write_monthly` writes for a cut window carries the fetch time, so judging
+    completeness by the catalog too marked half of January complete. Completeness is the fetch log's alone."""
+    log_path = tmp_path / "run" / "external-fetched.json"
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    now_ns = (JAN1 + 400 * DAY_S) * 10**9  # long after January ended
+    try:
+        [(month, lo, hi)] = month_windows(JAN1 * 1000, (JAN1 + 15 * DAY_S) * 1000)  # run 1: --end 2025-01-16
+        write_monthly(_fng_rows(range(15)), data_root=tmp_path, catalog=catalog, dataset_id=FNG_DATASET, symbol="M",
+                      source_url="u", fetched_ns=now_ns)  # fmt: skip
+        if covers_month(month, lo, hi):
+            note_fetched(log_path, FNG_DATASET, "M", month, now_ns)
+        [(month, lo, hi)] = month_windows(JAN1 * 1000, (JAN1 + 60 * DAY_S) * 1000)[:1]  # run 2: January whole
+        assert covers_month(month, lo, hi)
+        assert not month_done(log_path, FNG_DATASET, "M", month, hi)  # fetched again: January 16-31 are missing
+        note_fetched(log_path, FNG_DATASET, "M", month, now_ns)
+        assert month_done(log_path, FNG_DATASET, "M", month, hi)
+    finally:
+        catalog.close()
+
+
+def test_the_fetch_log_records_empty_months_and_keeps_the_latest_time(tmp_path: Path) -> None:
+    log_path = tmp_path / "run" / "external-fetched.json"
+    assert fetched_at(log_path, "coinbase.candles_1m", "SOL-USD", "2020-01") is None  # no log yet
+    note_fetched(log_path, "coinbase.candles_1m", "SOL-USD", "2020-01", 5)  # a month before the listing: no rows
+    note_fetched(log_path, "coinbase.candles_1m", "SOL-USD", "2020-01", 3)  # an older time never moves it back
+    note_fetched(log_path, "coinbase.candles_1m", "BTC-USD", "2020-01", 7)
+    assert fetched_at(log_path, "coinbase.candles_1m", "SOL-USD", "2020-01") == 5
+    assert fetched_at(log_path, "coinbase.candles_1m", "BTC-USD", "2020-01") == 7
+    assert fetched_at(log_path, "coinbase.candles_1m", "BTC-USD", "2020-02") is None
+    log_path.write_text("[1]", encoding="utf-8")  # a broken log is read as no record, never as complete
+    assert fetched_at(log_path, "coinbase.candles_1m", "BTC-USD", "2020-01") is None
+
+
+def test_coinbase_pages_300_minutes_with_an_inclusive_end_and_keeps_the_range() -> None:
+    asked: list[tuple[str, str]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        lo = int(datetime.fromisoformat(r.url.params["start"].replace("Z", "+00:00")).timestamp())
+        hi = int(datetime.fromisoformat(r.url.params["end"].replace("Z", "+00:00")).timestamp())
+        asked.append((r.url.params["start"], r.url.params["end"]))
+        rows = [[t, 1.0, 3.0, 2.0, 2.5, 0.1] for t in range(hi, lo - 1, -60)]  # newest first, end inclusive
+        return _json(rows)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        frame = fetch_coinbase(client, "BTC-USD", start_s=JAN1, end_s=JAN1 + 600 * 60, sleep=_no_sleep)
+    assert len(asked) == 2 and asked[0] == ("2025-01-01T00:00:00Z", "2025-01-01T04:59:00Z")
+    assert frame.height == 600
+    assert frame["event_ns"].to_list() == [(JAN1 + 60 * i) * 10**9 for i in range(600)]
+    assert frame.row(0, named=True) == {
+        "event_ns": JAN1 * 10**9, "open": 2.0, "high": 3.0, "low": 1.0, "close": 2.5, "volume": 0.1,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("status", [418, 429])
+def test_a_418_or_429_stops_with_the_rate_limit_error(status: int) -> None:
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers={"Retry-After": "120"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RateLimitedError, match=str(status)):
+            fetch_coinbase(client, "BTC-USD", start_s=JAN1, end_s=JAN1 + 60, sleep=_no_sleep)
+        with pytest.raises(RateLimitedError):
+            fetch_bybit_day(client, "BTCUSDT", "2025-01-01")
+
+
+def _trade(
+    ts: int, tid: int, name: str, direction: str, amount: float, price: float, *, block: bool = False
+) -> dict[str, object]:
+    t: dict[str, object] = {
+        "timestamp": ts, "trade_id": str(tid), "instrument_name": name, "direction": direction, "amount": amount,
+        "price": price, "index_price": 50_000.0,
+    }  # fmt: skip
+    if block:
+        t["block_trade_id"] = "B1"
+    return t
+
+
+def test_deribit_trades_page_from_the_last_millisecond_and_drop_repeats() -> None:
+    base = JAN1 * 1000
+    pages = [
+        [_trade(base + i, i, "BTC-3JAN25-90000-C", "buy", 1.0, 0.01) for i in range(3)],
+        [
+            _trade(base + 2, 2, "BTC-3JAN25-90000-C", "buy", 1.0, 0.01),
+            _trade(base + 5, 5, "BTC-3JAN25-80000-P", "sell", 2.0, 0.02),
+        ],
+    ]
+    starts: list[int] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        starts.append(int(r.url.params["start_timestamp"]))
+        n = len(starts) - 1
+        return _json({"result": {"trades": pages[n], "has_more": n == 0}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        trades = fetch_deribit_trades(client, "btc", "option", start_ms=base, end_ms=base + HOUR_MS, sleep=_no_sleep)
+    assert starts == [base, base + 2]
+    assert trades["trade_id"].to_list() == ["0", "1", "2", "5"]
+
+
+def test_deribit_refuses_a_full_page_it_cannot_page_past() -> None:
+    base = JAN1 * 1000
+    full = [_trade(base, i, "BTC-PERPETUAL", "buy", 10.0, 1.0) for i in range(1000)]
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return _json({"result": {"trades": full, "has_more": True}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, pytest.raises(ExternalSourceError):
+        fetch_deribit_trades(client, "BTC", "future", start_ms=base, end_ms=base + HOUR_MS, sleep=_no_sleep)
+
+
+def test_deribit_hours_split_calls_puts_sides_and_blocks_and_keep_the_totals() -> None:
+    base = JAN1 * 1000
+    body = {
+        "result": {
+            "trades": [
+                _trade(base + 1, 1, "BTC-3JAN25-90000-C", "buy", 1.0, 0.01),
+                _trade(base + 2, 2, "BTC-3JAN25-80000-P", "sell", 2.0, 0.02, block=True),
+                _trade(base + HOUR_MS, 3, "BTC-3JAN25-90000-C", "sell", 0.5, 0.01),
+                _trade(base + 3, 4, "BTC_USDC-3JAN25-90000-C", "buy", 9.0, 9.0),  # linear: another unit, left out
+            ],
+            "has_more": False,
+        }
+    }
+    trades, has_more = parse_deribit_trades(body)
+    assert not has_more and trades["block"].to_list() == [False, True, False, False]
+    hours = aggregate_deribit_hours(trades, currency="btc", kind="option")
+    assert hours["event_ns"].to_list() == [base * 10**6, (base + HOUR_MS) * 10**6]
+    first = hours.row(0, named=True)
+    assert first["trades"] == 2
+    assert first["call_notional_usd"] == 50_000.0 and first["put_notional_usd"] == 100_000.0
+    assert first["buy_notional_usd"] == 50_000.0 and first["sell_notional_usd"] == 100_000.0
+    assert first["block_notional_usd"] == 100_000.0 and first["block_trades"] == 1
+    assert first["premium_usd"] == pytest.approx(0.01 * 50_000 + 0.04 * 50_000)
+    inverse = [(1.0, 0.01), (2.0, 0.02), (0.5, 0.01)]
+    assert sum(hours["buy_notional_usd"].to_list()) + sum(hours["sell_notional_usd"].to_list()) == pytest.approx(
+        sum(a * 50_000.0 for a, _ in inverse)
+    )
+    futures = aggregate_deribit_hours(
+        parse_deribit_trades({"result": {"trades": [_trade(base, 9, "BTC-PERPETUAL", "buy", 1_000.0, 1.0)]}})[0],
+        currency="BTC",
+        kind="future",
+    )
+    assert futures.row(0, named=True)["buy_notional_usd"] == 1_000.0  # inverse futures: amount is USD
+    assert futures.row(0, named=True)["premium_usd"] == 0.0
+
+
+def test_deribit_funding_rows_give_the_funding_and_the_index_series() -> None:
+    body = {
+        "result": [
+            {"timestamp": JAN1 * 1000 + HOUR_MS, "index_price": 7154.62, "prev_index_price": 7168.29,
+             "interest_1h": 8.6e-7, "interest_8h": 1.4e-4},
+        ]
+    }  # fmt: skip
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return _json(body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        funding, index = fetch_deribit_funding(
+            client, "BTC-PERPETUAL", start_ms=JAN1 * 1000, end_ms=JAN1 * 1000 + 2 * HOUR_MS, sleep=_no_sleep
+        )
+    assert funding.columns == ["event_ns", "interest_1h", "interest_8h"]
+    assert index.rows() == [((JAN1 * 1000 + HOUR_MS) * 10**6, 7154.62, 7168.29)]
+    assert parse_deribit_funding({"result": []}).is_empty()
+
+
+def test_deribit_realized_vol_points_become_hourly_rows() -> None:
+    frame = parse_deribit_realized_vol(
+        {"result": [[JAN1 * 1000, 50.08], [JAN1 * 1000, 50.1], [JAN1 * 1000 + HOUR_MS, 49.0]]}
+    )
+    assert frame.rows() == [(JAN1 * 10**9, 50.1), ((JAN1 * 1000 + HOUR_MS) * 10**6, 49.0)]
+    with pytest.raises(ExternalSourceError):
+        parse_deribit_realized_vol({"result": [[1, 2, 3]]})
+
+
+def test_a_bybit_day_without_a_file_is_none_and_a_bad_file_is_a_source_error() -> None:
+    def handler(r: httpx.Request) -> httpx.Response:
+        if "2025-01-01" in r.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"not gzip")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert fetch_bybit_day(client, "BTCUSDT", "2025-01-01") is None
+        with pytest.raises(ExternalSourceError, match="unreadable"):
+            fetch_bybit_day(client, "BTCUSDT", "2025-01-02")
+    assert bybit_day_url("BTCUSDT", "2025-01-02").endswith("/trading/BTCUSDT/BTCUSDT2025-01-02.csv.gz")
+
+
+def test_stablecoin_charts_sum_every_peg_and_the_list_ranks_by_supply() -> None:
+    chart: list[dict[str, object]] = [
+        {"date": "1511913600", "totalCirculating": {"peggedUSD": 1}, "totalCirculatingUSD": {"peggedUSD": 110105}},
+        {"date": "1512000000", "totalCirculatingUSD": {"peggedUSD": 100.0, "peggedEUR": 20.0}},
+    ]
+    frame = parse_stablecoin_chart(chart)
+    assert frame.rows() == [(1_511_913_600 * 10**9, 110105.0, 110105.0), (1_512_000_000 * 10**9, 100.0, 120.0)]
+    listing = {
+        "peggedAssets": [
+            {"id": "2", "symbol": "USDC", "circulating": {"peggedUSD": 70.0}},
+            {"id": "1", "symbol": "USDT", "circulating": {"peggedUSD": 180.0}},
+            {"id": "3", "symbol": "EURC", "circulating": {"peggedEUR": 5.0}},
+        ]
+    }
+    assert parse_stablecoin_list(listing, top=2) == [("1", "USDT"), ("2", "USDC")]
+    with pytest.raises(ExternalSourceError):
+        parse_stablecoin_chart([{"date": "x", "totalCirculatingUSD": dict[str, object]()}])
+
+
+@pytest.mark.parametrize(
+    ("title", "kind"),
+    [
+        ("[거래] 디지털 자산 추가 (ABC)", "listing"),
+        ("Binance Will List Foo (FOO)", "listing"),
+        ("[거래] 유의 종목 지정 안내 (XYZ)", "warning"),
+        ("[거래] 거래지원 종료 안내 (XYZ)", "delisting"),
+        ("Binance Will Delist BAR on 2025-01-10", "delisting"),
+        ("실물 주민등록증 진위 여부 확인 일시 중단 안내", "other"),
+    ],
+)
+def test_announcement_titles_are_classified_by_their_words(title: str, kind: str) -> None:
+    assert classify_title(title) == kind
+
+
+def test_announcement_lists_parse_and_two_notices_of_one_second_are_both_kept(tmp_path: Path) -> None:
+    upbit = {
+        "success": True,
+        "data": {
+            "total_pages": 1,
+            "notices": [
+                {"listed_at": "2025-01-02T09:00:00+09:00", "first_listed_at": "2025-01-01T09:00:00+09:00", "id": 7,
+                 "title": "[거래] 디지털 자산 추가 (ABC)", "category": "거래"},
+                {"listed_at": "2025-01-01T09:00:00+09:00", "first_listed_at": "2025-01-01T09:00:00+09:00", "id": 8,
+                 "title": "[거래] 거래지원 종료 안내 (XYZ)", "category": "거래"},
+            ],
+        },
+    }  # fmt: skip
+    rows, pages = parse_upbit_notices(upbit)
+    assert pages == 1 and rows.height == 2
+    assert set(rows["event_ns"].to_list()) == {JAN1 * 10**9}  # first publication time, 00:00 UTC
+    ann: dict[str, object] = {
+        "annId": "9",
+        "annType": "coin_listings",
+        "annSubType": "spot",
+        "annTitle": "Bitget Will List Foo",
+        "cTime": "1735689600000",
+    }
+    assert parse_bitget_announcements({"data": [ann]}).row(0, named=True)["category"] == "coin_listings/spot"
+    article: dict[str, object] = {"id": 1, "title": "Binance Will List Foo", "releaseDate": 1735689600000}
+    cms = {"data": {"catalogs": [{"catalogName": "New Cryptocurrency Listing", "articles": [article]}]}}
+    assert parse_binance_cms(cms).row(0, named=True)["kind"] == "listing"
+    with pytest.raises(ExternalSourceError, match="releaseDate"):
+        parse_binance_cms({"data": {"catalogs": [{"articles": [{"id": 1, "title": "x"}]}]}})
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    try:
+        written = write_monthly(
+            rows, data_root=tmp_path, catalog=catalog, dataset_id=ANNOUNCEMENTS_DATASET, symbol="UPBIT",
+            source_url="u", keys=ANNOUNCEMENT_KEYS,
+        )  # fmt: skip
+        assert written == 1
+        assert load_dataset(tmp_path, ANNOUNCEMENTS_DATASET).height == 2
+    finally:
+        catalog.close()
+
+
+def test_upbit_paging_stops_at_the_last_page() -> None:
+    asked: list[int] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        page = int(r.url.params["page"])
+        asked.append(page)
+        notice = {"first_listed_at": "2025-01-01T09:00:00+09:00", "id": page, "title": "t", "category": "c"}
+        return _json({"data": {"total_pages": 2, "notices": [notice]}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        frame = fetch_upbit_notices(client, max_pages=10, sleep=_no_sleep)
+    assert asked == [1, 2] and frame.height == 2
+
+
+def test_lake_symbols_are_safe_file_prefixes() -> None:
+    assert lake_symbol("BTC-USD") == "BTC-USD"
+    assert lake_symbol("chain-Ethereum") == "CHAIN-ETHEREUM"
+    assert lake_symbol("coin-USD₮0 / x") == "COIN-USD-0-X"

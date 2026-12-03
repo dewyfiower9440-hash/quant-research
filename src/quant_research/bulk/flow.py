@@ -12,6 +12,7 @@ missing data). Stamps are milliseconds; files that switched to microseconds are 
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import os
@@ -103,6 +104,70 @@ def flow_from_zip(path: Path, *, chunk_bytes: int = CHUNK_BYTES) -> pl.DataFrame
             parts.append(aggregate_minutes(parse_agg_chunk(data[: cut + 1])))
         if rest.strip():
             parts.append(aggregate_minutes(parse_agg_chunk(rest)))
+    if not parts:
+        return aggregate_minutes(parse_agg_chunk(b""))
+    combined = pl.concat(parts, how="vertical")
+    return combined.group_by("event_ns").agg(pl.exclude("event_ns").sum()).sort("event_ns")
+
+
+_BYBIT_HEADER = b"timestamp,"
+_BYBIT_NAMES = (
+    "timestamp",
+    "symbol",
+    "side",
+    "size",
+    "price",
+    "tick_direction",
+    "trade_id",
+    "gross_value",
+    "home_notional",
+    "foreign_notional",
+)
+_BYBIT_COLUMNS = len(_BYBIT_NAMES)
+
+
+def parse_bybit_chunk(raw: bytes) -> pl.DataFrame:
+    """Complete lines of a Bybit public trades file (public.bybit.com/trading, data expansion 1) -> the trade frame
+    `aggregate_minutes` reads. `timestamp` is seconds with a fraction, `side` the taker's side, `size` the base
+    quantity. Rows come newest first; the aggregation does not depend on the order."""
+    if raw.startswith(_BYBIT_HEADER):
+        raw = raw.split(b"\n", 1)[1] if b"\n" in raw else b""
+    if not raw.strip():
+        return parse_agg_chunk(b"")
+    frame = pl.read_csv(io.BytesIO(raw), has_header=False, infer_schema=False)
+    if frame.width != _BYBIT_COLUMNS:
+        raise ValueError(f"Bybit trade rows have {frame.width} columns, expected {_BYBIT_COLUMNS}")
+    frame = frame.rename(dict(zip(frame.columns, _BYBIT_NAMES, strict=True)))
+    frame = frame.select(pl.all().str.strip_chars()).filter(
+        pl.col("timestamp").is_not_null() & (pl.col("timestamp") != "")
+    )
+    side = pl.col("side")
+    if frame.select((~side.is_in(["Buy", "Sell"]) | side.is_null()).any()).item():
+        raise ValueError("Bybit trade row with a side that is neither Buy nor Sell")
+    seconds = pl.col("timestamp").cast(pl.Float64)
+    return frame.select(
+        (seconds * 1e6).round(0).cast(pl.Int64).mul(1_000).alias("ts_ns"),  # microsecond precision of the file
+        pl.col("price").cast(pl.Float64),
+        pl.col("size").cast(pl.Float64).alias("quantity"),
+        (side == "Buy").alias("taker_buy"),
+    )
+
+
+def bybit_flow_from_gzip(blob: bytes, *, chunk_bytes: int = CHUNK_BYTES) -> pl.DataFrame:
+    """Minutes of one gzip-compressed Bybit trades file, decompressed `chunk_bytes` at a time (whole lines)."""
+    parts: list[pl.DataFrame] = []
+    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as member:
+        rest = b""
+        while block := member.read(chunk_bytes):
+            data = rest + block
+            cut = data.rfind(b"\n")
+            if cut < 0:
+                rest = data
+                continue
+            rest = data[cut + 1 :]
+            parts.append(aggregate_minutes(parse_bybit_chunk(data[: cut + 1])))
+        if rest.strip():
+            parts.append(aggregate_minutes(parse_bybit_chunk(rest)))
     if not parts:
         return aggregate_minutes(parse_agg_chunk(b""))
     combined = pl.concat(parts, how="vertical")
