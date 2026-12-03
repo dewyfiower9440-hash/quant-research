@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-    Moves the four D0 collector tasks (qr-d0-1m, -1h, -1d, -upbit-sec) to the repository's D0 package, or back.
+    Moves the D0 collector tasks (qr-d0-1m, -1h, -1d, -upbit-sec, and the repository-only -bithumb-wallet and
+    -binance-contract-ls) to the repository's D0 package, or back (-Rollback leaves the two new tasks disabled).
 .DESCRIPTION
     The tasks keep their names, start times, repetition, S4U logon (they run whether or not the user is logged
     on) and settings. Only what they run changes:
         default    <EnvDir>\Scripts\python.exe -m quant_research.d0.cli --once <job>   (working directory: Project)
         -Rollback  <OldProject>\.venv\Scripts\python.exe -m d0.cli --once <job>        (working directory: OldProject)
-    Order, so that two collectors never run side by side: disable the four tasks, wait until no instance is
+    Order, so that two collectors never run side by side: disable the tasks, wait until no instance is
     running (a running instance is never killed), then register each task again under the same name (-Force
     replaces the definition and enables it).
     The interpreter is a D0 environment of its own (default C:\dev\qr-d0-env): not the project's .venv, where
@@ -86,7 +87,23 @@ $jobs = @(
     [pscustomobject]@{ Name = "$TaskPrefix-upbit-sec"; Job = 'upbit-sec'
         Trigger = New-ScheduledTaskTrigger -Once -At '00:00:30' -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration $forever }
 )
-$names = @($jobs | ForEach-Object { $_.Name })
+# Data expansion 1: two hourly jobs of the repository package only (the collector outside the repository has
+# neither). hh:22:15 and hh:37:15 share their minute with qr-d0-1m alone (KST is a whole-hour offset of UTC).
+$newJobs = @(
+    [pscustomobject]@{ Name = "$TaskPrefix-bithumb-wallet"; Job = 'bithumb-wallet'
+        Trigger = New-ScheduledTaskTrigger -Once -At '00:22:15' -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration $forever }
+    [pscustomobject]@{ Name = "$TaskPrefix-binance-contract-ls"; Job = 'binance-contract-ls'
+        Trigger = New-ScheduledTaskTrigger -Once -At '00:37:15' -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration $forever }
+)
+if ($Rollback) {
+    # Disabled with the others in step 1 and not registered again: the old collector cannot run them.
+    $leftOff = @($newJobs | ForEach-Object { $_.Name })
+    $names = @(@($jobs + $newJobs) | ForEach-Object { $_.Name })
+    Write-Output "left disabled (no such job outside the repository): $($leftOff -join ', ')"
+} else {
+    $jobs = @($jobs + $newJobs)
+    $names = @($jobs | ForEach-Object { $_.Name })
+}
 foreach ($j in $jobs) {
     Write-Output "$($j.Name): -m $module --once $($j.Job)"
 }
@@ -107,7 +124,7 @@ if ($existing.Count -gt 0 -and $PSCmdlet.ShouldProcess(($names -join ', '), 'Wai
         if ($running.Count -eq 0) { break }
         if ((Get-Date) -ge $deadline) {
             $busy = ($running | ForEach-Object { $_.TaskName }) -join ', '
-            throw "still running after $WaitSeconds s: $busy. Nothing was re-registered and the four tasks are DISABLED. Run this script again when they have ended, or undo with: Get-ScheduledTask $TaskPrefix-* | Enable-ScheduledTask"
+            throw "still running after $WaitSeconds s: $busy. Nothing was re-registered and the tasks are DISABLED. Run this script again when they have ended, or undo with: Get-ScheduledTask $TaskPrefix-* | Enable-ScheduledTask"
         }
         Start-Sleep -Seconds 5
     }

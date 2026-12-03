@@ -20,7 +20,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
-Venue = Literal["binance", "upbit"]
+Venue = Literal["binance", "upbit", "bithumb"]
+# Bithumb (data expansion 1, user memo 1): T0 does not use it and it shares no IP budget with Binance or Upbit, so
+# its blocks and errors (418, 403, 429, 5xx) only pause Bithumb: a cooldown of its own, no stop file, no weight.
+BITHUMB_COOLDOWN_S = 3_600.0  # one hourly cycle, or the server's Retry-After when it sends one
+BITHUMB_COOLDOWN_STATUSES = frozenset({403, 418, 429})
 
 BINANCE_IP_WEIGHT_LIMIT_1M = 2400
 D0_SHARE = 0.05  # D0 may use at most 5 % of the IP budget: T0 shares the same IP
@@ -72,6 +76,28 @@ ENDPOINTS: dict[str, Endpoint] = {
         "upbit", "/v1/market/all", 0, "market", "https://docs.upbit.com/kr/reference/rate-limits"
     ),
     "upbit_ticker": Endpoint("upbit", "/v1/ticker", 0, "ticker", "https://docs.upbit.com/kr/reference/rate-limits"),
+    # Data expansion 1, job binance-contract-ls: the 30-day statistics of each quarterly by its own symbol
+    # (BTCUSDT_261225; the `contractType` parameter of these endpoints is ignored, checked 2026-12-03), and the
+    # basis endpoint, which takes `pair` + `contractType`. Documented weight 0: reserved as 1 each (ledger rule).
+    "oi_hist": Endpoint("binance", "/futures/data/openInterestHist", 0, "ip", FAPI_DOC + "#open-interest-statistics"),
+    "top_ls_account": Endpoint(
+        "binance", "/futures/data/topLongShortAccountRatio", 0, "ip", FAPI_DOC + "#top-trader-long-short-ratio-accounts"
+    ),
+    "top_ls_position": Endpoint(
+        "binance", "/futures/data/topLongShortPositionRatio", 0, "ip", FAPI_DOC + "#top-trader-long-short-ratio"
+    ),
+    "global_ls_account": Endpoint(
+        "binance", "/futures/data/globalLongShortAccountRatio", 0, "ip", FAPI_DOC + "#long-short-ratio"
+    ),
+    "basis": Endpoint("binance", "/futures/data/basis", 0, "ip", FAPI_DOC + "#basis"),
+    # Data expansion 1, job bithumb-wallet: public deposit / withdrawal status of every asset and network
+    "bithumb_assets_status": Endpoint(
+        "bithumb",
+        "/public/assetsstatus/multichain/ALL",
+        0,
+        "public",
+        "https://apidocs.bithumb.com/reference/%EC%9E%85%EC%B6%9C%EA%B8%88-%EC%A7%80%EC%9B%90-%ED%98%84%ED%99%A9-multichain",
+    ),
 }
 
 
@@ -136,7 +162,15 @@ def used_weight_1m(headers: Mapping[str, str]) -> int | None:
 
 
 def classify(status: int, headers: Mapping[str, str], *, venue: Venue) -> Outcome:
-    """What to do after a response. 418 stops everything on either venue (stricter than T0 for Upbit)."""
+    """What to do after a response. 418 stops everything on Binance or Upbit (stricter than T0 for Upbit). Bithumb
+    never stops D0: its 418, 403, 429 and 5xx are a Bithumb cooldown only (user memo 1, data expansion 1)."""
+    if venue == "bithumb":
+        if status in BITHUMB_COOLDOWN_STATUSES or status >= 500:
+            wait = retry_after_s(headers, BITHUMB_COOLDOWN_S)
+            return Outcome(Decision.COOLDOWN, wait, f"bithumb HTTP {status}")
+        if not 200 <= status < 300:
+            return Outcome(Decision.FAIL, 0.0, f"bithumb HTTP {status}")
+        return Outcome(Decision.PROCEED)
     if status == 418:
         return Outcome(Decision.HARD_STOP, retry_after_s(headers), f"{venue} HTTP 418 (IP ban)")
     if status == 429:

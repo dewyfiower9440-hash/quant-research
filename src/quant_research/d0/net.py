@@ -37,6 +37,7 @@ BASE: dict[str, str] = {
     "fapi": "https://fapi.binance.com",
     "eapi": "https://eapi.binance.com",
     "upbit": "https://api.upbit.com",
+    "bithumb": "https://api.bithumb.com",
 }
 STOP_STATE = "STOP-418"
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
@@ -94,12 +95,18 @@ class CycleSkippedAfterError(CycleSkippedError):
         self.response = response
 
 
-def base_for(path: str) -> str:
-    if path.startswith("/fapi/"):
+def base_for(path: str, venue: Venue = "binance") -> str:
+    """The host of an endpoint: Bithumb and Upbit by venue, Binance by path (`/fapi/` and `/futures/data/` on the
+    futures host, `/eapi/` on the options host)."""
+    if venue == "bithumb":
+        return BASE["bithumb"]
+    if venue == "upbit":
+        return BASE["upbit"]
+    if path.startswith(("/fapi/", "/futures/")):
         return BASE["fapi"]
     if path.startswith("/eapi/"):
         return BASE["eapi"]
-    return BASE["upbit"]
+    raise ValueError(f"no Binance host for {path!r}")
 
 
 @dataclass
@@ -263,7 +270,7 @@ class Fetcher:
 
     def get(self, endpoint: str, params: Mapping[str, str | int] | None = None) -> Response:
         ep = ENDPOINTS[endpoint]
-        url = base_for(ep.path) + ep.path
+        url = base_for(ep.path, ep.venue) + ep.path
         attempt = 0
         while True:
             self._precheck(endpoint, ep.weight, ep.venue)

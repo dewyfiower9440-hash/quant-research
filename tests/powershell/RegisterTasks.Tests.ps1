@@ -138,15 +138,21 @@ Describe 'register_d0_task.ps1' {
         New-Item -ItemType File -Path (Join-Path $script:OldD0 '.venv/Scripts/python.exe') | Out-Null
     }
 
-    It 'runs the four jobs of the repository package from the D0 environment, and changes nothing with -WhatIf' {
+    It 'runs the six jobs of the repository package from the D0 environment, and changes nothing with -WhatIf' {
         $r = Invoke-RegisterScript -Name 'register_d0_task' -Arguments @('-EnvDir', $script:D0Env)
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'd0 interpreter: .*d0-env.*python\.exe'
         $r.Output | Should -Not -Match '\.venv'
-        foreach ($job in '1m', '1h', '1d', 'upbit-sec') {
+        foreach ($job in '1m', '1h', '1d', 'upbit-sec', 'bithumb-wallet', 'binance-contract-ls') {
             $r.Output | Should -Match "qr-d0-${job}: -m quant_research\.d0\.cli --once $job"
         }
-        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 6
+    }
+
+    It 'starts the two data expansion jobs at hh:22:15 and hh:37:15, hourly' {
+        $text = Get-Content -LiteralPath (Join-Path $script:Tools 'register_d0_task.ps1') -Raw
+        $text | Should -Match "bithumb-wallet'\s+Trigger = New-ScheduledTaskTrigger -Once -At '00:22:15' -RepetitionInterval \(New-TimeSpan -Hours 1\)"
+        $text | Should -Match "binance-contract-ls'\s+Trigger = New-ScheduledTaskTrigger -Once -At '00:37:15' -RepetitionInterval \(New-TimeSpan -Hours 1\)"
     }
 
     It 'defaults to an environment of its own, neither the project .venv nor the T0 collector environment' {
@@ -169,7 +175,7 @@ Describe 'register_d0_task.ps1' {
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match '_build_sha\.txt'
         $r.Output | Should -Match 'git_sha\s+null'  # the console wraps the warning line
-        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 6
     }
 
     It 'names the installed commit when the environment has its build file' {
@@ -212,7 +218,7 @@ Describe 'register_d0_task.ps1' {
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'does\s+not\s+hold\s+a\s+commit'  # the console wraps the warning line
         $r.Output | Should -Not -Match 'd0 build:'
-        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 6
     }
 
     It 'warns, and still goes on, when the build file is <Name>' -ForEach @(
@@ -229,7 +235,7 @@ Describe 'register_d0_task.ps1' {
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'does\s+not\s+hold\s+a\s+commit'  # the console wraps the warning line
         $r.Output | Should -Not -Match 'd0 build:'
-        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 6
     }
 
     It 'can put the tasks back on the collector outside the repository' {
@@ -240,6 +246,10 @@ Describe 'register_d0_task.ps1' {
             $r.Output | Should -Match "qr-d0-${job}: -m d0\.cli --once $job"
         }
         $r.Output | Should -Not -Match 'quant_research'
+        # the old collector has no data expansion jobs: their tasks are disabled with the others, never registered
+        $r.Output | Should -Match 'left disabled \(no such job outside the repository\): qr-d0-bithumb-wallet, qr-d0-binance-contract-ls'
+        $r.Output | Should -Not -Match 'qr-d0-bithumb-wallet: -m'
+        ([regex]::Matches($r.Output, 'Register scheduled task')).Count | Should -Be 4
     }
 
     It 'says which tasks are left disabled when a registration fails half way' {
@@ -263,15 +273,15 @@ Describe 'register_d0_task.ps1' {
         $failure | Should -Not -BeNullOrEmpty
         $failure | Should -Match 'registering failed: Access is denied\.'
         $failure | Should -Match 'Registered and enabled with the new definition: zz-d0test-1m\.'
-        $failure | Should -Match 'still DISABLED: zz-d0test-1h, zz-d0test-1d, zz-d0test-upbit-sec\.'
+        $failure | Should -Match 'still DISABLED: zz-d0test-1h, zz-d0test-1d, zz-d0test-upbit-sec, zz-d0test-bithumb-wallet, zz-d0test-binance-contract-ls\.'
         $failure | Should -Match 'Get-ScheduledTask zz-d0test-\* \| Enable-ScheduledTask'
         Should -Invoke Disable-ScheduledTask -Times 4 -Exactly
         Should -Invoke Register-ScheduledTask -Times 2 -Exactly
     }
 
-    It 'shows the state of the four tasks after a full registration' {
+    It 'shows the state of the six tasks after a full registration' {
         Mock Get-ScheduledTask {
-            foreach ($job in '1m', '1h', '1d', 'upbit-sec') {
+            foreach ($job in '1m', '1h', '1d', 'upbit-sec', 'bithumb-wallet', 'binance-contract-ls') {
                 [pscustomobject]@{ TaskName = "zz-d0test-$job"; State = 'Ready' }
             }
         }
@@ -280,9 +290,9 @@ Describe 'register_d0_task.ps1' {
         $path = Join-Path $script:Tools 'register_d0_task.ps1'
         $out = & $path -EnvDir $script:D0Env -TaskPrefix 'zz-d0test' -WaitSeconds 0 3>$null
         $states = @($out | Where-Object { $_ -isnot [string] })
-        $states.Count | Should -Be 4
-        ($states | ForEach-Object { $_.TaskName }) -join ',' | Should -Be 'zz-d0test-1m,zz-d0test-1h,zz-d0test-1d,zz-d0test-upbit-sec'
-        Should -Invoke Register-ScheduledTask -Times 4 -Exactly
+        $states.Count | Should -Be 6
+        ($states | ForEach-Object { $_.TaskName }) -join ',' | Should -Be 'zz-d0test-1m,zz-d0test-1h,zz-d0test-1d,zz-d0test-upbit-sec,zz-d0test-bithumb-wallet,zz-d0test-binance-contract-ls'
+        Should -Invoke Register-ScheduledTask -Times 6 -Exactly
     }
 
     It 'disables before it registers and never kills a running instance' {

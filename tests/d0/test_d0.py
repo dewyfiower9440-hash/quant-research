@@ -19,7 +19,21 @@ import pytest
 from quant_research.d0 import budget, store
 from quant_research.d0.budget import Decision
 from quant_research.d0.cli import EXIT_LOCKED, EXIT_OK, EXIT_STOPPED, due_jobs, jobs_due_between, run_once
-from quant_research.d0.jobs import MAX_OPTION_OI_CALLS, Run, exchange_ts_ms, job_1d, job_1h, job_upbit_sec, option_pairs
+from quant_research.d0.jobs import (
+    CONTRACT_MAX_CALLS,
+    CONTRACT_WINDOW_MS,
+    MAX_OPTION_OI_CALLS,
+    Run,
+    contract_series,
+    exchange_ts_ms,
+    job_1d,
+    job_1h,
+    job_binance_contract_ls,
+    job_upbit_sec,
+    next_start_ms,
+    option_pairs,
+    quarter_symbols,
+)
 from quant_research.d0.net import STOP_STATE, CallFailedError, CycleSkippedError, Fetcher, Guard, HardStopError
 
 T0_NS = 1_796_000_000_000_000_000  # 2026-12-01T...Z, whole second
@@ -938,3 +952,189 @@ def test_malformed_state_is_an_error_not_a_silent_reset(tmp_path: Path) -> None:
     path.write_text("[1, 2]", encoding="utf-8")
     with pytest.raises(store.StoreError):
         store.load_state(tmp_path, "upbit-sec-KRW-BTC")
+
+
+# --- data expansion 1: Bithumb wallet status (isolated venue) and per-quarterly statistics ---------------------
+
+BITHUMB_ASSET = {"currency": "BTC", "net_type": "BTC", "deposit_status": 1, "withdrawal_status": 0}
+BITHUMB_OK = {"status": "0000", "data": [BITHUMB_ASSET]}
+
+
+@pytest.mark.parametrize("status", [418, 403, 429, 500, 503])
+def test_a_bithumb_block_or_error_is_a_bithumb_cooldown_only(tmp_path: Path, status: int) -> None:
+    """User memo 1: Bithumb shares no IP budget with T0. Its 418 / 403 / 429 / 5xx pause Bithumb alone: no stop
+    file, nothing in the Binance weight ledger, and the same fetcher keeps calling Binance and Upbit."""
+    clock = FakeClock()
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "api.bithumb.com":
+            return httpx.Response(status)
+        return ok([])
+
+    f, seen = make(tmp_path, h, clock)
+    with pytest.raises(CycleSkippedError):
+        f.get("bithumb_assets_status")
+    assert len(seen) == 1  # no retry of a 5xx either
+    assert store.load_state(tmp_path, STOP_STATE) is None and not f.guard.stop_flag.exists()
+    assert f.guard.minute_weight(_minute(f)) == 0  # Bithumb never enters the Binance ledger
+    assert f.guard.cooldown_until_ns("bithumb") > clock.t
+    with pytest.raises(CycleSkippedError):
+        f.get("bithumb_assets_status")  # cooling down: nothing sent
+    assert len(seen) == 1
+    assert f.get("premium_index_all").status == 200  # Binance goes on
+    assert f.get("upbit_candles_sec", {"market": "KRW-BTC"}).status == 200  # Upbit goes on
+    assert run_once(tmp_path, "1m", f) == EXIT_OK  # and so does every other job
+
+
+def test_binance_and_upbit_418_still_stop_every_job(tmp_path: Path) -> None:
+    f, seen = make(tmp_path, lambda r: httpx.Response(418))
+    with pytest.raises(HardStopError):
+        f.get("upbit_candles_sec", {"market": "KRW-BTC"})
+    with pytest.raises(HardStopError):
+        f.get("bithumb_assets_status")  # the D0 stop holds every job, Bithumb's included
+    assert len(seen) == 1
+
+
+def test_bithumb_wallet_job_writes_one_snapshot_without_any_binance_call(tmp_path: Path) -> None:
+    f, seen = make(tmp_path, lambda r: ok(BITHUMB_OK))
+    assert run_once(tmp_path, "bithumb-wallet", f) == EXIT_OK
+    assert [(r.url.host, r.url.path) for r in seen] == [("api.bithumb.com", "/public/assetsstatus/multichain/ALL")]
+    [rec] = _parts(tmp_path, "bithumb.wallet_status")
+    assert rec["payload"] == BITHUMB_OK
+    assert rec["clock_suspect"] is True  # no clock measurement (it would be a Binance call)
+    assert f.guard.minute_weight(_minute(f)) == 0
+
+
+def test_a_bithumb_answer_with_an_error_status_writes_nothing(tmp_path: Path) -> None:
+    f, _ = make(tmp_path, lambda r: ok({"status": "5600", "message": "error"}))
+    assert run_once(tmp_path, "bithumb-wallet", f) != EXIT_OK
+    assert _parts(tmp_path, "bithumb.wallet_status") == []
+
+
+@pytest.mark.parametrize(
+    ("now", "current", "following"),
+    [
+        (datetime(2026, 12, 3, tzinfo=UTC), "BTCUSDT_261225", "BTCUSDT_270326"),
+        (datetime(2026, 12, 25, 7, 59, tzinfo=UTC), "BTCUSDT_261225", "BTCUSDT_270326"),
+        (datetime(2026, 12, 25, 8, 0, tzinfo=UTC), "BTCUSDT_270326", "BTCUSDT_270625"),
+        (datetime(2027, 3, 1, tzinfo=UTC), "BTCUSDT_270326", "BTCUSDT_270625"),
+    ],
+)
+def test_quarter_symbols_are_the_next_two_last_friday_settlements(now: datetime, current: str, following: str) -> None:
+    assert quarter_symbols("BTCUSDT", int(now.timestamp() * 1000)) == (current, following)
+
+
+def test_contract_series_cover_each_quarterly_and_the_basis_by_contract_type() -> None:
+    series = contract_series(int(datetime(2026, 12, 3, tzinfo=UTC).timestamp() * 1000))
+    assert len(series) == 2 * (2 * 4 + 2)
+    assert ("oi_hist", {"symbol": "ETHUSDT_270326"}) in series
+    assert ("basis", {"pair": "BTCUSDT", "contractType": "NEXT_QUARTER"}) in series
+    stats_and_time = budget.check_plan({"fapi_time": 1, "oi_hist": CONTRACT_MAX_CALLS})
+    one_m = budget.check_plan({"fapi_time": 1, "premium_index_all": 1})
+    assert stats_and_time + one_m <= budget.D0_WEIGHT_CAP_1M  # hh:37: 61 + 11
+
+
+def test_next_start_resumes_after_the_newest_row_inside_the_30_day_window() -> None:
+    now = 1_796_000_000_000
+    floor = now - CONTRACT_WINDOW_MS + 3_600_000
+    assert next_start_ms(None, now) == floor
+    assert next_start_ms(floor - 10, now) == floor  # older than the window: the window's start
+    assert next_start_ms(now - 7_200_000, now) == now - 7_200_000 + 1
+
+
+def test_contract_job_backfills_each_series_and_resumes_from_its_newest_row(tmp_path: Path) -> None:
+    clock = FakeClock()
+    hour = 3_600_000
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fapi/v1/time":
+            return server_time(clock)(req)
+        start = int(req.url.params["startTime"])
+        now_ms = clock.t // 1_000_000
+        rows = [{"timestamp": t} for t in range(start - start % hour + hour, now_ms - hour, hour)][:500]
+        return ok(rows)
+
+    f, seen = make(tmp_path, h, clock)
+    run = Run(root=tmp_path, fetcher=f, job="binance-contract-ls")
+    calls = job_binance_contract_ls(run)
+    # 20 series, 30 days = 720 hourly rows = a full page of 500 and a short one each; under the per-run cap
+    assert calls == 20 * 2 <= CONTRACT_MAX_CALLS
+    hosts = {r.url.host for r in seen}
+    assert hosts == {"fapi.binance.com"}
+    paths = {r.url.path for r in seen[1:]}
+    assert paths <= {
+        "/futures/data/openInterestHist",
+        "/futures/data/topLongShortAccountRatio",
+        "/futures/data/topLongShortPositionRatio",
+        "/futures/data/globalLongShortAccountRatio",
+        "/futures/data/basis",
+    }
+    assert f.guard.minute_weight(_minute(f)) <= budget.D0_WEIGHT_CAP_1M
+    assert _parts(tmp_path, "binance.contract_ls")
+    clock.sleep(3_600)  # an hour later: every series asks only after its newest row
+    seen.clear()
+    job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    starts = [int(r.url.params["startTime"]) for r in seen[1:]]
+    assert starts and all(s > clock.t // 1_000_000 - 3 * hour for s in starts[:5])
+
+
+def test_a_contract_cursor_moves_only_after_its_rows_are_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 2 (data expansion 1): the cursors were saved per response and the rows written once at the end, so a
+    failed part write left every series' cursor past rows that were never stored (lost once out of the 30 days)."""
+    clock = FakeClock()
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fapi/v1/time":
+            return server_time(clock)(req)
+        return ok([{"timestamp": clock.t // 1_000_000 - 2 * 3_600_000}])
+
+    f, seen = make(tmp_path, h, clock)
+
+    def disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "write_part", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    assert not list((tmp_path / "_state").glob("contract-*.json"))  # no cursor moved past unwritten rows
+    monkeypatch.undo()
+    seen.clear()
+    job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    floor = clock.t // 1_000_000 - CONTRACT_WINDOW_MS
+    assert all(int(r.url.params["startTime"]) <= floor + 2 * 3_600_000 for r in seen[1:])  # asked again from the start
+    assert _parts(tmp_path, "binance.contract_ls")
+    assert list((tmp_path / "_state").glob("contract-*.json"))
+
+
+def test_a_failed_contract_series_does_not_stop_the_others(tmp_path: Path) -> None:
+    clock = FakeClock()
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fapi/v1/time":
+            return server_time(clock)(req)
+        if req.url.path.endswith("topLongShortAccountRatio"):
+            return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
+        return ok([{"timestamp": clock.t // 1_000_000 - 2 * 3_600_000}])
+
+    f, seen = make(tmp_path, h, clock)
+    job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    asked = {r.url.path for r in seen}
+    assert "/futures/data/basis" in asked and "/futures/data/openInterestHist" in asked
+    rows = _parts(tmp_path, "binance.contract_ls")
+    assert rows and all(
+        isinstance(r["payload"], dict) and r["payload"].get("endpoint") != "top_ls_account" for r in rows
+    )
+
+
+def test_the_new_jobs_run_in_their_own_minutes() -> None:
+    day = int(datetime(2026, 12, 2, tzinfo=UTC).timestamp())
+    minutes: dict[str, set[int]] = {}
+    for t in range(day, day + 86_400):
+        for job in due_jobs(t):
+            minutes.setdefault(job, set()).add((t // 60) % 60)
+    assert minutes["bithumb-wallet"] == {22} and minutes["binance-contract-ls"] == {37}
+    assert not (minutes["binance-contract-ls"] & minutes["1h"]) and not (
+        minutes["binance-contract-ls"] & minutes["upbit-sec"]
+    )

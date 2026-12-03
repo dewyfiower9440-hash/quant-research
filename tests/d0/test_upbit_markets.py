@@ -208,6 +208,41 @@ def test_a_return_on_a_counted_day_still_resets_the_count() -> None:
     assert "KRW-A01" in names(back, "markets")
 
 
+HOUR_NS = 3_600 * 10**9
+DEC4_2350_NS = (1_796_428_800 - 600) * 10**9  # 2026-12-03T23:50Z
+DEC4_0017_NS = (1_796_428_800 + 17 * 60) * 10**9  # 2026-12-04T00:17Z, 27 minutes later
+
+
+def test_a_late_daily_run_and_the_timed_run_after_it_count_one_absence() -> None:
+    """docs/d0.md open item (integration 1): the PC was off at 00:17 UTC, the missed 1d ran late at 23:50 and the
+    timed one at 00:17 the next day. Two UTC days, 27 minutes apart: one short outage of the market list must not
+    free a slot. An absence counts only when 12 hours have passed since the last counted ranking."""
+    prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED, day="2026-12-02", now_ns=DEC4_2350_NS - 24 * HOUR_NS)
+    away = LISTED - {"KRW-A01"}
+    ranked = [*ALTS[4:], *FIXED, "KRW-A00", "KRW-A02", "KRW-A03"]
+    late = select(prev, ranked, away, day="2026-12-03", now_ns=DEC4_2350_NS)
+    assert late["absent"] == {"KRW-A01": 1}
+    timed = select(late, ranked, away, day="2026-12-04", now_ns=DEC4_0017_NS)
+    assert timed["absent"] == {"KRW-A01": 1}  # 27 minutes: not counted again
+    assert names(timed, "sticky") == ALTS[:4] and names(timed, "delisted") == []
+    assert timed["absent_at_ns"] == DEC4_2350_NS  # the last counted ranking is still the late one
+    half_day = select(timed, ranked, away, day="2026-12-04", now_ns=DEC4_2350_NS + 12 * HOUR_NS)
+    assert names(half_day, "delisted") == ["KRW-A01"]  # 12 hours after the counted one: the second absence
+
+
+def test_a_state_without_the_counted_time_falls_back_to_the_day_rule() -> None:
+    prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED, day="2026-12-03")
+    away = LISTED - {"KRW-A01"}
+    ranked = [*ALTS[4:], *FIXED]
+    old = {k: v for k, v in select(prev, ranked, away, day="2026-12-04").items() if k != "absent_at_ns"}
+    assert old["absent"] == {"KRW-A01": 1}
+    same_day = select(old, ranked, away, day="2026-12-04", now_ns=DEC4_0017_NS)
+    assert same_day["absent"] == {"KRW-A01": 1}  # the day was counted already
+    assert same_day["absent_at_ns"] is None  # nothing counted: no time to record
+    next_day = select(old, ranked, away, day="2026-12-05", now_ns=DEC4_0017_NS + 24 * HOUR_NS)
+    assert names(next_day, "delisted") == ["KRW-A01"]
+
+
 def test_without_a_day_every_ranking_counts() -> None:
     prev = select(None, [*ALTS[:4], *FIXED, *ALTS[4:]], LISTED)
     away = LISTED - {"KRW-A01"}

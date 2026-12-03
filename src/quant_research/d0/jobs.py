@@ -1,4 +1,4 @@
-"""The four D0 jobs. Each run: clock offset from /fapi/v1/time, the job's calls, one part file per source.
+"""The D0 jobs. Each run: clock offset from /fapi/v1/time, the job's calls, one part file per source.
 
 Budget per job as the shared ledger counts it (documented weight, at least 1; D0 cap 120/min;
 see working/2026-12-01-d0-budget.md):
@@ -6,7 +6,10 @@ see working/2026-12-01-d0-budget.md):
 - 1h        time 1 + insuranceBalance 40 (probe; docs 1) + ADL 1 + option mark 5 + OI 1 x <= 50 pairs = <= 97
 - 1d        time 1 + fundingInfo 1 (docs 0) + constituents 2 x 20 symbols              = 42 (paced over >= 30 s)
 - upbit-sec time 1 (Binance) + Upbit candle group only, at most `max_requests` per run, <= 5 per second
-Worst real minutes: hh:07 = 1m + 1h <= 108, 00:17 = 1m + 1d = 53, upbit-sec minutes = 1m + 1 = 12.
+- binance-contract-ls (data expansion 1) time 1 + at most CONTRACT_MAX_CALLS (60) /futures/data calls
+- bithumb-wallet (data expansion 1) no Binance call at all: one Bithumb call, no clock measurement
+Worst real minutes: hh:07 = 1m + 1h <= 108, 00:17 = 1m + 1d = 53, upbit-sec minutes = 1m + 1 = 12,
+hh:37 = 1m + binance-contract-ls <= 72 (the tasks run it at hh:37:15, bithumb-wallet at hh:22:15).
 """
 
 from __future__ import annotations
@@ -26,9 +29,16 @@ from quant_research.d0.store import Json, Record
 
 log = structlog.get_logger(__name__)
 
-JobName = Literal["1m", "1h", "1d", "upbit-sec"]
-JOBS: tuple[JobName, ...] = ("1m", "1h", "1d", "upbit-sec")
-STALE_LOCK_S: dict[JobName, float] = {"1m": 120, "1h": 1800, "1d": 3 * 3600, "upbit-sec": 900}
+JobName = Literal["1m", "1h", "1d", "upbit-sec", "bithumb-wallet", "binance-contract-ls"]
+JOBS: tuple[JobName, ...] = ("1m", "1h", "1d", "upbit-sec", "bithumb-wallet", "binance-contract-ls")
+STALE_LOCK_S: dict[JobName, float] = {
+    "1m": 120,
+    "1h": 1800,
+    "1d": 3 * 3600,
+    "upbit-sec": 900,
+    "bithumb-wallet": 1800,
+    "binance-contract-ls": 1800,
+}
 
 MAX_ABS_OFFSET_MS = 250.0  # same threshold as quant_research.capture.clockref.ClockReference
 CONSTITUENT_SYMBOLS: tuple[str, ...] = (
@@ -46,6 +56,7 @@ UPBIT_TOP_N = 10  # the request budget of upbit-sec is planned for this many mar
 UPBIT_FIXED: tuple[str, ...] = ("KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-USDT", "KRW-DOGE")
 UPBIT_SEEN_WINDOW = 7
 UPBIT_ABSENT_RUNS = 2  # an appended market gives its slot back after this many rankings in a row without it
+UPBIT_ABSENT_GAP_NS = 12 * 3_600 * 10**9  # rankings closer than this to the last counted one add no absence
 UPBIT_MARKET = re.compile(r"KRW-[A-Z0-9]+")  # the only market names D0 accepts (user decision, 2026-12-03)
 UPBIT_PACE_S = 0.2  # <= 5 requests per second: half of the candle group's 10/s
 UPBIT_PAGE = 200
@@ -213,6 +224,7 @@ def select_upbit_targets(
     window: int = UPBIT_SEEN_WINDOW,
     absent_runs: int = UPBIT_ABSENT_RUNS,
     day: str | None = None,
+    now_ns: int | None = None,
 ) -> dict[str, Json]:
     """The markets the seconds candles follow (user decision 7, 2026-12-03): the fixed majors plus up to
     `n - len(fixed)` appended markets, and an appended market stays once it is in. Pure: the new `upbit-top` state.
@@ -221,9 +233,12 @@ def select_upbit_targets(
     lists now. A free slot goes to the market that was in the daily top `n` most often over the last `window`
     rankings (ties: today's rank, then name), so one loud day does not take a slot for good on its own merit
     alone once history exists. Only a market the exchange has not listed for `absent_runs` rankings in a row
-    gives its slot back (kept under `delisted`; the running count is `absent`). With `day` (the UTC day of the
-    ranking) a day is counted once, however often it is ranked (`absent_day`). A market that is not listed
-    now, fixed or appended, is left out of `markets` for this run and keeps its place.
+    gives its slot back (kept under `delisted`; the running count is `absent`). With `now_ns` (the time of the
+    ranking) an absence counts only when `UPBIT_ABSENT_GAP_NS` (12 h) have passed since the last counted ranking
+    (`absent_at_ns`): a late daily run and the timed run minutes after it, on two UTC days, count once. A state
+    without `absent_at_ns` (written before this rule), or a call without `now_ns`, uses the day rule: with `day`
+    (the UTC day of the ranking) a day is counted once, however often it is ranked (`absent_day`). A market that
+    is not listed now, fixed or appended, is left out of `markets` for this run and keeps its place.
 
     `markets` keeps its meaning and `at_ns` its key (set by the caller), so the collector outside the repository
     still reads this state. A state without `sticky` (written by that collector) seeds the appended slots with
@@ -248,7 +263,11 @@ def select_upbit_targets(
     # one) adds nothing: two rankings minutes apart would otherwise read one short outage as two absences.
     before = prev.get("absent") if prev else None
     counted = prev.get("absent_day") if prev else None
-    step = 0 if day is not None and counted == day else 1
+    counted_at = _int(prev.get("absent_at_ns")) if prev else None
+    if now_ns is not None and counted_at is not None:
+        step = 1 if now_ns - counted_at >= UPBIT_ABSENT_GAP_NS else 0
+    else:
+        step = 0 if day is not None and counted == day else 1
     missed = {m: _int(c) or 0 for m, c in before.items()} if isinstance(before, dict) else {}
     absent = {m: missed.get(m, 0) + step for m in kept if m not in listed}
     gone = [m for m in kept if absent.get(m, 0) >= absent_runs]
@@ -272,6 +291,7 @@ def select_upbit_targets(
         "seen": cast(list[Json], history),
         "absent": cast(dict[str, Json], absent),
         "absent_day": day if step else counted,  # the last day whose ranking was counted
+        "absent_at_ns": now_ns if step and now_ns is not None else counted_at,  # ... and its time
         "delisted": cast(list[Json], delisted),
     }
 
@@ -296,7 +316,8 @@ def rank_upbit_top(run: Run, n: int = UPBIT_TOP_N) -> list[str]:
                     values[m] = float(v)
         run.sleep(UPBIT_PACE_S)
     ranked = sorted(values, key=lambda m: (-values[m], m))
-    state = select_upbit_targets(prev, ranked, set(markets), n=n, day=store.utc_day(run.now_ns()))
+    now = run.now_ns()
+    state = select_upbit_targets(prev, ranked, set(markets), n=n, day=store.utc_day(now), now_ns=now)
     gone = [m for m in _names(state["delisted"]) if m not in _names(prev.get("delisted") if prev else None)]
     if gone:
         log.warning("d0.upbit_delisted", markets=gone)
@@ -489,9 +510,133 @@ def job_upbit_sec(
     return used
 
 
+# --- data expansion 1: Bithumb wallet status and per-quarterly statistics --------------------------------------
+
+
+def job_bithumb_wallet(run: Run) -> None:
+    """One snapshot of Bithumb's public deposit / withdrawal status. No Binance call (no clock measurement: the
+    records carry `clock_suspect`), so the job never touches the Binance weight ledger. A non-"0000" status is a
+    failure of this run only; a block or a 5xx is a Bithumb cooldown (budget.classify), never a D0 stop."""
+    r = run.fetcher.get("bithumb_assets_status")
+    status = r.body.get("status") if isinstance(r.body, dict) else None
+    if status != "0000":
+        raise CallFailedError(f"bithumb_assets_status: status {status!r}, not '0000'")
+    run.write("bithumb.wallet_status", [run.record(r.recv_ns, r.body, None)])
+
+
+CONTRACT_PAIRS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT")
+CONTRACT_STATS: tuple[str, ...] = ("oi_hist", "top_ls_account", "top_ls_position", "global_ls_account")
+CONTRACT_TYPES: tuple[str, ...] = ("CURRENT_QUARTER", "NEXT_QUARTER")
+CONTRACT_PERIOD = "1h"
+CONTRACT_PAGE = 500  # rows per request (documented maximum)
+CONTRACT_WINDOW_MS = 30 * 86_400_000  # the endpoints keep 30 days
+CONTRACT_MAX_CALLS = 60  # per run: with 1m's 11 and the time call, <= 72 in the job's minute
+CONTRACT_PACE_S = 0.2
+HOUR_MS = 3_600_000
+DELIVERY_HOUR_UTC = 8  # quarterly contracts settle at 08:00 UTC on the last Friday of Mar / Jun / Sep / Dec
+
+
+def _last_friday(year: int, month: int) -> datetime:
+    nxt = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=UTC)
+    day = nxt.toordinal() - 1  # the month's last day
+    last = datetime.fromordinal(day).replace(tzinfo=UTC)
+    back = (last.weekday() - 4) % 7  # Friday = 4
+    return datetime.fromordinal(day - back).replace(hour=DELIVERY_HOUR_UTC, tzinfo=UTC)
+
+
+def quarter_symbols(pair: str, now_ms: int) -> tuple[str, str]:
+    """(current, next) quarterly symbols of a pair at `now_ms`, e.g. ("BTCUSDT_261225", "BTCUSDT_270326"): the
+    two nearest quarterly settlements (last Friday of Mar / Jun / Sep / Dec, 08:00 UTC) after `now_ms`."""
+    now = datetime.fromtimestamp(now_ms / 1000, UTC)
+    found: list[datetime] = []
+    year, month = now.year, (now.month - 1) // 3 * 3 + 3
+    while len(found) < 2:
+        settle = _last_friday(year, month)
+        if settle > now:
+            found.append(settle)
+        year, month = (year + 1, 3) if month == 12 else (year, month + 3)
+    return f"{pair}_{found[0]:%y%m%d}", f"{pair}_{found[1]:%y%m%d}"
+
+
+def contract_series(now_ms: int) -> list[tuple[str, dict[str, str]]]:
+    """(endpoint, fixed params) of every series the job follows: the four statistics of each quarterly symbol and
+    the basis of each pair and contract type."""
+    out: list[tuple[str, dict[str, str]]] = []
+    for pair in CONTRACT_PAIRS:
+        for symbol in quarter_symbols(pair, now_ms):
+            out.extend((stat, {"symbol": symbol}) for stat in CONTRACT_STATS)
+        out.extend(("basis", {"pair": pair, "contractType": ct}) for ct in CONTRACT_TYPES)
+    return out
+
+
+def _series_key(endpoint: str, params: Mapping[str, str]) -> str:
+    return "contract-" + "-".join([endpoint, *params.values()]).replace("_", "-").lower()
+
+
+def next_start_ms(newest_ms: int | None, now_ms: int) -> int:
+    """Where a series continues: after its newest stored row, never before the 30 days the endpoint keeps."""
+    floor = now_ms - CONTRACT_WINDOW_MS + HOUR_MS  # a whole hour inside the window
+    return floor if newest_ms is None else max(newest_ms + 1, floor)
+
+
+def job_binance_contract_ls(run: Run) -> int:
+    """Per-quarterly open interest and long / short ratios (1 h) and the basis by contract type, each series kept
+    up to date from its newest stored row over the endpoints' 30-day window. At most CONTRACT_MAX_CALLS calls; a
+    series whose call fails is left for the next run. Returns the calls made. The cursors move only after the part
+    with their rows is written: a failed write (or a killed process) leaves them where the stored rows end."""
+    measure_clock(run)
+    now_ms = run.now_ns() // 1_000_000
+    calls = 0
+    rows: list[Record] = []
+    cursors: dict[str, int] = {}
+    try:
+        for endpoint, fixed in contract_series(now_ms):
+            key = _series_key(endpoint, fixed)
+            st = store.load_state(run.root, key)
+            newest = _int(st.get("newest_ms")) if st else None
+            start = next_start_ms(newest, now_ms)
+            while calls < CONTRACT_MAX_CALLS and start < now_ms - HOUR_MS:
+                params: dict[str, str | int] = {
+                    **fixed,
+                    "period": CONTRACT_PERIOD,
+                    "limit": CONTRACT_PAGE,
+                    "startTime": start,
+                }
+                try:
+                    calls += 1
+                    r = run.fetcher.get(endpoint, params)
+                except CallFailedError as e:
+                    log.warning("d0.contract_failed", endpoint=endpoint, params=fixed, error=str(e))
+                    break
+                except CycleSkippedAfterError as e:  # keep the response that crossed 60 %, then end the cycle
+                    kept = exchange_ts_ms(e.response.body)
+                    rows.append(
+                        run.record(e.response.recv_ns, {**fixed, "endpoint": endpoint, "data": e.response.body}, kept)
+                    )
+                    if kept is not None and kept >= start:  # its rows are kept: the next run continues after them
+                        cursors[key] = kept
+                    raise
+                run.sleep(CONTRACT_PACE_S)
+                last = exchange_ts_ms(r.body)
+                rows.append(run.record(r.recv_ns, {**fixed, "endpoint": endpoint, "data": r.body}, last))
+                if last is None or last < start:  # nothing newer yet (or an empty answer): next run
+                    break
+                cursors[key] = last
+                start = last + 1
+                if not isinstance(r.body, list) or len(r.body) < CONTRACT_PAGE:
+                    break  # a short page is the end of what the endpoint has: the other series get their turn
+    finally:
+        run.write("binance.contract_ls", rows)  # raises on failure: the cursors below are then not moved
+        for key, newest_ms in cursors.items():
+            store.save_state(run.root, key, {"newest_ms": newest_ms})
+    return calls
+
+
 RUNNERS: dict[JobName, Callable[[Run], object]] = {
     "1m": job_1m,
     "1h": job_1h,
     "1d": job_1d,
     "upbit-sec": job_upbit_sec,
+    "bithumb-wallet": job_bithumb_wallet,
+    "binance-contract-ls": job_binance_contract_ls,
 }

@@ -92,7 +92,8 @@ def run_once(root: Path, job: JobName, fetcher: Fetcher) -> int:
 
 def due_jobs(t_s: int) -> list[JobName]:
     """Schedule of `--loop` (UTC): 1m every minute at :05 s, upbit-sec every 5 min at :30 s, 1h at hh:07:15,
-    1d at 00:17:15. Matches the scheduled tasks in README."""
+    1d at 00:17:15, bithumb-wallet at hh:22:15, binance-contract-ls at hh:37:15. Matches the scheduled tasks
+    (tools/register_d0_task.ps1)."""
     tm = time.gmtime(t_s)
     due: list[JobName] = []
     if tm.tm_sec == 5:
@@ -103,6 +104,10 @@ def due_jobs(t_s: int) -> list[JobName]:
         due.append("1h")
     if tm.tm_sec == 15 and tm.tm_min == 17 and tm.tm_hour == 0:
         due.append("1d")
+    if tm.tm_sec == 15 and tm.tm_min == 22:
+        due.append("bithumb-wallet")
+    if tm.tm_sec == 15 and tm.tm_min == 37:
+        due.append("binance-contract-ls")
     return due
 
 
