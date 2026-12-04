@@ -70,6 +70,9 @@ Stack: Python (uv)
 - Research plan v3.1 (confirmed 2026-12-04, ADR-064; design, no checkboxes): `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md`
   (V0' funnel default, stage-1 bar relaxation via M1, D4 first, T5 = ingredients from different sources; v2.5 closed with
   its carry-over record). Collector-operation and first-setup Gotchas moved to `docs/operations.md` section 22
+- Joint calendar (ADR-065, registered once 2026-12-04, `docs/measurements/2026-12-04-d2-calendar-registration.md`): bulk epoch 3
+  + T0 epoch 2, R30/H60 to 600 holdout days (2029-06-25); `catalog/calendar.py` `plan_registration(catalog, datasets)` also
+  chains the ADR-063 datasets later. The validator still holds epoch-2 constants (T1 change). D1 S4U: `docs/operations.md` 23
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

@@ -727,7 +727,8 @@
 - 다음: ④ D2 공동 달력 등록(기한 2026-12-31), ⑤ T1·D4 설계.
 
 # D2 공동 달력 등록 (`docs/plans/2026-12-04-d2-calendar.md`, task `d2cal`)
-## 상태: **구현·테스트 / catalog.db 등록은 dry-run 사용자 승인 대기 / D1 S4U 실행은 사용자** (2026-12-04)
+## 상태: **등록 완료(2026-12-04 08:42Z, 1회) / D1 S4U 실행은 사용자** (2026-12-04)
+- 등록: `seal_policy`·`seal_window` 42·52 → 71·742, 기존 행 해시 동일, 질의 0건(전후), 백업 sha256 `781fcf62…0bdd` (`docs/measurements/2026-12-04-d2-calendar-registration.md`).
 - ADR-065(공동 달력, ADR-제안-A 채택), ADR-066(T0 블록 전용 공간, A3 채택, 구현은 이후), ADR-제안-G 채택. A2(블록 합산)는 제안 그대로.
 - 코드: `catalog/calendar.py`(블록 계산, `plan_registration(catalog, datasets)`, 백업·해시·질의 확인), `tools/register_joint_calendar.py`(dry-run 기본). 벌크 epoch 3 + T0 epoch 2, 29행·690행, 600 holdout일 도달 2029-06-25.
 - 테스트: 블록 표·경계, 기존 행 해시 불변, 재실행 무변화, 질의가 있으면 거부, holdout·엠바고 읽기 거부(hypothesis 속성 테스트).
