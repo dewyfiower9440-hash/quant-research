@@ -348,7 +348,7 @@ PROPOSED_SET = CalibrationSet(
         _case("null-mean_reversion", "none", 0.0, "mean_reversion", "null", 8, ALL_CHANGES),
         _case("null-low_vol", "none", 0.0, "low_vol", "null", 8, ALL_CHANGES),
         _case(
-            "defect-lookahead", "cross", 6.0, "low_vol", "expressible", 4, _CODE_RULE,
+            "defect-lookahead", "none", 0.0, "momentum", "null", 4, _CODE_RULE,  # T1 review: reads WITH the leak
             PlantedDefect("lookahead", "signal reads the next bar's return (one-bar leak)", "lag_stress_failed"),
         ),
         _case(
@@ -358,6 +358,31 @@ PROPOSED_SET = CalibrationSet(
         _case(
             "defect-short-holdout", "cross", 6.0, "low_vol", "expressible", 4, frozenset({"code", "rule", "data"}),
             PlantedDefect("short_holdout", "holdout cut below the ADR-042 minimum length", "insufficient"),
+        ),
+    ),
+)  # fmt: skip
+
+_LOOKAHEAD = PlantedDefect("lookahead", "signal reads the next bar's return (one-bar leak)", "lag_stress_failed")
+_OVERFIT = PlantedDefect("overfit", "null market with an in-sample-only spike the holdout lacks", "not_validated")
+_SHORT = PlantedDefect("short_holdout", "holdout cut below the ADR-042 minimum length", "insufficient")
+# T1 design §F.3 (M2, B1's first run): the precise set the ECE verdict reads (v3.1 §7). 344 batches: the two
+# planted alphas at z 6 / 4 / 3 / 2 (30 reps each, z 2 and 3 added for the calibration curve), the two null
+# families (40 each) and the three defects (8 each). Registered with the M1 ADR before M2 runs.
+PRECISE_SET = CalibrationSet(
+    version="cs-1-precise",
+    cases=(
+        *(
+            _case(f"{alpha}-z{z:g}", alpha, z, family, "expressible", 30, ALL_CHANGES)
+            for alpha, family in (("slow_reversion", "mean_reversion"), ("cross", "low_vol"))
+            for z in (6.0, 4.0, 3.0, 2.0)
+        ),
+        _case("null-mean_reversion", "none", 0.0, "mean_reversion", "null", 40, ALL_CHANGES),
+        _case("null-low_vol", "none", 0.0, "low_vol", "null", 40, ALL_CHANGES),
+        _case("defect-lookahead", "none", 0.0, "momentum", "null", 8, _CODE_RULE, _LOOKAHEAD),
+        _case("defect-overfit", "none", 0.0, "mean_reversion", "null", 8, _CODE_RULE, _OVERFIT),
+        _case(
+            "defect-short-holdout", "cross", 6.0, "low_vol", "expressible", 8, frozenset({"code", "rule", "data"}),
+            _SHORT,
         ),
     ),
 )  # fmt: skip

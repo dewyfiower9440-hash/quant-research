@@ -437,6 +437,20 @@ def synthetic_panel(
     return Panel(frame, settlements(funding, None), files, cfg, evaluate_from_ns=base.evaluate_from_ns)
 
 
+LEAKED_COLUMNS = ("open", "high", "low", "close")
+
+
+def leak_next_bar(panel: Panel) -> Panel:
+    """A planted lookahead (T1 design §F.2-5): every decision sees the NEXT bar's prices, while fills stay where
+    they were. A strategy that learns from it earns on its own split and loses it under the validator's lag
+    stress. The last bar of a symbol keeps its own prices; the data identity says ":leak"."""
+    frame = panel.frame.sort("symbol", "decision_ns").with_columns(
+        pl.col(c).shift(-1).over("symbol").fill_null(pl.col(c)) for c in LEAKED_COLUMNS if c in panel.frame.columns
+    )
+    files = [(f"{name}:leak", seed) for name, seed in panel.files]
+    return Panel(frame, panel.funding, files, panel.config, evaluate_from_ns=panel.evaluate_from_ns)
+
+
 @dataclass(frozen=True, slots=True)
 class Splits:
     selection: Panel

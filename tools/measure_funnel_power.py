@@ -91,11 +91,12 @@ def main() -> int:
     ap.add_argument("--report-only", action="store_true", help="write the ADR-060 / ADR-062 report, run nothing")
     ap.add_argument("--trial", action="store_true", help="an unregistered run: no report, no pass counts")
     ap.add_argument("--m1", choices=("m1a", "m1b", "m1c"), default=None, help="a run of T1's M1 (design §F.1)")
+    ap.add_argument("--m2", choices=("precise", "fast"), default=None, help="M2: a calibration set (design §F.3)")
     a = ap.parse_args()
-    if a.m1 is not None and a.funnel is not None:
-        ap.error("--m1 and --funnel are different measurements")
-    if a.space_version is None:  # a trial of an ADR-062 or M1 run is a v5 run unless it says otherwise
-        a.space_version = 3 if a.funnel is None and a.m1 is None else 5
+    if sum(x is not None for x in (a.m1, a.m2, a.funnel)) > 1:
+        ap.error("--m1, --m2 and --funnel are different measurements")
+    if a.space_version is None:  # a trial of an ADR-062, M1 or M2 run is a v5 run unless it says otherwise
+        a.space_version = 3 if a.funnel is None and a.m1 is None and a.m2 is None else 5
     os.environ.setdefault("POLARS_MAX_THREADS", "2")
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
 
@@ -108,6 +109,7 @@ def main() -> int:
     from quant_research.backtest.costs import CostModel
     from quant_research.backtest.panel import Panel, PanelConfig, load_panel, slice_panel
     from quant_research.backtest.run import RunConfig, run_backtest
+    from quant_research.brain.calibration_set import PRECISE_SET, PROPOSED_SET
     from quant_research.catalog.bootstrap import bootstrap
     from quant_research.catalog.store import Catalog
     from quant_research.config import load_settings
@@ -130,6 +132,7 @@ def main() -> int:
         M1_KINDS,
         M1_NULL_REPS,
         M1_REPS,
+        M2_SEED,
         NULL_REPS_REMEASURE,
         PAIRED_KINDS,
         PAIRED_NULL_REPS,
@@ -142,13 +145,16 @@ def main() -> int:
         conditions,
         crash_level_of,
         criterion_conditions,
+        defect_plan,
         holdout_tail,
+        in_sample_sr_of,
         key_of,
         loose_candidate,
         m1_fields,
         m1_report_problems,
         m1_run_kind,
         m1_variant,
+        market_alpha,
         null_conditions,
         oracle_passes,
         oracle_tail,
@@ -173,6 +179,7 @@ def main() -> int:
         calibrate_strength,
         holdout_evaluation,
         hourly_closes,
+        leak_next_bar,
         median_quote_volume,
         parse_alpha,
         synthetic_panel,
@@ -197,6 +204,11 @@ def main() -> int:
     if a.report_only:  # a report from finished files: the variant is the first run's (after / V0'), not a flag
         kind = "after" if a.funnel is None else "v0p"
         seed = int(cast(int, cast(Mapping[str, object], setup.get("design", {})).get("seed", -1)))
+    elif a.m2 is not None:  # T1's M2: a calibration set with its planted defects (design §F.3)
+        if not a.trial and a.seed != M2_SEED:
+            raise SystemExit(f"the M2 run is registered with seed {M2_SEED} (got {a.seed}); use --trial otherwise")
+        kind = "trial" if a.trial else "m2"
+        seed = a.seed
     elif a.m1 is not None:  # T1's M1 (design §F.1)
         try:
             kind = m1_run_kind(
@@ -259,6 +271,10 @@ def main() -> int:
         version, rule_name = 5, "raw"
         variant = m1_variant(a.m1)
     m1k = None if a.m1 is None else M1_KINDS[a.m1]
+    m2set = None if a.m2 is None else (PRECISE_SET if a.m2 == "precise" else PROPOSED_SET)
+    if m2set is not None:  # its own variant and setup (never an M1 file)
+        version, rule_name = 5, "raw"
+        variant = {"space_version": 5, "n_rule": "raw", "m2": m2set.version}
     # M1b: confirmation x2 (the selection and the market's first part stay those of x1, prefix-stable)
     shapes = SHAPES if m1k is None else {w: (sel, conf * m1k.confirm) for w, (sel, conf) in SHAPES.items()}
     if kind == "trial":  # marked on every row: a trial never shares a state file with a registered run
@@ -299,6 +315,12 @@ def main() -> int:
         }
         if kind in ("m1b", "m1c") and a.setup is None:
             raise SystemExit(f"{a.m1} reads the setup m1a fixed (start N, strengths, volumes): give --setup")
+    if m2set is not None:  # T1 design §F.3: one calibration set's markets and defects
+        design |= {
+            "measurement": f"t1-m2-{m2set.version}",
+            "quote_volume": "base panel, median per symbol",
+            "cases": {c.id: c.reps for c in m2set.cases},
+        }
     if setup and setup.get("design") != design:
         raise SystemExit(
             f"{setup_path} was fixed with another design or seed: {setup.get('design')} != {design}; "
@@ -387,7 +409,7 @@ def main() -> int:
     finally:
         catalog.close()
     closes = hourly_closes(base)[2]
-    priced = a.funnel is not None or m1k is not None
+    priced = a.funnel is not None or m1k is not None or m2set is not None
     if priced and "quote_volume" not in setup:  # ADR-061 addendum: fixed with the setup
         setup["quote_volume"] = median_quote_volume(base)
     volumes: dict[str, float] | None = None
@@ -418,6 +440,8 @@ def main() -> int:
         wanted = paired_conditions(cast(RunKind, a.funnel), zs)
     if m1k is not None:  # the V0' cells of ADR-062 (model cells included, improvement 3)
         wanted = paired_conditions("v0p", zs)
+    if m2set is not None:  # every planted (alpha, z) of the set (slow_reversion z 6 also serves the overfit)
+        wanted = [Condition(c.alpha, c.z, c.family, c.role) for c in m2set.cases if c.alpha != "none"]
     for alpha, z in dict.fromkeys((c.alpha, c.z) for c in wanted):
         key = f"{alpha}:{z:g}"
         if key not in strengths:
@@ -477,32 +501,48 @@ def main() -> int:
     spent: list[float] = [float(cast(float, r["seconds"])) for r in rows if r.get("seconds") is not None]
     work = Path(tempfile.mkdtemp(prefix="qr-funnel-power-"))
 
-    def replicate(alpha: str, z: float, strength: float, rep: int, todo: list[Condition]) -> list[dict[str, object]]:
-        """One replication of an (alpha, z) pair: its three markets, one batch per cell, the holdout verdict."""
-        seed = seed_of(a.seed, alpha, z, rep)
+    def replicate(
+        alpha: str, z: float, strength: float, rep: int, todo: list[Condition], defect: str | None = None
+    ) -> list[dict[str, object]]:
+        """One replication of an (alpha, z) pair: its three markets, one batch per cell, the holdout verdict.
+        `defect` (M2, T1 design §F.2-5): the planted defect's market plan (leak, research-only alpha, short
+        holdout)."""
+        seed = seed_of(a.seed, alpha, z, rep) if defect is None else seed_of(a.seed, alpha, z, rep, defect)
+        plan = defect_plan(defect)
 
-        def spec_of(days: int) -> SyntheticSpec:
+        def spec_of(days: int, *, research: bool = False) -> SyntheticSpec:
+            kind_, size = market_alpha(alpha, strength, plan, strengths, research=research)
             return SyntheticSpec(
-                alpha=parse_alpha(alpha),
-                strength=strength,
+                alpha=parse_alpha(kind_),
+                strength=size,
                 block_len=BLOCK_DAYS,
                 hours=days + 1,
                 prefix_stable=m1k is not None and m1k.prefix_stable,
             )
 
+        def leaked(panel: Panel) -> Panel:
+            return leak_next_bar(panel) if plan.leak else panel
+
+        def hold_at(spec: SyntheticSpec, s: int, lat: int | None = None) -> Panel:
+            return leaked(holdout(spec, s, lat))
+
         markets: dict[str, tuple[Panel, Panel]] = {}
         confirmed: list[np.ndarray] = []
-        planted = kind != "first" and alpha != "none"
+        planted = kind != "first" and alpha != "none" and defect is None
         for i, (w, (sel, conf)) in enumerate(shapes.items()):
             full = synthetic_panel(
-                base, spec_of(WARMUP_DAYS + sel + conf), seed=seed + i, inputs=True, quote_volume=volumes
+                base,
+                spec_of(WARMUP_DAYS + sel + conf, research=True),
+                seed=seed + i,
+                inputs=True,
+                quote_volume=volumes,
             )
-            markets[w] = market(full, sel)
+            markets[w] = market(leaked(full), sel)
             if planted:
                 confirmed.append(oracle_tail(parse_alpha(alpha), hourly_closes(full)[2], conf))
             del full
-        hold_spec = spec_of(WARMUP_DAYS + HOLDOUT_DAYS)
-        hold = holdout(hold_spec, seed + 7)
+        hold_spec = spec_of(WARMUP_DAYS + plan.holdout_days)
+        hold = hold_at(hold_spec, seed + 7)
         oracle: bool | None = None
         if planted:  # the same for every cell of the replication: the bar of a batch with nothing judged yet
             joined = np.concatenate(confirmed)
@@ -514,7 +554,7 @@ def main() -> int:
                 bar=expected_max_sr(n_bar, 1.0 / joined.shape[0]),
                 rule=rule,
             )
-        rep_dir = work / f"{alpha}-{z:g}-{rep}"
+        rep_dir = work / (f"{alpha}-{z:g}-{rep}" + ("" if defect is None else f"-{defect}"))
         rep_dir.mkdir(parents=True, exist_ok=True)
         cat = Catalog.open(rep_dir / "c.db")
         bootstrap(cat)
@@ -563,9 +603,9 @@ def main() -> int:
                         rule,
                         # the validator judges raw SR: under the residual selection (m1c) its shrink floor is
                         # read against the raw pooled SR of the same runs (ADR-057 decision 5)
-                        in_sample_sr=float(cast(float, summary.get("pooled_sr_raw") or summary["pooled_sr"])),
+                        in_sample_sr=in_sample_sr_of(summary),
                         seed=seed,
-                        panel_at_latency=lambda lat: holdout(hold_spec, seed + 7, lat),
+                        panel_at_latency=lambda lat: hold_at(hold_spec, seed + 7, lat),
                     )
                     validated, reasons, insufficient = verdict.passed, verdict.reasons, verdict.insufficient
                 loose_columns: dict[str, object] = {}
@@ -639,6 +679,29 @@ def main() -> int:
             shutil.rmtree(rep_dir, ignore_errors=True)
         return out
 
+    if m2set is not None:  # M2: case by case (a defect case shares its alpha, z and family with a planted one)
+        groups = []
+        m2_done = {(str(r.get("case")), int(cast(int, r["rep"]))) for r in rows}
+        try:
+            for case in m2set.cases:
+                strength = 0.0 if case.alpha == "none" else strengths[f"{case.alpha}:{case.z:g}"]
+                for rep in range(case.reps):
+                    out_of_budget = a.max_batches is not None and ran >= a.max_batches
+                    if (case.id, rep) in m2_done or out_of_budget or time.monotonic() > deadline:
+                        continue
+                    cond = Condition(case.alpha, case.z, case.family, case.role)
+                    tag = {"case": case.id, "defect": None if case.defect is None else case.defect.id}
+                    new_rows = [
+                        r | tag for r in replicate(case.alpha, case.z, strength, rep, [cond], defect=tag["defect"])
+                    ]
+                    with state_path.open("a", encoding="utf-8", newline="\n") as f:
+                        for r in new_rows:
+                            f.write(json.dumps(r) + "\n")
+                    rows.extend(new_rows)
+                    spent.extend(float(cast(float, r["seconds"])) for r in new_rows)
+                    ran += len(new_rows)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     try:
         for alpha, z, cells in groups:
             strength = 0.0 if alpha == "none" else strengths[f"{alpha}:{z:g}"]
@@ -690,19 +753,20 @@ def main() -> int:
         if not waiting:
             write_report()
             written = str(report)
-    print(
-        json.dumps(
-            closing_line(
-                kind,
-                rows,
-                ran=ran,
-                wanted=wanted_keys,
-                seconds_per_batch=per_batch,
-                report=written,
-                waiting=waiting,
-            )
-        )
+    line = closing_line(
+        kind,
+        rows,
+        ran=ran,
+        wanted=wanted_keys,
+        seconds_per_batch=per_batch,
+        report=written,
+        waiting=waiting,
     )
+    if m2set is not None:  # the M2 batches are keyed by (case, rep): what is still to run, by that key
+        line.pop("this_call_missing", None)  # counted by (alpha, z, family, rep), always 0 here: misleading
+        have = {(str(r.get("case")), int(cast(int, r["rep"]))) for r in rows}
+        line["m2_missing"] = sum(1 for c in m2set.cases for rep in range(c.reps) if (c.id, rep) not in have)
+    print(json.dumps(line))
     return 0
 
 

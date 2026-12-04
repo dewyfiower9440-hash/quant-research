@@ -554,7 +554,7 @@ def render_remeasure(
 # the whole registered design is there.
 
 # v0p / v1: ADR-062; m1a..m1c: T1's M1 (design §F.1, registry above)
-RunKind = Literal["first", "after", "before", "trial", "v0p", "v1", "m1a", "m1b", "m1c"]
+RunKind = Literal["first", "after", "before", "trial", "v0p", "v1", "m1a", "m1b", "m1c", "m2"]
 Key = tuple[str, float, str, int]  # (alpha, z, family, replication)
 FIRST_SEED = 56  # ADR-056
 REMEASURE_SEED = 57  # ADR-060 decision 1
@@ -834,6 +834,12 @@ def save_setup(path: Path, setup: Mapping[str, object], *, loaded: Mapping[str, 
         return False
     if kind in ("m1b", "m1c"):  # T1 M1: m1a fixes the shared setup, the other two only read it
         raise ValueError(f"{kind} only reads the setup m1a fixed and would change it: start m1a first")
+    shared = (
+        isinstance(loaded, Mapping)
+        and cast(Mapping[str, object], loaded.get("design", {})).get("measurement") == "t1-m1"
+    )
+    if kind == "trial" and shared:  # M1-0 (a trial) may read the evidence file of M1, never change it
+        raise ValueError("a trial would change the shared M1 setup: give the trial a --setup of its own")
     if kind == "v1":
         before = loaded or {}
         differs = sorted(k for k in {*before, *setup} if json.loads(json.dumps(setup.get(k))) != before.get(k))
@@ -1052,6 +1058,48 @@ def m1_run_kind(
     return cast(RunKind, m1)
 
 
+M2_HOLDOUT_DAYS = 700  # the harness holdout (tools/measure_funnel_power.HOLDOUT_DAYS)
+M2_SEED = 60  # T1 design §F.3: M2 (the precise calibration set) on a seed of its own, after M1's 59
+
+
+@dataclass(frozen=True, slots=True)
+class DefectPlan:
+    """How a planted defect changes a replication's markets (T1 design §F.2-5): `leak` shows every decision the
+    next bar (a lookahead; the lag stress must catch it); `research_alpha` plants an alpha in the selection /
+    confirmation markets only (an overfit the holdout lacks); `holdout_days` below the validator's minimum gives
+    no verdict (insufficient)."""
+
+    leak: bool = False
+    research_alpha: str | None = None
+    holdout_days: int = M2_HOLDOUT_DAYS
+
+
+DEFECT_PLANS: dict[str, DefectPlan] = {
+    "lookahead": DefectPlan(leak=True),
+    # an alpha the case's family expresses (mean_reversion <- slow_reversion), so the funnel does pick it up
+    "overfit": DefectPlan(research_alpha="slow_reversion"),
+    "short_holdout": DefectPlan(holdout_days=599),  # ADR-042 addendum: 600 days at least
+}
+
+
+def defect_plan(defect: str | None) -> DefectPlan:
+    if defect is None:
+        return DefectPlan()
+    if defect not in DEFECT_PLANS:
+        raise ValueError(f"unknown defect {defect!r}; one of {list(DEFECT_PLANS)}")
+    return DEFECT_PLANS[defect]
+
+
+def market_alpha(
+    alpha: str, strength: float, plan: DefectPlan, strengths: Mapping[str, float], *, research: bool
+) -> tuple[str, float]:
+    """The alpha and strength a replication's market carries: the case's own, except that an overfit plan puts
+    its alpha (at z 6) into the selection / confirmation markets only; the holdout keeps the case's."""
+    if research and plan.research_alpha is not None:
+        return plan.research_alpha, strengths[f"{plan.research_alpha}:6"]
+    return alpha, strength
+
+
 def _market_days(closes: F64) -> F64:
     """Equal-weight daily log return of a daily market (T x N closes; missing closes skipped per day)."""
     logs = np.log(np.asarray(closes, dtype=np.float64))
@@ -1076,6 +1124,13 @@ def holdout_tail(closes: F64, *, crash: float, skip: int = 0) -> tuple[float, in
     m2 = float(np.mean(centred**2)) if len(ret) else 0.0
     kurt = float(np.mean(centred**4)) / m2**2 - 3.0 if m2 > 0 else math.nan
     return kurt, int(np.sum(ret < crash))
+
+
+def in_sample_sr_of(summary: Mapping[str, object]) -> float:
+    """The in-sample SR the validator's shrink floor reads: the raw pooled SR whenever the summary has one
+    (residual selection, ADR-057 decision 5; 0.0 is a value), else the pooled SR."""
+    raw = summary.get("pooled_sr_raw")
+    return float(cast(float, raw if raw is not None else summary["pooled_sr"]))
 
 
 def m1_design_keys(m1: str) -> list[Key]:

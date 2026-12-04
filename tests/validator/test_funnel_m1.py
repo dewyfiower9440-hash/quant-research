@@ -309,3 +309,25 @@ def test_m1b_and_m1c_only_read_the_setup_m1a_fixed(tmp_path: Path) -> None:
     for kind in ("m1b", "m1c"):
         with pytest.raises(ValueError, match="m1a"):
             save_setup(path, fixed | {"start_n": {"w2": 2}}, loaded=fixed, kind=kind)
+
+
+def test_a_trial_never_writes_the_shared_m1_setup(tmp_path: Path) -> None:
+    """User decision (a): M1-0 is a trial; pointed at m1a's setup it may read it but not change it."""
+    from quant_research.validator.funnel_power import save_setup
+
+    path = tmp_path / "m1.setup.json"
+    shared = {"design": {"seed": 59, "measurement": "t1-m1"}, "start_n": {"w2": 1}}
+    assert save_setup(path, shared, loaded=None, kind="m1a") is True
+    with pytest.raises(ValueError, match="trial"):
+        save_setup(path, shared | {"strengths": {"cross:2": 0.1}}, loaded=shared, kind="trial")
+    own = {"design": {"seed": 7, "measurement": "t1-m1"}}
+    assert save_setup(tmp_path / "own.json", own, loaded=None, kind="trial") is True  # its own file: fine
+
+
+def test_a_raw_pooled_sr_of_zero_is_a_value_not_a_missing_one() -> None:
+    """User decision (b): the in-sample SR for the validator is the raw pooled SR whenever it is there."""
+    from quant_research.validator.funnel_power import in_sample_sr_of
+
+    assert in_sample_sr_of({"pooled_sr": 0.3, "pooled_sr_raw": 0.0}) == 0.0
+    assert in_sample_sr_of({"pooled_sr": 0.3, "pooled_sr_raw": None}) == 0.3
+    assert in_sample_sr_of({"pooled_sr": 0.3}) == 0.3
