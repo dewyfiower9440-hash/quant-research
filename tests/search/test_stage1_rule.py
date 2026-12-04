@@ -127,3 +127,13 @@ def test_the_cross_step_records_every_rule_and_judges_on_the_configured_one(
 def test_first_pull_all_is_part_of_the_identity_only_when_set() -> None:
     assert "first_pull_all" not in CampaignConfig().identity()  # c1 and c2 must still resume unchanged
     assert CampaignConfig(space_version=5, first_pull_all=True).identity()["first_pull_all"] is True
+
+
+def test_a_fixed_n_above_the_cumulative_n_makes_the_rule_stricter_than_r0() -> None:
+    """Review of T1-1: R1 / R2 relax the bar only while the cumulative N (judged S3 + 2) exceeds 110 / 50; below
+    that they are stricter (the cross step logs `campaign.stage1_rule_stricter_than_r0`). The harness and c3 start
+    from the c1 + c2 count (N 441), where both relax."""
+    small = stage1_bars([], {"w1": 20, "w2": 20}, 454)  # N = 42
+    assert small["r1"] > small["r0"] and small["r2"] > small["r0"]
+    middle = stage1_bars([], {"w1": 40, "w2": 40}, 454)  # N = 82
+    assert middle["r2"] < middle["r0"] < middle["r1"]

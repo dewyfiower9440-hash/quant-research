@@ -307,3 +307,27 @@ def test_a_gated_spec_is_rejected_when_the_panel_lacks_the_reference_asset(
     out = run_backtest(spec, panel, catalog, ledger, RunConfig(engine="event"))
     assert out.status == "rejected"
     assert out.reason is not None and "reference" in out.reason
+
+
+def test_a_run_records_its_residual_sr_beta_and_residual_daily_series(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """ADR-057 (T1-3): beside the raw daily SR, every run keeps the residual against the equal-weight market of
+    its universe (one beta over the span) and the residual daily series the pooled residual SR is built from."""
+    from quant_research.search.residual import residual_series, sr_of
+
+    catalog, ledger = env
+    out = run_backtest(_spec(), panel, catalog, ledger, RunConfig(engine="event"))
+    assert out.status == "done"
+    row = ledger.store.conn.execute(
+        "select pnl_daily, resid_daily from backtest_run where trial_id = ?", (out.trial_id,)
+    ).fetchone()
+    raw, resid = unblob(bytes(row[0])), unblob(bytes(row[1]))
+    assert len(resid) == len(raw) == out.metrics["days"]
+    beta = out.metrics["beta"]
+    assert isinstance(beta, float)
+    assert beta != 0.0  # a trend book on a moving 3-symbol market has some market exposure
+    implied_market = (raw - resid) / beta  # e = r - beta b, so b is recovered and must give the same beta back
+    assert residual_series(raw, implied_market)[1] == pytest.approx(beta)
+    assert out.metrics["sr_residual_daily"] == pytest.approx(sr_of(resid))
+    assert out.metrics["sr_residual_daily"] != out.metrics["sr_daily"]

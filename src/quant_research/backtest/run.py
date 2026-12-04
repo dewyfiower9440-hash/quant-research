@@ -29,6 +29,7 @@ from quant_research.backtest.panel import Panel, select_top_liquidity
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import Stage, TrialHandle, TrialLedger, TrialOrigin
 from quant_research.search.archive import exposure_metrics, probe_vector
+from quant_research.search.residual import benchmark_daily, residual_series, sr_of
 from quant_research.strategy.canonical import spec_hash
 from quant_research.strategy.compile import REFERENCE_SYMBOL, compile_spec, uses_reference
 from quant_research.strategy.ops import OPS
@@ -261,8 +262,18 @@ def _evaluate(
         flags.append("L0: close fills without costs, research upper bound only")
     flags += res.notes
     metrics["flags"] = flags
+    # ADR-057 (T1-3): the residual against the equal-weight market of the universe (the engine's eligibility)
+    eligible = "selected" if spec.universe.selector == "pit_top_liquidity" and "selected" in frame.columns else "member"
+    market_frame = frame
+    if spec.universe.selector == "fixed":
+        market_frame = frame.filter(pl.col("symbol").is_in(list(spec.universe.symbols)))
+    daily = daily_returns(decisions, res.equity, config.capital)
+    resid, beta = residual_series(daily, benchmark_daily(market_frame, decisions, eligible))
+    resid_sr = sr_of(resid)
+    metrics["sr_residual_daily"] = math.nan if resid_sr is None else resid_sr
+    metrics["beta"] = beta
     trial.metrics = metrics
-    _record_run(ledger, trial.trial_id, config, run_config, res, decisions)
+    _record_run(ledger, trial.trial_id, config, run_config, res, decisions, resid)
     if res.liquidation_unmodelled:
         trial.reject("vector engine: a liquidation was possible; evaluate with the event engine")
     else:
@@ -280,6 +291,7 @@ def _record_run(
     run_config: dict[str, object],
     res: EngineResult,
     decisions: np.ndarray,
+    resid: F64,
 ) -> None:
     daily = daily_returns(decisions, res.equity, config.capital)
     worst_equity = res.equity - np.cumsum(res.gap_loss)
@@ -287,8 +299,8 @@ def _record_run(
     lo, hi = int(decisions[0]), int(decisions[-1])
     ledger.store.conn.execute(
         "insert into backtest_run(trial_id, engine, fidelity, data_version, lag_versions_json, seal_epochs_json, "
-        "cost_json, window_from_ns, window_to_ns, pnl_daily, worst_case_pnl_daily, created_ns) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "cost_json, window_from_ns, window_to_ns, pnl_daily, worst_case_pnl_daily, resid_daily, created_ns) "
+        "values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             trial_id,
             config.engine,
@@ -301,6 +313,7 @@ def _record_run(
             int(hi),
             _blob(daily),
             _blob(worst),
+            _blob(resid),
             time.time_ns(),
         ),
     )

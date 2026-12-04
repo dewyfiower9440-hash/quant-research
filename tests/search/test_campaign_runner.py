@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import cast
 
 from quant_research.backtest.panel import Panel
 from quant_research.catalog.store import Catalog
@@ -603,3 +606,27 @@ def test_split_bounds_are_month_boundaries_computed_without_a_panel() -> None:
     assert (sel, conf, end) == (ns(2025, 1), ns(2026, 2), ns(2026, 7))  # 1 warm-up month, 13 + 5 months
     with pytest.raises(ValueError, match="at least 3 months"):
         split_bounds(Window(ns(2025, 1), ns(2025, 3)))
+
+
+def test_a_residual_campaign_records_the_raw_cause_beside_every_judged_batch(
+    env: tuple[Catalog, TrialLedger],
+    panels: tuple[Panel, Panel],
+) -> None:
+    """ADR-057 decision 3 through the runner: the config's selection reaches the batch (review of T1-1: the
+    switches were only tested by direct calls)."""
+    catalog, ledger = env
+    state = CampaignState.new("t", CELLS, max_pulls=1)
+    run_campaign(
+        state,
+        _bandit(state),
+        ledger=ledger,
+        catalog=catalog,
+        panels=lambda _cell: panels,
+        config=replace(CONFIG, selection_sr="residual"),
+        gate=lambda: (True, ""),
+        stop=lambda: False,
+        persist=lambda _s, _b: None,
+    )
+    judged = [h for h in state.history if h["cause"] not in ("data_missing", "infeasible")]
+    assert judged  # precondition
+    assert all("cause_raw" in cast(Mapping[str, object], h["summary"]) for h in judged)

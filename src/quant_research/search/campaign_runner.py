@@ -63,6 +63,7 @@ from quant_research.search.pipeline import (
     run_family_search,
     split_for_reward,
 )
+from quant_research.search.residual import sr_of
 from quant_research.search.s1 import S1Config
 from quant_research.strategy.space import (
     INFEASIBLE_V3,
@@ -90,6 +91,8 @@ NRule = Literal["raw", "cell"]
 # §5.1 improvement 1). The FDR rules R3 / R4 were left out (an online FDR is stricter than R0 at this N).
 Stage1Rule = Literal["r0", "r1", "r2"]
 STAGE1_FIXED_N: dict[str, int] = {"r1": 110, "r2": 50}
+SelectionSR = Literal["raw", "residual"]
+SR_METRIC: dict[str, str] = {"raw": "sr_daily", "residual": "sr_residual_daily"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +121,7 @@ class CampaignConfig:
     n_rule: NRule = "raw"  # ADR-058 re-examination: "cell" counts cell pairs, not every judged S3
     stage1_rule: Stage1Rule = "r0"  # T1-1: the bar a candidate must clear (R1 / R2: fixed N)
     first_pull_all: bool = False  # v2.5 N06: every eligible cell of a round gets a batch before any second one
+    selection_sr: SelectionSR = "raw"  # ADR-057 (T1-3): "residual" selects and judges by the residual SR
 
     def __post_init__(self) -> None:
         if self.space_version not in (2, 3, 4, 5):  # 5: ADR-061 (`.../v5`)
@@ -126,6 +130,8 @@ class CampaignConfig:
             raise ValueError(f"n_rule must be 'raw' or 'cell', got {self.n_rule!r}")
         if self.stage1_rule not in ("r0", "r1", "r2"):
             raise ValueError(f"stage1_rule must be 'r0', 'r1' or 'r2', got {self.stage1_rule!r}")
+        if self.selection_sr not in ("raw", "residual"):
+            raise ValueError(f"selection_sr must be 'raw' or 'residual', got {self.selection_sr!r}")
         if self.stage1_rule != "r0" and self.n_rule == "cell":
             raise ValueError("a fixed-N stage1_rule has no cell-rule counterpart: use n_rule 'raw'")
 
@@ -141,6 +147,8 @@ class CampaignConfig:
             out.pop("stage1_rule")
         if not self.first_pull_all:
             out.pop("first_pull_all")
+        if self.selection_sr == "raw":
+            out.pop("selection_sr")
         return out
 
 
@@ -200,20 +208,27 @@ def _number(metrics: Mapping[str, object], key: str) -> float | None:
     return float(value) if isinstance(value, int | float) and math.isfinite(float(value)) else None
 
 
-def _sr_key(metrics: Mapping[str, object]) -> float:
-    value = _number(metrics, "sr_daily")
+def _sr_key(metrics: Mapping[str, object], key: str = "sr_daily") -> float:
+    value = _number(metrics, key)
     return -math.inf if value is None else value
 
 
 def summarize(
-    result: SearchResult, *, min_exposure: float, s3_threshold: float = 0.0, capital: float = 10_000.0
+    result: SearchResult,
+    *,
+    min_exposure: float,
+    s3_threshold: float = 0.0,
+    capital: float = 10_000.0,
+    sr_metric: str = "sr_daily",
 ) -> BatchSummary:
     """The batch reduced to the cause rules' numbers. The best S2 is the S3-eligible one (exposure >= min, as the
-    pipeline picks its top S3); its S3 is matched by `s2_trial_id`, so a fidelity sample never decides."""
+    pipeline picks its top S3); its S3 is matched by `s2_trial_id`, so a fidelity sample never decides.
+    `sr_metric` "sr_residual_daily" (ADR-057): best and SR fields by the residual SR, the raw ones kept beside."""
     finite = [s for s in result.s1 if math.isfinite(s.result.score())]
     done = [s.outcome for s in result.s2 if s.outcome.status == "done"]
     exposed = [o for o in done if (_number(o.metrics, "gross_exposure") or 0.0) >= min_exposure]
-    best = max(exposed, key=lambda o: (_sr_key(o.metrics), -o.trial_id), default=None)
+    best = max(exposed, key=lambda o: (_sr_key(o.metrics, sr_metric), -o.trial_id), default=None)
+    residual = sr_metric != "sr_daily"
     s3 = None
     if best is not None:
         s3 = next((o for o in result.s3 if o.status == "done" and o.metrics.get("s2_trial_id") == best.trial_id), None)
@@ -224,15 +239,17 @@ def summarize(
         s1_finite=len(finite),
         s2_done=len(done),
         s2_exposed=len(exposed),
-        best_sr_net=None if best is None else _number(best.metrics, "sr_daily"),
+        best_sr_net=None if best is None else _number(best.metrics, sr_metric),
         best_total_return=None if best is None else _number(best.metrics, "total_return"),
         best_cost_fraction=None if costs is None else costs / capital,
         best_gross_exposure=None if best is None else _number(best.metrics, "gross_exposure"),
-        s3_sr=None if s3 is None else _number(s3.metrics, "sr_daily"),
+        s3_sr=None if s3 is None else _number(s3.metrics, sr_metric),
         data_missing=(),
         s3_threshold=s3_threshold,
         s3_trial_id=None if s3 is None else s3.trial_id,
         best_funding_fraction=None if funding is None else funding / capital,
+        best_sr_net_raw=None if best is None or not residual else _number(best.metrics, "sr_daily"),
+        s3_sr_raw=None if s3 is None or not residual else _number(s3.metrics, "sr_daily"),
     )
 
 
@@ -389,11 +406,19 @@ class CrossResult:
     cross_sr: float | None  # the cross S3's own daily SR
     pooled_sr: float | None  # SR of the own S3 and the cross S3 daily pnl joined
     days: int  # pooled days
+    # ADR-057 (T1-3): the same two with the residual series (each run's own beta); None when a run has none
+    cross_sr_resid: float | None = None
+    pooled_sr_resid: float | None = None
 
 
 def _daily_pnl(ledger: TrialLedger, trial_id: int) -> F64:
     row = ledger.store.conn.execute("select pnl_daily from backtest_run where trial_id = ?", (trial_id,)).fetchone()
     return unblob(bytes(row[0])) if row is not None and row[0] is not None else np.zeros(0)
+
+
+def _daily_resid(ledger: TrialLedger, trial_id: int) -> F64 | None:
+    row = ledger.store.conn.execute("select resid_daily from backtest_run where trial_id = ?", (trial_id,)).fetchone()
+    return unblob(bytes(row[0])) if row is not None and row[0] is not None else None
 
 
 def cross_confirm(
@@ -430,7 +455,18 @@ def cross_confirm(
     joined = np.concatenate([_daily_pnl(ledger, own_s3_trial), _daily_pnl(ledger, out.trial_id)])
     sd = float(np.std(joined, ddof=1)) if len(joined) > 1 else 0.0
     pooled = float(np.mean(joined)) / sd if sd > 0 else None
-    return CrossResult(out.trial_id, _number(out.metrics, "sr_daily"), pooled, len(joined))
+    own_resid, cross_resid = _daily_resid(ledger, own_s3_trial), _daily_resid(ledger, out.trial_id)
+    pooled_resid = None
+    if own_resid is not None and cross_resid is not None:
+        pooled_resid = sr_of(np.concatenate([own_resid, cross_resid]))
+    return CrossResult(
+        out.trial_id,
+        _number(out.metrics, "sr_daily"),
+        pooled,
+        len(joined),
+        cross_sr_resid=_number(out.metrics, "sr_residual_daily"),
+        pooled_sr_resid=pooled_resid,
+    )
 
 
 def split_window(
@@ -552,6 +588,7 @@ def run_batch(
             s3_top=1,
             s3_random_rate=0.0,
             min_s3_exposure=config.min_exposure,
+            sr_metric=SR_METRIC[config.selection_sr],
         )
         bandit = None  # the validation part is already the selection of this batch
     else:
@@ -563,6 +600,7 @@ def run_batch(
             s3_top=config.s3_top,
             s3_random_rate=config.s3_random_rate,
             min_s3_exposure=config.min_exposure,
+            sr_metric=SR_METRIC[config.selection_sr],
         )
         bandit = FamilyBandit((name,), BanditPrior(min_pulls=0.0))  # only for the A4 validation run
     result = run_family_search(
@@ -581,7 +619,9 @@ def run_batch(
     )
     prior = (prior_s3 or {}).get(cell.window, 0)
     threshold = s3_null_threshold(state.history, cell.window, _days(confirmation), prior=prior)
-    summary = summarize(result, min_exposure=config.min_exposure, s3_threshold=threshold)
+    summary = summarize(
+        result, min_exposure=config.min_exposure, s3_threshold=threshold, sr_metric=SR_METRIC[config.selection_sr]
+    )
     if config.n_rule == "cell" and summary.s3_sr is not None:
         # ADR-058 re-examination, decision 3: every judged batch says how often its cell group was judged, also
         # one that never reaches the cross step (the bars are set there)
@@ -605,16 +645,53 @@ def run_batch(
                 require_funding=funded,
                 n_rule=config.n_rule,
                 stage1_rule=config.stage1_rule,
+                selection_sr=config.selection_sr,
                 space_version=config.space_version,
                 prior_pairs=prior_pairs,
             ),
             cell=cell,
         )
-    validation = None if result.validation is None else _number(result.validation.metrics, "sr_daily")
+    # review of T1-3: the reward is on the selection's scale for every cell kind (model cells reward best_sr_net)
+    validation = (
+        None if result.validation is None else _number(result.validation.metrics, SR_METRIC[config.selection_sr])
+    )
     if is_model(cell):  # its S2 already ran on the validation part of selection
         validation = summary.best_sr_net
     reward = max(0.0, validation or 0.0)
-    return classify(summary, min_exposure=config.min_exposure), summary, reward
+    cause = classify(summary, min_exposure=config.min_exposure)
+    if config.selection_sr == "residual":
+        cause = residual_cause(summary, min_exposure=config.min_exposure)
+        summary = replace(summary, cause_raw=raw_cause(summary, min_exposure=config.min_exposure))
+    return cause, summary, reward
+
+
+def raw_cause(summary: BatchSummary, *, min_exposure: float) -> str:
+    """ADR-057 decision 3: the cause the raw SRs of the same runs give under the same bar (parallel report; the
+    raw selection might have picked another S2, which is not re-run). "not_measured": the raw SRs would have
+    reached the cross step, which ran (or not) on the residual ones and did not run (review of T1-3)."""
+    raw_reaches_cross = (
+        (summary.best_sr_net_raw or 0.0) > 0 and (summary.s3_sr_raw or 0.0) > 0 and summary.s3_trial_id is not None
+    )
+    if raw_reaches_cross and summary.cross_trial_id is None and not summary.error:
+        return "not_measured"
+    raw = replace(
+        summary,
+        best_sr_net=summary.best_sr_net_raw,
+        s3_sr=summary.s3_sr_raw,
+        cross_sr=summary.cross_sr_raw,
+        pooled_sr=summary.pooled_sr_raw,
+    )
+    return classify(raw, min_exposure=min_exposure)
+
+
+def residual_cause(summary: BatchSummary, *, min_exposure: float) -> CauseCode:
+    """The cause under the residual selection (ADR-057 addendum, review of T1-3): `classify`, except that a
+    residual loss is cost_dominated only when the raw SR also loses to costs (raw SR <= 0 with a positive raw
+    return before costs). A residual loss with a raw gain is market exposure: no_signal, not a slower bar."""
+    cause = classify(summary, min_exposure=min_exposure)
+    if cause == "cost_dominated" and not (summary.best_sr_net_raw is not None and summary.best_sr_net_raw <= 0):
+        return "no_signal"
+    return cause
 
 
 def guarded_cross(summary: BatchSummary, cross: Callable[[], BatchSummary], *, cell: Cell) -> BatchSummary:
@@ -646,6 +723,7 @@ def with_cross(
     space_version: int = 2,
     prior_pairs: frozenset[str] = frozenset(),
     stage1_rule: Stage1Rule = "r0",
+    selection_sr: SelectionSR = "raw",
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
     window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar."""
@@ -673,16 +751,27 @@ def with_cross(
         return summary
     bars = stage1_bars(state.history, prior_s3, x.days)
     bar = bars["r0"]
+    if stage1_rule != "r0" and bars[stage1_rule] > bar:  # review of T1-1: a cumulative N below the fixed N
+        log.warning(
+            "campaign.stage1_rule_stricter_than_r0",
+            rule=stage1_rule,
+            n_r0=pooled_n(state.history, prior_s3),
+            fixed_n=STAGE1_FIXED_N[stage1_rule],
+        )
+    residual = selection_sr == "residual"
+    cross_sr, pooled_sr = (x.cross_sr_resid, x.pooled_sr_resid) if residual else (x.cross_sr, x.pooled_sr)
     out = replace(
         summary,
-        cross_sr=x.cross_sr,
-        pooled_sr=x.pooled_sr,
+        cross_sr=cross_sr,
+        pooled_sr=pooled_sr,
         pooled_threshold=bars[stage1_rule],
         cross_trial_id=x.trial_id,
         pooled_days=x.days,
-        pooled_p=None if x.pooled_sr is None else 1.0 - NormalDist().cdf(x.pooled_sr * math.sqrt(x.days)),
+        pooled_p=None if pooled_sr is None else 1.0 - NormalDist().cdf(pooled_sr * math.sqrt(x.days)),
         bar_r1=bars["r1"],
         bar_r2=bars["r2"],
+        cross_sr_raw=x.cross_sr if residual else None,
+        pooled_sr_raw=x.pooled_sr if residual else None,
     )
     if n_rule == "raw":
         return out
@@ -695,7 +784,7 @@ def with_cross(
         pooled_threshold=expected_max_sr(n, 1.0 / max(x.days, 1)),
         pooled_threshold_raw=bar,
         cell_judged=judged + 1,
-        not_cell_best=best is not None and x.pooled_sr is not None and x.pooled_sr <= best,
+        not_cell_best=best is not None and pooled_sr is not None and pooled_sr <= best,
     )
 
 

@@ -60,6 +60,9 @@ class SearchBudget:
     # v2.2 B5 (D5): the top-S3 slots go only to S2 survivors with mean gross exposure >= this (ADR-042 needs 5 %
     # for a verdict, so a nearly-flat strategy would only spend an S3 and later a refused query); 0 = off
     min_s3_exposure: float = 0.0
+    # ADR-057 (T1-3): the metric the S2 survivors are ordered by for the top-S3 slots ("sr_residual_daily": the
+    # residual SR against the universe's equal-weight market)
+    sr_metric: str = "sr_daily"
     time_budget_s: float | None = None  # predicted S1 time budget; shrinks s1_count when the cost model is known
     memory_limit_mb: float = 2_048.0
 
@@ -191,8 +194,8 @@ def _exposure(metrics: dict[str, object]) -> float:
     return float(value) if isinstance(value, int | float) and value == value else 0.0
 
 
-def _sr(metrics: Mapping[str, object]) -> float:
-    v = metrics.get("sr_daily")
+def _sr(metrics: Mapping[str, object], key: str = "sr_daily") -> float:
+    v = metrics.get(key)
     return float(v) if isinstance(v, int | float) and math.isfinite(float(v)) else -math.inf
 
 
@@ -294,7 +297,8 @@ def run_family_search(
     if confirmation is not None and budget.s3_top > 0:
         t3 = time.perf_counter()
         done = sorted(
-            (s for s in s2 if s.outcome.status == "done"), key=lambda s: (-_sr(s.outcome.metrics), s.outcome.trial_id)
+            (s for s in s2 if s.outcome.status == "done"),
+            key=lambda s: (-_sr(s.outcome.metrics, budget.sr_metric), s.outcome.trial_id),
         )
         s3cfg = s3_config or RunConfig(engine="event", seed=seed)
         if budget.min_s3_exposure > 0:
@@ -337,7 +341,9 @@ def run_family_search(
         result.predicted = predicted_costs(ledger, cost_model, fold=fold, s1=scored, s2=s2, after_trial_id=first_new)
     if bandit is not None:
         tv = time.perf_counter()
-        result.validation = _reward_run(ledger, s2, reward_panel, catalog, s2cfg, fold=fold, origin=origin)
+        result.validation = _reward_run(
+            ledger, s2, reward_panel, catalog, s2cfg, fold=fold, origin=origin, sr_metric=budget.sr_metric
+        )
         cost["val"] = time.perf_counter() - tv
         result.reward = batch_reward(result, sum(cost.get(k, 0.0) for k in result.reward_cost_stages))
         bandit.update(family, result.reward)
@@ -463,11 +469,13 @@ def _reward_run(
     *,
     fold: str | None,
     origin: TrialOrigin | None,
+    sr_metric: str = "sr_daily",
 ) -> RunOutcome | None:
-    """The best S2 candidate on the reward (validation) part of selection: a trial of its own (stage S2,
-    fold '<fold>:val'), reused on resume."""
+    """The best S2 candidate (by `sr_metric`) on the reward (validation) part of selection: a trial of its own
+    (stage S2, fold '<fold>:val'), reused on resume."""
     done = sorted(
-        (s for s in s2 if s.outcome.status == "done"), key=lambda s: (-_sr(s.outcome.metrics), s.outcome.trial_id)
+        (s for s in s2 if s.outcome.status == "done"),
+        key=lambda s: (-_sr(s.outcome.metrics, sr_metric), s.outcome.trial_id),
     )
     if not done:
         return None

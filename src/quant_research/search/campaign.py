@@ -128,6 +128,13 @@ class BatchSummary:
     pooled_p: float | None = None
     bar_r1: float | None = None
     bar_r2: float | None = None
+    # ADR-057 decision 3 (T1-3): under the residual selection the SR fields above are residual SRs; the raw SRs of
+    # the same S2 / S3 / cross runs and the cause they give (same bar) are kept beside them (None: raw selection)
+    best_sr_net_raw: float | None = None
+    s3_sr_raw: float | None = None
+    cross_sr_raw: float | None = None
+    pooled_sr_raw: float | None = None
+    cause_raw: str | None = None
 
 
 def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_exposure: applied by the runner
@@ -478,6 +485,12 @@ def _summary_json(s: BatchSummary) -> dict[str, object]:
         out["pooled_p"] = s.pooled_p
         out["bar_r1"] = s.bar_r1
         out["bar_r2"] = s.bar_r2
+    if s.best_sr_net_raw is not None or s.cause_raw is not None:  # residual selection only
+        out["best_sr_net_raw"] = s.best_sr_net_raw
+        out["s3_sr_raw"] = s.s3_sr_raw
+        out["cross_sr_raw"] = s.cross_sr_raw
+        out["pooled_sr_raw"] = s.pooled_sr_raw
+        out["cause_raw"] = s.cause_raw
     return out
 
 
@@ -532,6 +545,11 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
         pooled_p=number("pooled_p"),
         bar_r1=number("bar_r1"),
         bar_r2=number("bar_r2"),
+        best_sr_net_raw=number("best_sr_net_raw"),
+        s3_sr_raw=number("s3_sr_raw"),
+        cross_sr_raw=number("cross_sr_raw"),
+        pooled_sr_raw=number("pooled_sr_raw"),
+        cause_raw=None if raw.get("cause_raw") is None else str(raw.get("cause_raw")),
     )
 
 
