@@ -725,3 +725,13 @@
 - ADR-064(결정 10건과 v3.1, 채택), ADR-제안-G(제안).
 - 함께 처리: `.gitignore`에 `*.env`·`secrets/`, `log.py` `show_locals` 기본 False(테스트 먼저), `CLAUDE.md` Gotchas 정리(옛 수집기·일회성 줄은 `docs/operations.md` 22절로).
 - 다음: ④ D2 공동 달력 등록(기한 2026-12-31), ⑤ T1·D4 설계.
+
+# D2 공동 달력 등록 (`docs/plans/2026-12-04-d2-calendar.md`, task `d2cal`)
+## 상태: **구현·테스트 / catalog.db 등록은 dry-run 사용자 승인 대기 / D1 S4U 실행은 사용자** (2026-12-04)
+- ADR-065(공동 달력, ADR-제안-A 채택), ADR-066(T0 블록 전용 공간, A3 채택, 구현은 이후), ADR-제안-G 채택. A2(블록 합산)는 제안 그대로.
+- 코드: `catalog/calendar.py`(블록 계산, `plan_registration(catalog, datasets)`, 백업·해시·질의 확인), `tools/register_joint_calendar.py`(dry-run 기본). 벌크 epoch 3 + T0 epoch 2, 29행·690행, 600 holdout일 도달 2029-06-25.
+- 테스트: 블록 표·경계, 기존 행 해시 불변, 재실행 무변화, 질의가 있으면 거부, holdout·엠바고 읽기 거부(hypothesis 속성 테스트).
+- 다음 단계:
+  - **T1 입력:** 검증기는 holdout을 코드 상수(`validator/process.py` `EPOCH2_WINDOWS`, `EPOCH = 2`)로 가지므로 이번 등록은 블록 예약이다. 검증기가 J 블록을 쓰려면 T1 구현에서 코드 변경이 필요하다(블록 합산은 M3 합성 보정 뒤, ADR-제안-A2).
+  - **ADR-063 확정 때:** 같은 calendar 함수로 확장 데이터셋을 epoch 2 다음 epoch 3(공동 달력)까지 함께 등록한다.
+  - T0 블록 전용 공간(ADR-066) 구현과 사전 등록.
