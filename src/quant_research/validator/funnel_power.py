@@ -897,6 +897,119 @@ class NullHits:
         return self.reps > 0 and wilson(self.validated_reps / self.reps, self.reps)[1] <= NULL_UPPER
 
 
+@dataclass(frozen=True, slots=True)
+class M1Kind:
+    """One registered M1 run (T1 design §F.1). `confirm`: confirmation length factor (2 = the x2 switch);
+    `selection_sr`: the campaign's selection (ADR-057); every M1 market is prefix-stable (§F.2)."""
+
+    zs: tuple[float, ...]
+    confirm: int = 1
+    selection_sr: str = "raw"
+    prefix_stable: bool = True
+    # what `rule_candidates` assumes of the runner: its cause is R0's (raw N, the ADR-049 bar)
+    n_rule: str = "raw"
+    stage1_rule: str = "r0"
+
+
+M1_SEED = 59  # T1 design §F.1: a new seed after ADR-062's 58
+M1_REPS = 43  # signal replications per condition (ADR-060 size)
+M1_NULL_REPS = 222  # null replications per family: 4 x 222 = 888 null batches (T1 design §B.3, decision 11)
+M1_KINDS: dict[str, M1Kind] = {
+    "m1a": M1Kind(zs=(2.0, 3.0, 4.0)),  # rules R0..R2 re-scored on the same rows, the z power curve
+    "m1b": M1Kind(zs=(3.0,), confirm=2),  # confirmation x2
+    "m1c": M1Kind(zs=(3.0,), selection_sr="residual"),  # residual SR selection
+}
+M1_RULES = ("r0", "r1", "r2")
+_BARS = {"r1": "bar_r1", "r2": "bar_r2"}
+
+
+def rule_candidates(summary: Mapping[str, object], cause: str) -> dict[str, bool]:
+    """Whether the batch is a stage-1 candidate under each rule (T1 design §B). The runner judged R0 (`cause`);
+    R1 / R2 relax only the pooled bar, so a batch below R0's bar passes them iff it reached the pooled comparison
+    (cause candidate or below_bar with a positive cross SR) and its pooled SR clears their bar. The runner must
+    have judged with n_rule raw and stage1_rule r0 (the M1 kinds): a cell-rule row is refused."""
+    if summary.get("pooled_threshold_raw") is not None or summary.get("cell_judged") is not None:
+        raise ValueError("rule_candidates needs a raw-N runner: this row was judged under the cell rule")
+    out = {"r0": cause == "candidate"}
+    pooled = summary.get("pooled_sr")
+    reached = (
+        cause in ("candidate", "below_bar")
+        and _positive(summary.get("cross_sr"))
+        and summary.get("not_cell_best") is not True
+    )
+    for rule, key in _BARS.items():
+        bar = summary.get(key)
+        out[rule] = (
+            reached and isinstance(pooled, int | float) and isinstance(bar, int | float) and float(pooled) > float(bar)
+        )
+    return out
+
+
+def loose_candidate(summary: Mapping[str, object], cause: str) -> bool:
+    """T1 design §F.2-1: the harness runs the validator on every batch some rule passes."""
+    return any(rule_candidates(summary, cause).values())
+
+
+def m1_fields(
+    summary: Mapping[str, object],
+    cause: str,
+    *,
+    validated_loose: bool | None,
+    insufficient_loose: bool = False,
+    reasons_loose: Sequence[str] = (),
+    s3_sr_gross: float | None = None,
+    holdout_kurtosis: float | None = None,
+    crash_days: int | None = None,
+) -> dict[str, object]:
+    """The M1 columns of a row (T1 design §F.2-2..4): pooled days and p, the fixed-N bars, every rule's verdict,
+    the validator verdict of a loose candidate (with its insufficient flag and reasons), the S3 SR before costs
+    (improvement 5) and the holdout's kurtosis and resampled crash days (improvement 4)."""
+    return {
+        "pooled_days": summary.get("pooled_days"),
+        "pooled_p": summary.get("pooled_p"),
+        "bar_r1": summary.get("bar_r1"),
+        "bar_r2": summary.get("bar_r2"),
+        "rule_candidates": rule_candidates(summary, cause),
+        "validated_loose": validated_loose,
+        "insufficient_loose": insufficient_loose,
+        "reasons_loose": list(reasons_loose),
+        "s3_sr_gross": s3_sr_gross,
+        "holdout_kurtosis": holdout_kurtosis,
+        "crash_days": crash_days,
+    }
+
+
+def rescore(rows: Sequence[Mapping[str, object]], rule: str) -> list[dict[str, object]]:
+    """The rows as `rule` would have judged them (T1 design §B.2): candidate per `rule_candidates`, validated by
+    the verdict the harness took for every loose candidate. R0 leaves a row as it was."""
+    if rule not in M1_RULES:
+        raise ValueError(f"unknown stage-1 rule {rule!r}; one of {M1_RULES}")
+    out: list[dict[str, object]] = []
+    for row in rows:
+        flags = row.get("rule_candidates")
+        if not isinstance(flags, Mapping):
+            raise ValueError("a row without rule_candidates (not an M1 row) cannot be re-scored")
+        new = dict(row)
+        if rule != "r0":
+            candidate = cast(Mapping[str, bool], flags).get(rule) is True
+            validated = candidate and row.get("validated_loose") is True
+            st = dict(cast(Mapping[str, bool], row["stages"]))
+            st["candidate"], st["validated"] = candidate, validated
+            new["stages"] = st
+            new["validated"] = validated if candidate else None
+            # the verdict's other columns follow it (review of step 5): the loose verdict's, or none at all
+            reasons = list(cast(Sequence[str], row.get("reasons_loose", []))) if candidate else []
+            new["insufficient"] = candidate and row.get("insufficient_loose") is True
+            new["reasons"] = reasons
+            new["lag_stress_failed"] = any("stress lag" in r for r in reasons)
+            if candidate:
+                new["cause"] = "candidate"
+            elif row.get("cause") == "candidate":
+                new["cause"] = "below_bar"
+        out.append(new)
+    return out
+
+
 def expected_false(batches: int, candidates: int) -> float:
     """v2.5 P11: the false candidates a run of `batches` null batches can produce at the Wilson 95 % upper bound
     of the observed per-batch rate (read against the validator's k)."""

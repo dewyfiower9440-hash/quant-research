@@ -70,8 +70,13 @@ class SyntheticSpec:
     block_len: int = 24  # hours per block
     null: NullKind = "bootstrap"
     hours: int | None = None
+    # T1 design §F.2 (M1b): every random stream is drawn step by step from its own generator, so a longer market
+    # starts with the shorter one of the same seed. Off by default: the ADR-056..062 markets stay what they were.
+    prefix_stable: bool = False
 
     def __post_init__(self) -> None:
+        if self.prefix_stable and self.null == "permute":
+            raise ValueError("prefix_stable has no permute mode (a permutation depends on the whole length)")
         if self.null not in get_args(NullKind):
             raise ValueError(f"unknown null {self.null!r}; one of {get_args(NullKind)}")
         if self.alpha not in get_args(Alpha):
@@ -93,6 +98,22 @@ def _bootstrap_path(source: int, length: int, block_len: int, rng: np.random.Gen
     for t in range(length):
         idx[t] = starts[t] if new_block[t] else (idx[t - 1] + 1) % source
     return idx
+
+
+def _stable_bootstrap_path(source: int, length: int, block_len: int, rng: np.random.Generator) -> NDArray[np.int64]:
+    """`_bootstrap_path` drawn step by step (a start and a block test per step), so the first k indices do not
+    depend on `length`."""
+    idx = np.empty(length, dtype=np.int64)
+    for t in range(length):
+        start = int(rng.integers(0, source))
+        new = t == 0 or float(rng.random()) < 1.0 / block_len
+        idx[t] = start if new else (idx[t - 1] + 1) % source
+    return idx
+
+
+def _streams(rng: np.random.Generator, n: int) -> list[np.random.Generator]:
+    """n generators of their own from a fixed number of draws (independent of any length)."""
+    return [np.random.default_rng(int(s)) for s in rng.integers(0, 2**63 - 1, size=n)]
 
 
 def _permutation_path(source: int, length: int, block_len: int, rng: np.random.Generator) -> NDArray[np.int64]:
@@ -238,19 +259,22 @@ def synthetic_returns(closes: F64, spec: SyntheticSpec, rng: np.random.Generator
     rets = rets - rets.mean(axis=0)
     source = rets.shape[0]
     t = source if spec.hours is None else spec.hours - 1
+    path_rng, sign_rng, pick_rng = _streams(rng, 3) if spec.prefix_stable else (rng, rng, rng)
     if spec.null == "permute":
         idx = _permutation_path(source, t, spec.block_len, rng)
+    elif spec.prefix_stable:
+        idx = _stable_bootstrap_path(source, t, spec.block_len, path_rng)
     elif spec.hours is None and spec.null == "bootstrap":
         idx = stationary_bootstrap_indices(source, spec.block_len, 1, rng)[0]  # the v2.1 path, unchanged
     else:
         idx = _bootstrap_path(source, t, spec.block_len, rng)
     out = rets[idx].copy()
     if spec.null == "signflip":
-        signs = np.where(rng.random(t // spec.block_len + 1) < 0.5, -1.0, 1.0)
+        signs = np.where(sign_rng.random(t // spec.block_len + 1) < 0.5, -1.0, 1.0)
         out *= np.repeat(signs, spec.block_len)[:t, None]
     out = np.log1p(np.maximum(out, -0.99))  # back to log returns (a -100 % hour cannot exist)
     if spec.alpha == "random" and spec.strength:
-        picks = rng.integers(0, 5, size=t)  # a random fifth of the hours carries a drift
+        picks = pick_rng.integers(0, 5, size=t)  # a random fifth of the hours carries a drift
         hours = np.equal(picks, 0)
         out[hours] += spec.strength
     elif spec.alpha == "mechanism" and spec.strength:
@@ -269,7 +293,12 @@ FUNDING_INTERVAL_HOURS = 8
 
 
 def null_inputs(
-    symbols: Sequence[str], grid: NDArray[np.int64], timeframe_ns: int, rng: np.random.Generator
+    symbols: Sequence[str],
+    grid: NDArray[np.int64],
+    timeframe_ns: int,
+    rng: np.random.Generator,
+    *,
+    prefix_stable: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """(premium bars, funding settlements) drawn independently of the returns: a slowly moving premium level per
     symbol (AR(1) noise) and an 8-hourly funding rate (its own AR(1) noise). They let a v3 campaign (ADR-052:
@@ -279,8 +308,11 @@ def null_inputs(
     premium: list[pl.DataFrame] = []
     funding: list[pl.DataFrame] = []
     every = FUNDING_INTERVAL_HOURS * HOUR_NS // timeframe_ns
-    for s in symbols:
-        shocks = rng.standard_normal(n)
+    # prefix_stable (T1 design §F.2): two streams of its own per symbol, so a longer grid starts the same
+    streams = _streams(rng, 2 * len(symbols)) if prefix_stable else [rng] * (2 * len(symbols))
+    for j, s in enumerate(symbols):
+        shock_rng, noise_rng = streams[2 * j], streams[2 * j + 1]
+        shocks = shock_rng.standard_normal(n)
         level = np.zeros(n)
         for k in range(1, n):  # AR(1), half-life about a day of hourly bars
             level[k] = 0.97 * level[k - 1] + 0.00005 * shocks[k]
@@ -299,7 +331,7 @@ def null_inputs(
         )
         at = grid[:: max(1, int(every))]
         rate = np.zeros(len(at))
-        noise = rng.standard_normal(len(at))
+        noise = noise_rng.standard_normal(len(at))
         for k in range(1, len(at)):
             rate[k] = 0.8 * rate[k - 1] + 0.00005 * noise[k]
         funding.append(
@@ -384,7 +416,11 @@ def synthetic_panel(
     lat = base.config.latency_ns if latency_ns is None else latency_ns
     cfg = PanelConfig(tf, decision_delay_ns=0, latency_ns=lat)
     decisions = decision_grid(int(grid[0]), int(grid[-1]), cfg)
-    premium, funding = null_inputs(symbols, grid, tf, np.random.default_rng([seed, 1])) if inputs else (None, None)
+    premium, funding = (
+        null_inputs(symbols, grid, tf, np.random.default_rng([seed, 1]), prefix_stable=spec.prefix_stable)
+        if inputs
+        else (None, None)
+    )
     frame = assemble(decisions, symbols, minutes, cfg, premium=premium, funding=funding).with_columns(
         # one synthetic bar per hour by construction: every execution interval is complete
         pl.lit(True).alias("complete"),
@@ -392,6 +428,8 @@ def synthetic_panel(
     )
     # the synthetic spec is part of the data identity (a reused S1 result must come from the same market)
     tag = f"synthetic:{spec.alpha}:{spec.strength}:{spec.block_len}:{spec.null}:{spec.hours}"
+    if spec.prefix_stable:  # another market for the same seed: never the cached result of the default one
+        tag += ":prefix-stable"
     if quote_volume is not None:  # another market for the cost model: never the cached result of the old one
         volumes = ",".join(f"{s}={float(quote_volume[s])!r}" for s in symbols)
         tag += f":qv{zlib.crc32(volumes.encode('utf-8')):08x}"
