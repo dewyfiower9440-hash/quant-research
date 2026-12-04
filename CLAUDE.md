@@ -73,6 +73,9 @@ Stack: Python (uv)
 - Joint calendar (ADR-065, registered once 2026-12-04, `docs/measurements/2026-12-04-d2-calendar-registration.md`): bulk epoch 3
   + T0 epoch 2, R30/H60 to 600 holdout days (2029-06-25); `catalog/calendar.py` `plan_registration(catalog, datasets)` also
   chains the ADR-063 datasets later. The validator still holds epoch-2 constants (T1 change). D1 S4U: `docs/operations.md` 23
+- T1 / D4 designs (confirmed 2026-12-04, next to implement): `docs/plans/2026-12-04-t1-design.md` (stage-1 R0~R2, stage 2 =
+  1-week mock + 60-day shadow on research-block days only, R0 candidates query directly, M1a..M3 separately) and
+  `docs/plans/2026-12-04-d4-design.md` (costs from research windows only: bookTicker bulk lies inside H_hist, unusable)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
