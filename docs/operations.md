@@ -330,3 +330,38 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 - The scaffold refuses a non-empty target and deleting the workspace dir is blocked by a safety check → move existing files aside, scaffold into the empty dir, move them back (2026-11-08)
 - `Stop-ScheduledTask qr-collector-supervisor` alone is undone within seconds by the task's restart settings → `Disable-ScheduledTask` first; re-registering with `-Force` re-enables it (2026-11-19)
 - A 0-byte `run/ws.heartbeat.json` left by a crash made every ws restart die for 7 days with only one toast (F-017) → after any collector redeploy check `logs/supervisor.log` for repeating `child_exited` (2026-11-19)
+
+## 23. D1: T0 수집기 S4U 재등록과 전원·덮개 확인 (2026-12-04, ADR-제안-G 채택, 기한 2026-12-31)
+v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 방전, BSOD 뒤 자동 재시작 꺼짐)와 "로그온해야 시작하는 수집기 작업"이 겹친 결과다. 수집기를 로그온과 상관없이(S4U) 부팅 때 시작하게 바꾸고, 전원·덮개 설정을 확인한다. **수집기가 재시작되므로 사용자가 측정·커밋이 없는 시간에 관리자 PowerShell에서 실행한다.** S4U에서 pythonw·네트워크가 정상인지는 미확인이라 4번으로 확인한다.
+
+1. 현재 상태 기록(되돌릴 때 비교용)
+   ```powershell
+   Get-ScheduledTask qr-collector-supervisor | Select-Object TaskName, State, @{n='LogonType';e={$_.Principal.LogonType}}
+   (Get-ScheduledTask qr-collector-supervisor).Triggers | Select-Object CimClass, Enabled
+   Get-ScheduledTaskInfo qr-collector-supervisor | Select-Object LastRunTime, LastTaskResult
+   ```
+2. 미리 보기(아무것도 바꾸지 않음): `cd C:\dev\auto\code; .\tools\register_collector_task.ps1 -S4U -WhatIf` → `logon mode: S4U ...`와 `Register S4U scheduled task (admin)`이 나오면 된다.
+3. 재등록(수집기 재시작). `Stop-ScheduledTask`만으로는 재시작 설정 때문에 몇 초 안에 다시 뜨므로 먼저 끈다(22절).
+   ```powershell
+   Disable-ScheduledTask qr-collector-supervisor
+   Stop-ScheduledTask qr-collector-supervisor
+   Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object CommandLine -Match 'quant_research.capture.run' | Select-Object ProcessId, CommandLine
+   # 위 목록이 비어 있지 않으면 Stop-Process -Id <ProcessId> 로 끝낸 뒤 진행
+   .\tools\register_collector_task.ps1 -S4U          # -Force 등록이라 작업이 다시 켜진다
+   Start-ScheduledTask qr-collector-supervisor
+   ```
+4. 확인
+   - `Get-ScheduledTask qr-collector-supervisor | Select-Object State, @{n='LogonType';e={$_.Principal.LogonType}}` → `Running`, `S4U`.
+   - 1~2분 뒤 `Get-Content C:\dev\qr-data\logs\supervisor.log -Tail 20`: 새 시작 기록이 있고 `child_exited`가 반복되지 않는다. `C:\dev\qr-data\run\`의 heartbeat 파일 시각이 갱신된다.
+   - 로그오프 상태 확인: 재부팅한 뒤 **로그인하지 않고** 10분쯤 두었다가 로그인해서, 그 사이 `supervisor.log`와 raw 세그먼트 파일 시각이 이어지는지 본다(S4U·네트워크 동작 확인).
+5. 전원·덮개 확인(읽기만, 바꾸는 것은 사용자 판단)
+   ```powershell
+   powercfg /a                                                   # 지원하는 절전 상태
+   powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION          # 덮개 닫기 동작(AC/DC 인덱스, 0 = 아무것도 안 함)
+   powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE          # 절전 진입 시간(0 = 사용 안 함)
+   powercfg /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE        # 최대 절전 진입 시간
+   Get-CimInstance Win32_OSRecoveryConfiguration | Select-Object AutoReboot   # BSOD 뒤 자동 재시작(True 권장)
+   ```
+   AC에서 덮개를 닫아도 계속 돌게 하려면(사용자 결정): `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0`, `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0`, `powercfg /setactive SCHEME_CURRENT`. 배터리(DC) 쪽 값은 방전 종료를 막지 못하므로 그대로 둔다. 회사 노트북 정책이 값을 덮어쓰면 그대로 기록한다.
+6. 되돌리기: 3번과 같은 순서에서 `.\tools\register_collector_task.ps1 -S4U` 대신 `.\tools\register_collector_task.ps1 -Rollback`(이것도 관리자 PowerShell에서: 관리자로 등록한 S4U 작업은 일반 권한으로 바꾸지 못할 수 있다. 로그온 + 1분 반복으로 돌아감). 확인은 4번과 같고 LogonType은 `Interactive`.
+7. 결과(LogonType, 첫 실행 로그, powercfg 값)는 `docs/measurements/`에 남기고, ADR-제안-G 재측정(M4) 조건 (1)의 충족으로 기록한다.

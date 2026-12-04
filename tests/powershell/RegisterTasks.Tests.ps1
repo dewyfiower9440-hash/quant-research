@@ -106,6 +106,49 @@ Describe 'register_collector_task.ps1' {
         $r.Output | Should -Match 'build_collector_env'
         $r.Output | Should -Not -Match 'Register per-user scheduled task'
     }
+
+    Context 'logon mode (D1)' {
+        BeforeAll {
+            $script:CollectorEnv = Join-Path $TestDrive 'collector-env-d1'
+            New-Item -ItemType Directory -Path (Join-Path $script:CollectorEnv 'Scripts') -Force | Out-Null
+            New-Item -ItemType File -Path (Join-Path $script:CollectorEnv 'Scripts/pythonw.exe') -Force | Out-Null
+        }
+
+        It 'keeps the logged-on registration by default' {
+            $r = Invoke-RegisterScript -Name 'register_collector_task' -Arguments @('-EnvDir', $script:CollectorEnv)
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'logon mode: Interactive'
+            $r.Output | Should -Not -Match 'S4U'
+        }
+
+        It 'registers an S4U task that starts at boot with -S4U, and changes nothing with -WhatIf' {
+            $r = Invoke-RegisterScript -Name 'register_collector_task' -Arguments @('-EnvDir', $script:CollectorEnv, '-S4U')
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'logon mode: S4U: runs whether or not the user is logged on, starts at boot'
+            $r.Output | Should -Match 'Register S4U scheduled task \(admin\)'
+            $r.Output | Should -Match 'collector interpreter: .*collector-env-d1'
+        }
+
+        It 'puts the logged-on registration back with -Rollback' {
+            $r = Invoke-RegisterScript -Name 'register_collector_task' -Arguments @('-EnvDir', $script:CollectorEnv, '-Rollback')
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'logon mode: rollback to Interactive'
+            $r.Output | Should -Match 'Register per-user scheduled task'
+        }
+
+        It 'refuses -S4U together with -Rollback before registering anything' {
+            $r = Invoke-RegisterScript -Name 'register_collector_task' -Arguments @('-EnvDir', $script:CollectorEnv, '-S4U', '-Rollback')
+            $r.ExitCode | Should -Not -Be 0
+            $r.Output | Should -Match 'cannot be used together'
+            $r.Output | Should -Not -Match 'Register .* scheduled task'
+        }
+
+        It 'checks the collector environment before the S4U registration too' {
+            $r = Invoke-RegisterScript -Name 'register_collector_task' -Arguments @('-EnvDir', (Join-Path $TestDrive 'missing'), '-S4U')
+            $r.ExitCode | Should -Not -Be 0
+            $r.Output | Should -Match 'build_collector_env'
+        }
+    }
 }
 
 Describe 'build_collector_env.ps1' {
