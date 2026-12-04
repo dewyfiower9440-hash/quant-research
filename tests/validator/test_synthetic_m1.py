@@ -27,23 +27,26 @@ def _closes() -> np.ndarray:
 
 
 def _digest(arr: np.ndarray) -> str:
-    return hashlib.sha256(np.ascontiguousarray(arr, dtype="<f8").tobytes()).hexdigest()[:16]
+    """Rounded to 1e-9 before hashing: exp / log1p differ in the last bits between platforms (Windows vs the
+    Linux CI), and the pin is about which draws the market is made of, not about libm."""
+    rounded = np.round(np.asarray(arr, dtype=np.float64), 9) + 0.0  # + 0.0: -0.0 and 0.0 hash alike
+    return hashlib.sha256(np.ascontiguousarray(rounded, dtype="<f8").tobytes()).hexdigest()[:16]
 
 
-# recorded with the code before the prefix_stable mode was added (2026-12-04)
+# recorded with the code before the prefix_stable mode was added (2026-12-04; rounded, see _digest)
 DEFAULT_DIGESTS = {
-    "bootstrap:none": "b4aac8c8a6dcbb4f",
-    "bootstrap:random": "a688d43195369309",
-    "bootstrap:cross": "8f2a75f0cdf7156f",
-    "bootstrap:slow_reversion": "fd08266fc616a43b",
-    "signflip:none": "8d4dff17a186e459",
-    "signflip:random": "3d859988717f65b7",
-    "signflip:cross": "c2217533bcc17663",
-    "signflip:slow_reversion": "f4433fcdf207eba6",
-    "permute:none": "0f5c9324d963e966",
-    "permute:random": "942652cc06fdbdac",
-    "permute:cross": "456b8345c4f66719",
-    "permute:slow_reversion": "79ee8216c1397091",
+    "bootstrap:none": "aba71ad56ef7500f",
+    "bootstrap:random": "d333aee51c1c0475",
+    "bootstrap:cross": "96143c4ab4d7cea6",
+    "bootstrap:slow_reversion": "0a157843d40866c2",
+    "signflip:none": "305bf1ad36bacbaa",
+    "signflip:random": "a653e4aee7f4d46a",
+    "signflip:cross": "1457b91c76aa2a10",
+    "signflip:slow_reversion": "8a3e775e3e4890b2",
+    "permute:none": "7521f4dadeb0fc63",
+    "permute:random": "a5106b7a99b16ab6",
+    "permute:cross": "0d87f7e22985984c",
+    "permute:slow_reversion": "d0e2b3da8db638ec",
 }
 STRENGTHS = {"none": 0.0, "random": 0.001, "cross": 0.002, "slow_reversion": 0.1}
 
@@ -61,7 +64,7 @@ def test_the_default_null_inputs_of_a_seed_are_unchanged() -> None:
     grid = np.arange(40, dtype=np.int64) * H + 10**18
     prem, fund = null_inputs(["A", "B"], grid, H, np.random.default_rng([7, 1]))
     joined = np.concatenate([prem["close"].to_numpy(), fund["last_funding_rate"].to_numpy()])
-    assert _digest(joined) == "36a7fce6139f1a33"
+    assert _digest(joined) == "c1fb07d3abd601cd"
 
 
 @pytest.mark.parametrize("null", ["bootstrap", "signflip"])
