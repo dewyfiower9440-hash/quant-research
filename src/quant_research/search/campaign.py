@@ -121,6 +121,13 @@ class BatchSummary:
     pooled_threshold_raw: float | None = None
     cell_judged: int | None = None
     not_cell_best: bool = False
+    # T1-1 (T1 design §B): set by every cross step since the stage-1 rule switch (None before): the joined daily
+    # returns, the normal-approximation one-sided p of the pooled SR, and the bars of the fixed-N rules R1 / R2
+    # (`pooled_threshold` is the bar of the configured rule; R0's is the ADR-049 one)
+    pooled_days: int | None = None
+    pooled_p: float | None = None
+    bar_r1: float | None = None
+    bar_r2: float | None = None
 
 
 def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_exposure: applied by the runner
@@ -296,8 +303,10 @@ class CampaignState:
     def eligible(self) -> list[str]:
         return [k for k in self.cells if k not in self.retired]
 
-    def next_cell(self, bandit: FamilyBandit, *, seed: int, seq: int) -> Cell | None:
-        """A queued transition target first, else the bandit's pick among eligible cells; None = campaign over."""
+    def next_cell(self, bandit: FamilyBandit, *, seed: int, seq: int, first_pull_all: bool = False) -> Cell | None:
+        """A queued transition target first, else the bandit's pick among eligible cells; None = campaign over.
+        `first_pull_all` (v2.5 N06): while an eligible cell has no batch of its own in this round (undiscounted
+        pulls since its last reopening), the bandit picks among those only."""
         while self.queue:
             key = self.queue[0]
             if key not in self.retired:
@@ -306,6 +315,9 @@ class CampaignState:
         eligible = self.eligible()
         if not eligible:
             return None
+        if first_pull_all:
+            unpulled = [k for k in eligible if self.pulls.get(k, 0) - self.pull_base.get(k, 0) == 0]
+            eligible = unpulled or eligible
         key, _why = bandit.choose(eligible, seed=seed, seq=seq)
         return Cell.parse(key)
 
@@ -461,6 +473,11 @@ def _summary_json(s: BatchSummary) -> dict[str, object]:
         out["pooled_threshold_raw"] = s.pooled_threshold_raw
         out["cell_judged"] = s.cell_judged
         out["not_cell_best"] = s.not_cell_best
+    if s.pooled_days is not None:  # written once a cross step judged (T1-1): older files keep their shape
+        out["pooled_days"] = s.pooled_days
+        out["pooled_p"] = s.pooled_p
+        out["bar_r1"] = s.bar_r1
+        out["bar_r2"] = s.bar_r2
     return out
 
 
@@ -511,6 +528,10 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
         pooled_threshold_raw=number("pooled_threshold_raw"),
         cell_judged=trial("cell_judged"),
         not_cell_best=raw.get("not_cell_best") is True,
+        pooled_days=trial("pooled_days"),
+        pooled_p=number("pooled_p"),
+        bar_r1=number("bar_r1"),
+        bar_r2=number("bar_r2"),
     )
 
 

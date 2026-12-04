@@ -25,6 +25,7 @@ import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from statistics import NormalDist
 from typing import Literal, cast
 
 import numpy as np
@@ -85,6 +86,10 @@ S1_HORIZON_BARS: dict[str, int] = {"1h": 24, "4h": 6, "1d": 5}  # about one day,
 MAX_WARMUP_BARS = 1_200
 Status = Literal["exhausted", "budget", "stopped", "gate", "waiting_data"]
 NRule = Literal["raw", "cell"]
+# T1 design §B.1 (confirmed 2026-12-04): R0 = the ADR-049 bar; R1 / R2 fix the N of the same best-of-N bar (v3.1
+# §5.1 improvement 1). The FDR rules R3 / R4 were left out (an online FDR is stricter than R0 at this N).
+Stage1Rule = Literal["r0", "r1", "r2"]
+STAGE1_FIXED_N: dict[str, int] = {"r1": 110, "r2": 50}
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,12 +116,18 @@ class CampaignConfig:
     # target of ADR-059 (`.../v4`), everything else as in 3
     space_version: int = 2
     n_rule: NRule = "raw"  # ADR-058 re-examination: "cell" counts cell pairs, not every judged S3
+    stage1_rule: Stage1Rule = "r0"  # T1-1: the bar a candidate must clear (R1 / R2: fixed N)
+    first_pull_all: bool = False  # v2.5 N06: every eligible cell of a round gets a batch before any second one
 
     def __post_init__(self) -> None:
         if self.space_version not in (2, 3, 4, 5):  # 5: ADR-061 (`.../v5`)
             raise ValueError(f"space_version must be 2, 3, 4 or 5, got {self.space_version}")
         if self.n_rule not in ("raw", "cell"):
             raise ValueError(f"n_rule must be 'raw' or 'cell', got {self.n_rule!r}")
+        if self.stage1_rule not in ("r0", "r1", "r2"):
+            raise ValueError(f"stage1_rule must be 'r0', 'r1' or 'r2', got {self.stage1_rule!r}")
+        if self.stage1_rule != "r0" and self.n_rule == "cell":
+            raise ValueError("a fixed-N stage1_rule has no cell-rule counterpart: use n_rule 'raw'")
 
     def identity(self) -> dict[str, object]:
         """What defines the batches' proposals and evaluations (a resumed campaign must keep it)."""
@@ -126,6 +137,10 @@ class CampaignConfig:
             out.pop("space_version")
         if self.n_rule == "raw":  # likewise for the campaigns saved before ADR-058 was re-examined
             out.pop("n_rule")
+        if self.stage1_rule == "r0":  # and for those saved before the T1 stage-1 rule switch
+            out.pop("stage1_rule")
+        if not self.first_pull_all:
+            out.pop("first_pull_all")
         return out
 
 
@@ -267,6 +282,14 @@ def pooled_null_threshold(history: Sequence[Mapping[str, object]], prior: Mappin
     """ADR-049 decision 3: expected max daily SR under the null of every S3 judged on the two confirmation splits
     (earlier campaigns included) plus this batch's two (own + cross); variance ~ 1 / pooled days."""
     return expected_max_sr(pooled_n(history, prior), 1.0 / max(days, 1))
+
+
+def stage1_bars(history: Sequence[Mapping[str, object]], prior: Mapping[str, int], days: int) -> dict[str, float]:
+    """T1-1: the pooled bar of every stage-1 rule for the next batch (R0 = `pooled_null_threshold`)."""
+    var = 1.0 / max(days, 1)
+    bars = {"r0": pooled_null_threshold(history, prior, days)}
+    bars.update({rule: expected_max_sr(n, var) for rule, n in STAGE1_FIXED_N.items()})
+    return bars
 
 
 def pooled_n(history: Sequence[Mapping[str, object]], prior: Mapping[str, int]) -> int:
@@ -581,6 +604,7 @@ def run_batch(
                 prior_s3=prior_s3 or {},
                 require_funding=funded,
                 n_rule=config.n_rule,
+                stage1_rule=config.stage1_rule,
                 space_version=config.space_version,
                 prior_pairs=prior_pairs,
             ),
@@ -621,6 +645,7 @@ def with_cross(
     n_rule: NRule = "raw",
     space_version: int = 2,
     prior_pairs: frozenset[str] = frozenset(),
+    stage1_rule: Stage1Rule = "r0",
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
     window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar."""
@@ -646,8 +671,19 @@ def with_cross(
     )
     if x is None:
         return summary
-    bar = pooled_null_threshold(state.history, prior_s3, x.days)
-    out = replace(summary, cross_sr=x.cross_sr, pooled_sr=x.pooled_sr, pooled_threshold=bar, cross_trial_id=x.trial_id)
+    bars = stage1_bars(state.history, prior_s3, x.days)
+    bar = bars["r0"]
+    out = replace(
+        summary,
+        cross_sr=x.cross_sr,
+        pooled_sr=x.pooled_sr,
+        pooled_threshold=bars[stage1_rule],
+        cross_trial_id=x.trial_id,
+        pooled_days=x.days,
+        pooled_p=None if x.pooled_sr is None else 1.0 - NormalDist().cdf(x.pooled_sr * math.sqrt(x.days)),
+        bar_r1=bars["r1"],
+        bar_r2=bars["r2"],
+    )
     if n_rule == "raw":
         return out
     # ADR-058 re-examination: the bar of the distinct pairs, the raw-N bar kept beside it, and only the best
@@ -695,7 +731,7 @@ def run_campaign(
         ok, why = gate()
         if not ok:
             return CampaignOutcome("gate", ran, why)
-        cell = state.next_cell(bandit, seed=config.seed, seq=len(state.history))
+        cell = state.next_cell(bandit, seed=config.seed, seq=len(state.history), first_pull_all=config.first_pull_all)
         if cell is None:
             if rounds is None:
                 return CampaignOutcome("exhausted", ran, "no eligible cell")

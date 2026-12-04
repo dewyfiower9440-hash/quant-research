@@ -22,6 +22,18 @@ from quant_research.strategy.spec import Node, StrategySpec
 REFERENCE_SYMBOL = "BTCUSDT"  # ADR-055: the asset whose own past defines the market regime
 
 
+def _reads_reference(arg: Arg | None) -> bool:
+    if not isinstance(arg, Node):
+        return False
+    return arg.op == "ref_quantile" or any(_reads_reference(a) for a in arg.args)
+
+
+def uses_reference(spec: StrategySpec) -> bool:
+    """v2.5 P15: whether a tree of the spec reads the reference asset (a regime gate, ADR-055). Without that
+    asset in the panel the gate is never open and the run would silently hold nothing."""
+    return any(_reads_reference(tree) for tree in expanded_trees(spec).values())
+
+
 class CompileError(ValueError):
     """An expression that cannot be evaluated (unresolved reference or unknown operator: S0 should catch)."""
 

@@ -379,3 +379,26 @@ def test_a_cell_closed_while_its_tier_downloads_reopens_when_the_tier_is_done() 
     assert plan.reopened == (cell.key,)
     state.start_round(plan, visible_coverage(found, frozenset()))
     assert state.pull_base[cell.key] == 2 and cell.key in state.eligible()  # three new pulls on the full data
+
+
+def test_first_pull_all_gives_every_cell_one_batch_before_any_second_one() -> None:
+    """v2.5 N06: c2 pulled 11 of 26 cells. A discounted `min_pulls` does not fix it (every update discounts the
+    pulls below 1 again), so the rule counts the undiscounted pulls of the round."""
+    cells = [Cell(f, "1d", 100, "w2") for f in ("trend", "momentum", "low_vol", "mean_reversion")]
+    state = CampaignState.new("run", cells, max_pulls=3)
+    bandit = FamilyBandit(tuple(c.key for c in state.all_cells()), BanditPrior(min_pulls=0.0))
+    favourite = cells[0].key
+    for _ in range(20):  # the bandit has learnt to prefer one cell
+        bandit.update(favourite, 1.0)
+    picked: list[str] = []
+    for seq in range(len(cells)):
+        cell = state.next_cell(bandit, seed=3, seq=seq, first_pull_all=True)
+        assert cell is not None
+        picked.append(cell.key)
+        state.record(cell, "sparse", _summary(s2_exposed=0, best_sr_net=None), reward=0.0)
+    assert sorted(picked) == sorted(c.key for c in cells)  # each once, the favourite included
+    plain = CampaignState.new("run", cells, max_pulls=3)
+    first = plain.next_cell(bandit, seed=3, seq=0)
+    plain.record(first or cells[0], "sparse", _summary(s2_exposed=0, best_sr_net=None), reward=0.0)
+    again = [plain.next_cell(bandit, seed=3, seq=s) for s in range(1, 6)]
+    assert any(c is not None and c.key == favourite for c in again)  # without the rule the bandit may repeat

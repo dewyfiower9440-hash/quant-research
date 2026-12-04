@@ -171,3 +171,13 @@ def test_a_gated_strategy_holds_nothing_while_the_gate_is_closed() -> None:
     opened = compile_spec(build_point(REGIME_SPACES[name], _point(name, "vol_not_high")), panel).frame
     late = opened.filter(pl.col("decision_ns") >= n - 20)
     assert set(late["long"].to_list()) <= {True, False}  # a gate that can open leaves the rule's own entries
+
+
+def test_a_gated_spec_is_known_to_need_the_reference_asset() -> None:
+    """v2.5 P15: a spec whose gate reads the reference asset is recognised, a plain one is not."""
+    from quant_research.strategy.compile import uses_reference
+    from quant_research.strategy.templates import templates
+
+    gated = build_point(REGIME_SPACES["momentum~regime@1h/v3"], _point("momentum~regime@1h/v3", "trend_up"))
+    assert uses_reference(gated)
+    assert not any(uses_reference(spec) for spec in templates().values())

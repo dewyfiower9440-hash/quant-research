@@ -30,7 +30,7 @@ from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import Stage, TrialHandle, TrialLedger, TrialOrigin
 from quant_research.search.archive import exposure_metrics, probe_vector
 from quant_research.strategy.canonical import spec_hash
-from quant_research.strategy.compile import compile_spec
+from quant_research.strategy.compile import REFERENCE_SYMBOL, compile_spec, uses_reference
 from quant_research.strategy.ops import OPS
 from quant_research.strategy.s0 import check
 from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
@@ -198,6 +198,9 @@ def _evaluate(
         trial.reject(
             f"timeframe: the spec is {spec.timeframe} but the panel bars are {panel.config.timeframe_ns // 10**9} s"
         )
+        return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
+    if uses_reference(spec) and REFERENCE_SYMBOL not in set(frame["symbol"].unique().to_list()):
+        trial.reject(f"reference: the spec's regime gate reads {REFERENCE_SYMBOL}, which the panel does not hold")
         return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
     if spec.universe.selector == "pit_top_liquidity":
         frame = select_top_liquidity(frame, spec.universe.n)

@@ -96,12 +96,17 @@ def run_s1(
         signal = expanded_trees(spec)["signal"]
         feature = json.dumps(None if signal is None else canonical_tree(signal), sort_keys=True)
         with ledger.evaluate(key, cand.spec_hash, "S1", fold=fold, origin=origin) as trial:
+            # v2.5 R06: what was read is known before the evaluation, so a failed trial keeps it too
+            read = {
+                "window": panel_window(panel),  # the reuse key with data_version (resume)
+                "rows": panel.frame.height,  # cost model inputs (search.cost_model)
+            }
+            trial.metrics = dict(read)
             result = evaluate_s1(spec, panel, cfg)
             trial.metrics = {
                 **result.metrics(),
                 "point": point_json(cand.point),
-                "window": panel_window(panel),  # the reuse key with data_version (resume)
-                "rows": panel.frame.height,  # cost model inputs (search.cost_model)
+                **read,
                 "ops": spec_ops(spec),
             }
             ledger.store.conn.execute(

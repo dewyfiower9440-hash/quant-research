@@ -15,7 +15,7 @@ from quant_research.research.ledger import TrialLedger
 from quant_research.research.store import ResearchStore
 from quant_research.search.s0_stage import run_s0
 from quant_research.search.s1 import S1Config
-from quant_research.search.s1_stage import run_s1
+from quant_research.search.s1_stage import panel_window, run_s1
 from quant_research.strategy.space import SPACES, generate
 
 M = 60 * 10**9
@@ -96,3 +96,15 @@ def test_a_failing_evaluation_is_a_failed_trial_without_a_feature_row(ledger: Tr
         run_s1(ledger, s0.accepted, broken, CONFIG, S1Config(horizon_bars=2))
     assert _rows(ledger, "select status from trial where stage = 'S1'") == [("failed",)]
     assert _rows(ledger, "select count(*) from feature_eval") == [(0,)]
+
+
+def test_a_failed_s1_still_records_the_window_it_read(ledger: TrialLedger, panel: Panel) -> None:
+    """v2.5 R06: 7,952 early S1 trials have no window, so their seal could not be checked; the window is now
+    written before the evaluation, so a failed one keeps it too."""
+    s0 = run_s0(ledger, generate(SPACES["momentum"], seed=6, count=2), CONFIG)
+    broken = Panel(panel.frame.drop("exec_open"), panel.funding, panel.files, panel.config)
+    with pytest.raises(pl.exceptions.ColumnNotFoundError):
+        run_s1(ledger, s0.accepted, broken, CONFIG, S1Config(horizon_bars=2))
+    [(raw,)] = _rows(ledger, "select metrics_json from trial where stage = 'S1' and status = 'failed'")
+    metrics = json.loads(str(raw))
+    assert metrics["window"] == panel_window(broken) and metrics["rows"] == broken.frame.height

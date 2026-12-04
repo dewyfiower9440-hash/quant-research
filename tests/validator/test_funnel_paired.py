@@ -396,3 +396,19 @@ def test_the_median_quote_volume_of_a_panel_is_what_the_synthetic_market_takes()
     assert synthetic_panel(base, spec, seed=1, quote_volume=volumes).frame["quote_volume"].min() == min(
         volumes.values()
     )
+
+
+def test_the_null_report_states_the_expected_false_candidates_beside_k() -> None:
+    """v2.5 P11: a per-batch upper bound alone hides the count a run can produce; the report also gives the
+    expected false candidates (batches x the batch upper bound) and the validator's k to read it against."""
+    from quant_research.validator.funnel_power import expected_false
+    from quant_research.validator.null_pipeline import wilson
+
+    assert expected_false(444, 0) == pytest.approx(444 * wilson(0.0, 444)[1])
+    assert expected_false(888, 3) == pytest.approx(888 * wilson(3 / 888, 888)[1])
+    assert expected_false(0, 0) == 0.0
+    text = render_paired(
+        _run("v0p", null_candidate={4}), _run("v1"), start_n={"w2": 1}, strengths={}, seconds_per_batch={}
+    )
+    assert f"기대 거짓 후보 수(배치 x 배치 상한) V0' {expected_false(444, 1):.1f}" in text
+    assert "k = 20" in text

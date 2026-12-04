@@ -288,3 +288,22 @@ def test_the_portfolio_volatility_target_never_reads_a_later_bar(panel: Panel) -
     part, _ = _targets(spec, short)
     assert (part != 0).any()  # precondition: there are weights before the cut
     np.testing.assert_allclose(part, full[: part.shape[0]], rtol=1e-12, atol=1e-15)
+
+
+def test_a_gated_spec_is_rejected_when_the_panel_lacks_the_reference_asset(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """v2.5 P15: without the reference asset the gate is never open, so the run would silently hold nothing;
+    it is rejected instead, and recorded."""
+    from quant_research.strategy.compile import REFERENCE_SYMBOL
+    from quant_research.strategy.space import REGIME_SPACES, Point, build_point
+
+    catalog, ledger = env
+    assert REFERENCE_SYMBOL not in set(panel.frame["symbol"].to_list())  # precondition
+    space = REGIME_SPACES["momentum~regime@1h/v3"]
+    params = {a.name: a.values()[0] for a in space.params}
+    struct = {a.name: a.choices[0] for a in space.struct} | {"regime_gate": "trend_up", "smooth": 0}
+    spec = build_point(space, Point.of(space.family, params, struct))
+    out = run_backtest(spec, panel, catalog, ledger, RunConfig(engine="event"))
+    assert out.status == "rejected"
+    assert out.reason is not None and "reference" in out.reason

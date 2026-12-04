@@ -897,6 +897,14 @@ class NullHits:
         return self.reps > 0 and wilson(self.validated_reps / self.reps, self.reps)[1] <= NULL_UPPER
 
 
+def expected_false(batches: int, candidates: int) -> float:
+    """v2.5 P11: the false candidates a run of `batches` null batches can produce at the Wilson 95 % upper bound
+    of the observed per-batch rate (read against the validator's k)."""
+    if batches <= 0:
+        return 0.0
+    return batches * wilson(candidates / batches, batches)[1]
+
+
 def null_hits(rows: Sequence[Mapping[str, object]], families: Sequence[str] | None = None) -> NullHits:
     """The null of one run, by replication (the cells of a replication share its markets) and by batch."""
     cand: dict[int, bool] = {}
@@ -1039,6 +1047,13 @@ def render_paired(
             f"{upper[1]:.3f} | {'충족' if h.trusted else '불충족'} | {h.batches} | {h.candidate_batches} | "
             f"{h.validated_batches} |"
         )
+    whole = {"V0'": null_hits(v0p), "V1": null_hits(v1)}
+    lines += [
+        "",
+        "- 기대 거짓 후보 수(배치 x 배치 상한) "
+        + ", ".join(f"{n} {expected_false(h.batches, h.candidate_batches):.1f}" for n, h in whole.items())
+        + f" — 검증기 질의 예산 k = {DecisionRule().k}과 견준다(v2.5 P11)",
+    ]
     lines += ["", "## 짝 비교 (같은 알파·z·반복 번호는 같은 시장이다)", ""]
     lines += ["| 알파 | z | 계열 | 둘 다 회수 | V0'만 | V1만 | 둘 다 아님 |", "|---|---|---|---|---|---|---|"]
     for (alpha, z, family), (both, only_a, only_b, neither) in paired_counts(v0p, v1).items():
