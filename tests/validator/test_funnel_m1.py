@@ -4,6 +4,7 @@ batch the loosest rule passes, and the rows re-scored under each rule (the relax
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -165,3 +166,146 @@ def test_rescoring_takes_the_loose_verdicts_insufficient_and_lag_flags() -> None
 def replace_flags(row: dict[str, object], **flags: bool) -> dict[str, object]:
     current = dict(cast(Mapping[str, bool], row["rule_candidates"]))
     return row | {"rule_candidates": current | flags}
+
+
+def test_an_m1_command_line_is_the_registered_run_or_refused() -> None:
+    from quant_research.validator.funnel_power import m1_run_kind, m1_variant
+
+    def kind(
+        m1: str = "m1a",
+        *,
+        trial: bool = False,
+        seed: int = 59,
+        reps: int | None = None,
+        null_reps: int | None = None,
+        zs: tuple[float, ...] = (2.0, 3.0, 4.0),
+        space_version: int = 5,
+        n_rule: str = "raw",
+    ) -> str:
+        return m1_run_kind(
+            m1=m1,
+            seed=seed,
+            reps=reps,
+            null_reps=null_reps,
+            zs=zs,
+            space_version=space_version,
+            n_rule=n_rule,
+            trial=trial,
+        )
+
+    assert kind() == "m1a" and kind("m1b", zs=(3.0,)) == "m1b"
+    assert kind(trial=True, seed=7, reps=2) == "trial"  # M1-0
+    for refused in (
+        lambda: kind(seed=58),
+        lambda: kind(reps=10),
+        lambda: kind(null_reps=111),
+        lambda: kind(zs=(6.0,)),
+        lambda: kind(space_version=4),
+        lambda: kind(n_rule="cell"),
+    ):
+        with pytest.raises(ValueError, match="m1a"):
+            refused()
+    with pytest.raises(ValueError, match="m1x"):
+        kind("m1x")
+    assert m1_variant("m1c") == {"space_version": 5, "n_rule": "raw", "m1": "m1c"}
+
+
+def test_the_holdout_tail_stats_are_the_equal_weight_kurtosis_and_crash_days() -> None:
+    import numpy as np
+
+    from quant_research.validator.funnel_power import holdout_tail
+
+    days = 200
+    rng = np.random.default_rng(5)
+    hourly = rng.normal(0.0, 0.002, (days * 24, 3))  # daily sd about 1 %: a -5 % day is 5 sd away
+    calm = 100.0 * np.exp(np.vstack([np.zeros((1, 3)), np.cumsum(hourly, axis=0)]))
+    kurt, crashes = holdout_tail(calm, crash=-0.05)
+    assert crashes == 0 and abs(kurt) < 1.0  # normal days: no excess kurtosis to speak of
+    shocked = calm.copy()
+    shocked[24 * 100 :, :] *= 0.8  # one day falls 20 %
+    kurt2, crashes2 = holdout_tail(shocked, crash=-0.05)
+    assert crashes2 == 1 and kurt2 > kurt
+
+
+def test_the_m1_report_rescores_every_rule_and_states_the_null_against_k() -> None:
+    from quant_research.validator.funnel_power import render_m1
+
+    s_loose = _summary(pooled_sr=0.11)
+    s_r0 = _summary(pooled_sr=0.20)
+    rows = [
+        row_of(Condition("none", 0.0, "low_vol", "null"), 0, "below_bar", s_loose, validated=None)
+        | m1_fields(s_loose, "below_bar", validated_loose=False),
+        row_of(Condition("cross", 3.0, "low_vol", "expressible"), 0, "candidate", s_r0, validated=True)
+        | m1_fields(s_r0, "candidate", validated_loose=True),
+        row_of(Condition("cross", 3.0, "low_vol", "expressible"), 1, "below_bar", s_loose, validated=None)
+        | m1_fields(s_loose, "below_bar", validated_loose=True),
+    ]
+    text = render_m1(rows, kind="m1a", start_n={"w2": 220, "w1": 219}, seconds_per_batch=12.0)
+    assert "m1a" in text and "시드 59" in text
+    assert "| r0 | cross | 3 | 2 | 1 | 1 |" in text and "| r2 | cross | 3 | 2 | 2 | 2 |" in text
+    assert "| r2 | 1 | 1 |" in text  # the null: batches, candidates under R2
+    assert "k = 20" in text
+
+
+def test_the_tail_stats_read_daily_bars_after_the_warm_up_and_skip_missing_values() -> None:
+    """Review of the tool wiring, finding 1: the harness panels are daily (one row a day), so no 24-row stride;
+    the warm-up rows are not the holdout, and a missing close does not silence the crash count."""
+    import numpy as np
+
+    from quant_research.validator.funnel_power import crash_level_of, holdout_tail
+
+    rng = np.random.default_rng(9)
+    daily = 100.0 * np.exp(np.vstack([np.zeros((1, 3)), np.cumsum(rng.normal(0.0, 0.01, (300, 3)), axis=0)]))
+    daily[200:, :] *= 0.8  # day 200 falls 20 %
+    kurt, crashes = holdout_tail(daily, crash=-0.05, skip=0)
+    assert crashes == 1 and kurt > 3.0
+    assert holdout_tail(daily, crash=-0.05, skip=250)[1] == 0  # the crash is in the skipped warm-up
+    holed = daily.copy()
+    holed[50, 1] = np.nan
+    assert holdout_tail(holed, crash=-0.05, skip=0)[1] == 1
+    base = daily[:150].copy()
+    base[10, 0] = np.nan
+    level = crash_level_of(base)
+    assert np.isfinite(level) and level < 0
+
+
+def test_the_m1_report_waits_for_the_whole_registered_design_once() -> None:
+    """Review of the tool wiring, finding 2: a run without --null or with fewer z must not write the table."""
+    from quant_research.validator.funnel_power import (
+        M1_KINDS,
+        m1_design_keys,
+        m1_report_problems,
+        m1_variant,
+        paired_conditions,
+        paired_null_conditions,
+    )
+
+    keys = m1_design_keys("m1a")
+    nulls = len(paired_null_conditions("v0p")) * M1_NULL_REPS
+    signals = len(paired_conditions("v0p", M1_KINDS["m1a"].zs)) * M1_REPS
+    assert len(keys) == nulls + signals and len(set(keys)) == len(keys) and nulls == 888
+
+    def rows_of(ks: list[tuple[str, float, str, int]]) -> list[dict[str, object]]:
+        return [{"alpha": a, "z": z, "family": f, "rep": r, **m1_variant("m1a")} for a, z, f, r in ks]
+
+    assert m1_report_problems(rows_of(keys), "m1a", seed=59) == []
+    signal_only = [k for k in keys if k[0] != "none"]
+    assert any("missing" in p for p in m1_report_problems(rows_of(signal_only), "m1a", seed=59))
+    doubled = rows_of(keys) + rows_of(keys[:1])
+    assert any("more than once" in p for p in m1_report_problems(doubled, "m1a", seed=59))
+    assert any("seed" in p for p in m1_report_problems(rows_of(keys), "m1a", seed=58))
+    trial = [r | {"trial": True} for r in rows_of(keys)]
+    assert any("trial" in p for p in m1_report_problems(trial, "m1a", seed=59))
+
+
+def test_m1b_and_m1c_only_read_the_setup_m1a_fixed(tmp_path: Path) -> None:
+    """Review of the tool wiring, finding 3: one setup for the three runs, so their N and strengths agree."""
+    from quant_research.validator.funnel_power import save_setup
+
+    path = tmp_path / "m1.setup.json"
+    fixed = {"design": {"seed": 59}, "start_n": {"w2": 1}}
+    assert save_setup(path, fixed, loaded=None, kind="m1a") is True
+    assert save_setup(path, fixed, loaded=fixed, kind="m1b") is False  # unchanged: read only
+    for kind in ("m1b", "m1c"):
+        with pytest.raises(ValueError, match="m1a"):
+            save_setup(path, fixed | {"start_n": {"w2": 2}}, loaded=fixed, kind=kind)

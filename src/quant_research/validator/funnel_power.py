@@ -553,7 +553,8 @@ def render_remeasure(
 # and what a run may print. ADR-060 decision 9: nothing about pass counts leaves a run of the re-measurement before
 # the whole registered design is there.
 
-RunKind = Literal["first", "after", "before", "trial", "v0p", "v1"]  # the last two: ADR-062, below
+# v0p / v1: ADR-062; m1a..m1c: T1's M1 (design §F.1, registry above)
+RunKind = Literal["first", "after", "before", "trial", "v0p", "v1", "m1a", "m1b", "m1c"]
 Key = tuple[str, float, str, int]  # (alpha, z, family, replication)
 FIRST_SEED = 56  # ADR-056
 REMEASURE_SEED = 57  # ADR-060 decision 1
@@ -831,6 +832,8 @@ def save_setup(path: Path, setup: Mapping[str, object], *, loaded: Mapping[str, 
     """
     if not setup_changed(loaded, setup):
         return False
+    if kind in ("m1b", "m1c"):  # T1 M1: m1a fixes the shared setup, the other two only read it
+        raise ValueError(f"{kind} only reads the setup m1a fixed and would change it: start m1a first")
     if kind == "v1":
         before = loaded or {}
         differs = sorted(k for k in {*before, *setup} if json.loads(json.dumps(setup.get(k))) != before.get(k))
@@ -1008,6 +1011,152 @@ def rescore(rows: Sequence[Mapping[str, object]], rule: str) -> list[dict[str, o
                 new["cause"] = "below_bar"
         out.append(new)
     return out
+
+
+def m1_variant(m1: str) -> dict[str, object]:
+    """What every row of an M1 run carries (a state file never mixes two runs)."""
+    return {"space_version": PAIRED_VARIANT[0], "n_rule": PAIRED_VARIANT[1], "m1": m1}
+
+
+def m1_run_kind(
+    *,
+    m1: str,
+    seed: int,
+    reps: int | None,
+    null_reps: int | None,
+    zs: Sequence[float],
+    space_version: int,
+    n_rule: str,
+    trial: bool,
+) -> RunKind:
+    """Which M1 run a command line with `--m1` is (T1 design §F.1): the registered one, or an explicit `trial`
+    (M1-0: anything goes, no report). Anything else is refused."""
+    if m1 not in M1_KINDS:
+        raise ValueError(f"--m1 {m1}: one of {list(M1_KINDS)}")
+    if trial:
+        return "trial"
+    kind = M1_KINDS[m1]
+    problems: list[str] = []
+    if (space_version, n_rule) != (PAIRED_VARIANT[0], kind.n_rule):
+        problems.append(f"space version {space_version} / N rule {n_rule} (registered: 5 / raw)")
+    if seed != M1_SEED:
+        problems.append(f"seed {seed} (registered: {M1_SEED})")
+    if reps not in (None, M1_REPS):
+        problems.append(f"--reps {reps} (registered: {M1_REPS})")
+    if null_reps not in (None, M1_NULL_REPS):
+        problems.append(f"--null-reps {null_reps} (registered: {M1_NULL_REPS})")
+    if not set(zs) <= set(kind.zs):
+        problems.append(f"--z {list(zs)} (registered: {list(kind.zs)})")
+    if problems:
+        raise ValueError(f"the {m1} run of T1 is registered otherwise: " + "; ".join(problems))
+    return cast(RunKind, m1)
+
+
+def _market_days(closes: F64) -> F64:
+    """Equal-weight daily log return of a daily market (T x N closes; missing closes skipped per day)."""
+    logs = np.log(np.asarray(closes, dtype=np.float64))
+    with np.errstate(all="ignore"):
+        steps = np.diff(logs, axis=0)
+    counts = np.sum(np.isfinite(steps), axis=1)
+    sums = np.nansum(np.where(np.isfinite(steps), steps, np.nan), axis=1)
+    return np.asarray(sums[counts > 0] / counts[counts > 0], dtype=np.float64)
+
+
+def crash_level_of(closes: F64) -> float:
+    """Improvement 4: the base market's crash-day level (1 % quantile of its equal-weight daily return)."""
+    return float(np.quantile(_market_days(closes), 0.01))
+
+
+def holdout_tail(closes: F64, *, crash: float, skip: int = 0) -> tuple[float, int]:
+    """Improvement 4 (T1 design §F.4): the excess kurtosis of the equal-weight daily log return of a daily
+    holdout market (T x N closes, the first `skip` rows a warm-up that is not the holdout) and the number of its
+    days below `crash` (the base's crash-day level)."""
+    ret = _market_days(np.asarray(closes, dtype=np.float64)[skip:])
+    centred = ret - float(np.mean(ret)) if len(ret) else ret
+    m2 = float(np.mean(centred**2)) if len(ret) else 0.0
+    kurt = float(np.mean(centred**4)) / m2**2 - 3.0 if m2 > 0 else math.nan
+    return kurt, int(np.sum(ret < crash))
+
+
+def m1_design_keys(m1: str) -> list[Key]:
+    """Every batch of a registered M1 run: the four V0' null families x 222 and the kind's z x 6 cells x 43."""
+    kind = M1_KINDS[m1]
+    out: list[Key] = [
+        (c.alpha, c.z, c.family, rep) for c in paired_null_conditions("v0p") for rep in range(M1_NULL_REPS)
+    ]
+    out += [(c.alpha, c.z, c.family, rep) for c in paired_conditions("v0p", kind.zs) for rep in range(M1_REPS)]
+    return out
+
+
+def m1_report_problems(rows: Sequence[Mapping[str, object]], m1: str, *, seed: int) -> list[str]:
+    """Why the M1 report may not be written yet (empty: it may): the whole registered design once, in its own
+    variant, no trial row, on the registered seed (T1 design §F.6-3: no counts before the run is whole)."""
+    out: list[str] = []
+    if seed != M1_SEED:
+        out.append(f"the setup was fixed with seed {seed}, not the registered {M1_SEED}")
+    mine = m1_variant(m1)
+    if wrong := sum(1 for r in rows if any(r.get(k) != v for k, v in mine.items())):
+        out.append(f"{m1}: {wrong} rows are not {mine}")
+    if trials := sum(1 for r in rows if r.get("trial") is True):
+        out.append(f"{m1}: {trials} rows are of a trial run")
+    wanted = set(m1_design_keys(m1))
+    have = {key_of(r) for r in rows}
+    if doubled := len(rows) - len(have):
+        out.append(f"{m1}: {doubled} batches are there more than once")
+    if missing := len(wanted - have):
+        out.append(f"{m1}: {missing} of {len(wanted)} batches are missing")
+    if extra := len(have - wanted):
+        out.append(f"{m1}: {extra} batches are outside the registered design")
+    return out
+
+
+def render_m1(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    kind: str,
+    start_n: Mapping[str, int],
+    seconds_per_batch: float | None,
+) -> str:
+    """The M1 report (T1 design §F): every stage-1 rule re-scored on the same rows, the planted alphas by rule
+    and z, and the null by rule with its Wilson bound and expected false candidates against k. Selection by the
+    registered rule (§B.3) is the ADR's step, on these numbers, after an independent recount."""
+    k = DecisionRule().k
+    lines = [
+        f"# T1 측정 {kind} (시드 {M1_SEED})",
+        "",
+        f"- 시작 N(고정): {sum(start_n.values())}, 배치 {len(rows)}개, 배치당 "
+        + ("미측정" if seconds_per_batch is None else f"{seconds_per_batch:.1f}초"),
+        "",
+        "## 심은 알파: 규칙별 후보와 검증기 통과",
+        "",
+        "| 규칙 | 알파 | z | 배치 | 후보 | 통과 |",
+        "|---|---|---|---|---|---|",
+    ]
+    signal = [r for r in rows if r.get("alpha") != "none"]
+    null = [r for r in rows if r.get("alpha") == "none"]
+    for rule in M1_RULES:
+        scored = rescore(signal, rule)
+        for alpha, z in sorted({(str(r["alpha"]), float(cast(float, r["z"]))) for r in scored}):
+            cell = [r for r in scored if r["alpha"] == alpha and float(cast(float, r["z"])) == z]
+            cand = sum(cast(Mapping[str, bool], r["stages"])["candidate"] for r in cell)
+            passed = sum(cast(Mapping[str, bool], r["stages"])["validated"] for r in cell)
+            lines.append(f"| {rule} | {alpha} | {z:g} | {len(cell)} | {cand} | {passed} |")
+    lines += [
+        "",
+        "## 귀무: 규칙별 (배치 단위, T1 설계 §B.3)",
+        "",
+        "| 규칙 | 배치 | 후보 | Wilson 95% 상한 | 최종 통과 | 기대 거짓 후보 수 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for rule in M1_RULES:
+        scored = rescore(null, rule)
+        n = len(scored)
+        cand = sum(cast(Mapping[str, bool], r["stages"])["candidate"] for r in scored)
+        final = sum(cast(Mapping[str, bool], r["stages"])["validated"] for r in scored)
+        upper = wilson(cand / n, n)[1] if n else math.nan
+        lines.append(f"| {rule} | {n} | {cand} | {upper:.4f} | {final} | {expected_false(n, cand):.1f} |")
+    lines += ["", f"- 기대 거짓 후보 수는 검증기 질의 예산 k = {k}과 견준다(v2.5 P11)."]
+    return "\n".join(lines) + "\n"
 
 
 def expected_false(batches: int, candidates: int) -> float:
