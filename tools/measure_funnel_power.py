@@ -130,8 +130,10 @@ def main() -> int:
     from quant_research.strategy.space import build_point, space_of
     from quant_research.validator.funnel_power import (
         M1_KINDS,
+        M1_N_RULE,
         M1_NULL_REPS,
         M1_REPS,
+        M1_SPACE_VERSION,
         M2_SEED,
         NULL_REPS_REMEASURE,
         PAIRED_KINDS,
@@ -268,13 +270,13 @@ def main() -> int:
     elif a.funnel is not None:  # a trial of an ADR-062 run: its funnel is part of what the rows are
         variant["funnel"] = a.funnel
     if a.m1 is not None:  # T1 M1: its own variant (a trial of it too, marked below)
-        version, rule_name = 5, "raw"
+        version, rule_name = M1_SPACE_VERSION, M1_N_RULE
         variant = m1_variant(a.m1)
     m1k = None if a.m1 is None else M1_KINDS[a.m1]
     m2set = None if a.m2 is None else (PRECISE_SET if a.m2 == "precise" else PROPOSED_SET)
     if m2set is not None:  # its own variant and setup (never an M1 file)
-        version, rule_name = 5, "raw"
-        variant = {"space_version": 5, "n_rule": "raw", "m2": m2set.version}
+        version, rule_name = M1_SPACE_VERSION, M1_N_RULE
+        variant = {"space_version": M1_SPACE_VERSION, "n_rule": M1_N_RULE, "m2": m2set.version}
     # M1b: confirmation x2 (the selection and the market's first part stay those of x1, prefix-stable)
     shapes = SHAPES if m1k is None else {w: (sel, conf * m1k.confirm) for w, (sel, conf) in SHAPES.items()}
     if kind == "trial":  # marked on every row: a trial never shares a state file with a registered run

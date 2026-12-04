@@ -76,6 +76,9 @@ Stack: Python (uv)
 - T1 / D4 designs (confirmed 2026-12-04, next to implement): `docs/plans/2026-12-04-t1-design.md` (stage-1 R0~R2, stage 2 =
   1-week mock + 60-day shadow on research-block days only, R0 candidates query directly, M1a..M3 separately) and
   `docs/plans/2026-12-04-d4-design.md` (costs from research windows only: bookTicker bulk lies inside H_hist, unusable)
+- T1 M1 / M2 harness (ADR-067 / ADR-068, settings hash pinned by `tools/m1_settings.py` and a test):
+  `tools/measure_funnel_power.py --m1 m1a|m1b|m1c` (m1b / m1c read m1a's `--setup`; `--trial` = M1-0) and `--m2 precise`;
+  stage-1 switch `CampaignConfig.stage1_rule`, residual selection `selection_sr` (research migration 0004)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

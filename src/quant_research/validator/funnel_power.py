@@ -921,6 +921,10 @@ class M1Kind:
 
 
 M1_SEED = 59  # T1 design §F.1: a new seed after ADR-062's 58
+M1_SPACE_VERSION = 5  # the c3 spaces (ADR-061), as ADR-062's V0'
+M1_N_RULE = "raw"  # raw N: the runner judges R0 (rule_candidates assumes it)
+CRASH_QUANTILE = 0.01  # improvement 4: the base's crash-day level
+OVERFIT_Z = 6.0  # the overfit defect plants its alpha at this oracle z
 M1_REPS = 43  # signal replications per condition (ADR-060 size)
 M1_NULL_REPS = 222  # null replications per family: 4 x 222 = 888 null batches (T1 design §B.3, decision 11)
 M1_KINDS: dict[str, M1Kind] = {
@@ -1096,7 +1100,7 @@ def market_alpha(
     """The alpha and strength a replication's market carries: the case's own, except that an overfit plan puts
     its alpha (at z 6) into the selection / confirmation markets only; the holdout keeps the case's."""
     if research and plan.research_alpha is not None:
-        return plan.research_alpha, strengths[f"{plan.research_alpha}:6"]
+        return plan.research_alpha, strengths[f"{plan.research_alpha}:{OVERFIT_Z:g}"]
     return alpha, strength
 
 
@@ -1112,7 +1116,7 @@ def _market_days(closes: F64) -> F64:
 
 def crash_level_of(closes: F64) -> float:
     """Improvement 4: the base market's crash-day level (1 % quantile of its equal-weight daily return)."""
-    return float(np.quantile(_market_days(closes), 0.01))
+    return float(np.quantile(_market_days(closes), CRASH_QUANTILE))
 
 
 def holdout_tail(closes: F64, *, crash: float, skip: int = 0) -> tuple[float, int]:

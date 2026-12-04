@@ -331,3 +331,37 @@ def test_a_raw_pooled_sr_of_zero_is_a_value_not_a_missing_one() -> None:
     assert in_sample_sr_of({"pooled_sr": 0.3, "pooled_sr_raw": 0.0}) == 0.0
     assert in_sample_sr_of({"pooled_sr": 0.3, "pooled_sr_raw": None}) == 0.3
     assert in_sample_sr_of({"pooled_sr": 0.3}) == 0.3
+
+
+M1_SETTINGS_SHA256 = "d815194db74ff1810436d51b39be5aa6d9489b3f9213d6be0be3daa5d265b56e"  # ADR-067 / ADR-068
+
+
+def test_the_registered_m1_settings_still_hash_to_the_adr_value() -> None:
+    """Invariant 5: the numbers M1 / M2 are judged by were fixed with a hash before the run (ADR-067 / ADR-068);
+    changing any of them in code fails here, so a change needs a new ADR (and a new hash) first."""
+    import runpy
+
+    tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "m1_settings.py"))
+    assert tool["digest"]() == M1_SETTINGS_SHA256
+
+
+def test_the_settings_carry_every_value_the_adrs_register() -> None:
+    """Review of step 6: values the ADRs list as registered must be inside the hashed JSON, so changing one of
+    them after M1a fails the hash test (invariant 5)."""
+    import runpy
+
+    tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "m1_settings.py"))
+    s = cast(Mapping[str, Mapping[str, object]], tool["settings"]())
+    m1 = s["m1"]
+    kinds = cast(Mapping[str, Mapping[str, object]], m1["kinds"])
+    assert all(k["prefix_stable"] is True and k["stage1_rule"] == "r0" for k in kinds.values())
+    assert (m1["space_version"], m1["n_rule"], m1["holdout_days"]) == (5, "raw", 700)
+    assert m1["shapes"] == {"w2": [330, 149], "w1": [700, 305]}
+    assert m1["crash_quantile"] == 0.01
+    cases = cast(Mapping[str, Mapping[str, object]], s["m2"]["cases"])
+    assert (
+        cases["defect-lookahead"]["family"] == "momentum"
+        and cases["defect-lookahead"]["expected"] == "lag_stress_failed"
+    )
+    assert s["m2"]["overfit_z"] == 6.0
+    assert tool["digest"]() == M1_SETTINGS_SHA256  # one serialization, the tool's own
