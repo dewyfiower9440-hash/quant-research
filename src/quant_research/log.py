@@ -31,11 +31,12 @@ def _stderr_logger(*_args: object) -> structlog.PrintLogger:
     return structlog.PrintLogger(sys.stderr)
 
 
-def configure_logging(level: str, *, json: bool, cache: bool = True, show_locals: bool = True) -> None:
+def configure_logging(level: str, *, json: bool, cache: bool = True, show_locals: bool = False) -> None:
     """Configure structlog once. Logs go to stderr so stdout stays free for CLI output.
 
-    `cache=False` (tests) re-binds loggers on every use so captured streams are honored. `show_locals=False` keeps
-    frame locals out of JSON tracebacks (the validator: its locals hold holdout results, v2.3 step 9 review).
+    `cache=False` (tests) re-binds loggers on every use so captured streams are honored. Frame locals stay out of
+    JSON tracebacks by default: they can hold holdout results (the validator, v2.3 step 9 review) or credentials
+    (data expansion 2 security audit). Pass `show_locals=True` only for a local debugging run.
     """
     renderer: Processor = structlog.processors.JSONRenderer() if json else structlog.dev.ConsoleRenderer()
     tracebacks: Processor = (

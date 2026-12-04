@@ -67,6 +67,9 @@ Stack: Python (uv)
   deribit-rv, coinalyze-1m / -5m, `jobs.ext_due`); `fetch_external.py --sources coinalyze` (daily liquidations);
   Bybit day plan from the folder listing (`bybit_month_plan`, month key `<month>/days`); Upbit backfill exit 6
   after 1800 s on D0's lock
+- Research plan v3.1 (confirmed 2026-12-04, ADR-064; design, no checkboxes): `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md`
+  (V0' funnel default, stage-1 bar relaxation via M1, D4 first, T5 = ingredients from different sources; v2.5 closed with
+  its carry-over record). Collector-operation and first-setup Gotchas moved to `docs/operations.md` section 22
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -112,17 +115,12 @@ Stack: Python (uv)
 - `gh run list -L 1` right after a push returned the "Dependabot Updates" run for the same SHA, not CI → filter `event == push` and `workflowName == ci` before citing a run id (2026-11-08)
 - The editor format hook runs ruff from outside the project and treated `quant_research` as third-party (stripping the import-group blank line) while the gate wanted it first-party → keep `[tool.ruff.lint.isort] known-first-party` in pyproject (2026-11-08)
 - The format hook's `ruff --fix` deletes imports that are unused at the moment of an intermediate edit → add the import in the same edit as its first use, or re-check imports after multi-edit sequences (2026-11-08)
-- The scaffold .gitignore line `data/` ignored every `data/` folder, so src/quant_research/data and tests/data were never committed while the local gate passed (F-007) -> keep `/data/` (root only) and check `git status --porcelain --ignored` for ignored sources before calling a step done (2026-11-09)
-- The scaffold refuses a non-empty target and deleting the workspace dir is blocked by a safety check → move existing files aside, scaffold into the empty dir, move them back (2026-11-08)
 - `python -I` ignores PYTHONIOENCODING, so printing a Polars frame (box-drawing chars) raises UnicodeEncodeError on the cp949 console → print `.rows()` / JSON in scripts (2026-11-09)
 - GNU sed turns `\n` in a replacement into a real newline, and `Ns/...` line addresses go stale once the format hook reflows a file (both corrupted test_extras.py) → use Edit for literal multi-char edits; sed only for single-line patterns without escapes (2026-11-09)
 - Registering a scheduled task (Register-ScheduledTask via a tools/*.ps1) is refused by the auto-mode classifier as persistence → write the script, dry-run it with `-WhatIf`, and hand the user the `! powershell -NoProfile -File ...` command (2026-11-09)
-- pyright strict reports `np.sum` / `np.where` results as Unknown → use `np.dot`, `np.count_nonzero` and wrap
-  `np.where` in `np.asarray(..., dtype=np.float64)` with an `F64` annotation (2026-11-10)
+- pyright strict reports `np.sum` / `np.where` results as Unknown → use `np.dot`, `np.count_nonzero` and wrap `np.where` in `np.asarray(..., dtype=np.float64)` with an `F64` annotation (2026-11-10)
 - The gate's pyright only covers `src` and `tests` (`[tool.pyright] include`); `tools/*.py` are not type-checked by the gate → run `uv run pyright tools/<file>.py` for every tool you touch (2026-11-09)
 - `! powershell -File C:\dev\...` typed by the user runs in Git Bash, which eats the backslashes (`C:devauto...`) → hand the user forward-slash paths (`C:/dev/auto/code/tools/x.ps1`) (2026-11-19)
-- `Stop-ScheduledTask qr-collector-supervisor` alone is undone within seconds by the task's restart settings → `Disable-ScheduledTask` first; re-registering with `-Force` re-enables it (2026-11-19)
-- A 0-byte `run/ws.heartbeat.json` left by a crash made every ws restart die for 7 days with only one toast (F-017) → after any collector redeploy check `logs/supervisor.log` for repeating `child_exited` (2026-11-19)
 - Piping the gate's pytest through `| tail` hides its exit status from the verification hook ("다른 테스트 명령만 실행됨") → run the declared gate verbatim, unpiped, before every commit (2026-11-19)
 - ONC clustering (`search.multiplicity.onc_clusters`) over ~300 trials took tens of minutes with the python-loop silhouette → it is vectorised and capped at k <= 30; pass `max_k=None` only for small groups (2026-11-19)
 - `Path.write_text` on Windows writes CRLF (text mode) and the repository is LF (`.gitattributes eol=lf`) -> patch scripts write with `write_bytes(s.encode("utf-8"))` (2026-11-20)
@@ -152,3 +150,5 @@ Stack: Python (uv)
 - The format hook's `ruff --fix` turned `kind: Literal["option", "future"]` in a signature into `Literal[option, future]` (F821, undefined names) → annotate with a module-level alias (`DeribitKind = Literal["option", "future"]`) (2026-12-03)
 - `bulk/external.py` `write_monthly` records no `bulk_file` row when a refetch brings the same rows, so `max(fetched_ns)` cannot say a month was fetched after it ended → resume by the fetch log `run/external-fetched.json` (`note_fetched` / `fetched_at`) (2026-12-03)
 - A commit followed by an abnormal shutdown left `.git/refs/heads/main` filled with NUL bytes ("No commits yet") → after every commit run `git fsck --no-dangling` and compare `git rev-parse HEAD` with `origin/main`; restore the ref file from `refs/remotes/origin/main` (2026-12-02)
+- Another command chained into the gate with `&&` (a check before or after it) or changed gate options (`--cov-report=`) is not credited by the verification hook ("다른 테스트 명령만 실행됨") → run the declared gate verbatim as its own command (a leading `cd <repo> &&` in Bash was credited) (2026-12-04)
+- A test constant named `SECRET` / `*_SECRET` trips ruff S105 (hardcoded password) → name fake credentials `FAKE_*` (e.g. `FAKE_SK`) and keep their values obviously fake (2026-12-04)

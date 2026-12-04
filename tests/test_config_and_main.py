@@ -89,3 +89,27 @@ def test_tracebacks_can_leave_out_local_variables(capsys: pytest.CaptureFixture[
             assert "validator.request_failed" in err and ("0.0345" in err) is expect
     finally:
         configure_logging("DEBUG", json=True, cache=False)  # the suite's default (tests/conftest.py)
+
+
+def test_tracebacks_leave_out_local_variables_by_default(capsys: pytest.CaptureFixture[str]) -> None:
+    """data-x2 security audit (low): a JSON traceback printed frame locals unless the caller opted out, so any process
+    that did not pass `show_locals=False` could log a token or a key held in a local. Locals are now opt-in."""
+    import structlog
+
+    from quant_research.log import configure_logging
+
+    def call_api() -> None:
+        auth_header = "Bearer FAKE-local-token-0000"  # stands in for a credential held in a local
+        raise RuntimeError(f"request failed ({len(auth_header)} chars of auth)")
+
+    try:
+        configure_logging("INFO", json=True, cache=False)
+        try:
+            call_api()
+        except RuntimeError:
+            structlog.get_logger("t").exception("api.request_failed")
+        err = capsys.readouterr().err
+        assert "api.request_failed" in err and "request failed" in err
+        assert "FAKE-local-token-0000" not in err
+    finally:
+        configure_logging("DEBUG", json=True, cache=False)  # the suite's default (tests/conftest.py)

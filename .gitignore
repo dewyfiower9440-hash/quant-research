@@ -1,6 +1,8 @@
 # secrets
 .env
 .env.*
+*.env
+secrets/
 !.env.example
 *.pem
 *.key

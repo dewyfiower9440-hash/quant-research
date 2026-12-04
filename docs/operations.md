@@ -323,3 +323,10 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 - **커버리지의 분모:** 그 종류가 실제로 받는 종목만이다(`--top`, 호가 깊이 상위 20 등). 현물은 카탈로그의 종목 이름(배수 접두 없는 이름)으로 센다.
 - **목록 응답 검사:** S3 목록이 `ListBucketResult`가 아니면(프록시·포털 페이지, 빈 본문) 오류로 끝난다. "원천에 파일 없음"으로 읽지 않는다.
 - **테스트 범위의 한계:** `tools/bulk_extras.py`의 배선(건너뛰기, 표시, 완료 마커)은 단위 테스트가 없다. 순서·커버리지·표시 규칙은 `bulk/plan.py`의 테스트가, 목록 검사는 `bulk/s3.py`의 테스트가 다룬다.
+
+## 22. CLAUDE.md에서 옮겨 온 운영 함정 (2026-12-04, Gotchas 40줄 상한 정리)
+`CLAUDE.md` `## Gotchas`가 40줄을 넘어, 수집기(T0) 운영과 처음 설치 때만 해당하는 줄을 원문 그대로 여기로 옮겼다. 해당 작업을 할 때 읽는다.
+- The scaffold .gitignore line `data/` ignored every `data/` folder, so src/quant_research/data and tests/data were never committed while the local gate passed (F-007) -> keep `/data/` (root only) and check `git status --porcelain --ignored` for ignored sources before calling a step done (2026-11-09)
+- The scaffold refuses a non-empty target and deleting the workspace dir is blocked by a safety check → move existing files aside, scaffold into the empty dir, move them back (2026-11-08)
+- `Stop-ScheduledTask qr-collector-supervisor` alone is undone within seconds by the task's restart settings → `Disable-ScheduledTask` first; re-registering with `-Force` re-enables it (2026-11-19)
+- A 0-byte `run/ws.heartbeat.json` left by a crash made every ws restart die for 7 days with only one toast (F-017) → after any collector redeploy check `logs/supervisor.log` for repeating `child_exited` (2026-11-19)
