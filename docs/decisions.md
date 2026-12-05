@@ -1181,6 +1181,11 @@
   - 원문과 다른 점(공개): ADV는 2026-06 1m klines(36종목 ADV 없음), impact 구간은 최근 연구 월 3개, 재가격은 회전율 가중 대신 균등 가중, 변동성 구간은 `sigma_daily` 근사.
   - 결정 6의 영향: impact k가 모두 사전값보다 커서 검증기 비용은 커지는 방향이다. 검증기 도구(`tools/run_validator.py`)가 보정표를 읽는 연결은 다음 작업이며 첫 holdout 질의 전 필수다.
   - 하네스 v2 `cost`(결정 8)와 c3의 S1 스위치 켬(결정 9)은 각각 t1impl2와 c3 등록 때 한다.
+- **보강 2(2026-12-06, 검증기 적용, task `valcal`, 계획 `docs/plans/2026-12-06-valcal.md`).** 결정 6을 검증기 도구에 적용했다. 규칙(α/k, 600일, 스트레스 4종)은 그대로다.
+  - 표는 코드에 고정한다: `validator/process.py` `VALIDATOR_CALIBRATION = "cost-cal-v1:ecb38effb8f1"`. `tools/run_validator.py`는 잠금·DB를 열기 전에 그 표를 읽고(sha 확인, id 일치 확인), 읽지 못하면 거부(exit 3)한다. 사전값으로 돌아가지 않는다. 기본 실행과 비용·lag 스트레스, H_fwd SR이 모두 `CostModel(calibration=id, prior_floor=True)`로 돈다.
+  - **표 교체는 코드 커밋과 이 ADR의 보강으로만** 한다(첫 질의 뒤도 같다). 검증기 trial의 실험 키에 표 id가 들어가므로 교체 전후가 기록에서 갈린다.
+  - 적용 시점 상태(2026-12-06, 읽기 전용 확인): validator.db 제출 0·판정 0, validator-trials.db trial 0. holdout 질의 0건이므로 결정 6의 "첫 질의 전 변경" 조건을 지킨다.
+  - 보정값이 사전값보다 큰 종목(결정 6의 질의 전 보고 대상): 지금 표에서 반스프레드 7/102, impact k 74/74. 후보별 보고는 c3 제출 때 한다.
 
 ## ADR-078 (2026-12-05, 채택: 사용자 결정 2026-12-05; ADR-068 결정 3의 M1c 판정 기록) 잔차 선택 채택과 c3 기본 선택 기준
 - **맥락.** M1c(확인 ×1, 잔차 선택, 1,146배치, code_sha 621bfa4, 설정 해시 `d815194d…`)가 끝났다. 판정 기록 `docs/measurements/2026-12-05-m1c-m2-verdict.md` §1, result-verifier 독립 재계산 일치.

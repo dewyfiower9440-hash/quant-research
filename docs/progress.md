@@ -836,3 +836,11 @@
 - 2026-11 UM 1m klines를 사용자가 받은 뒤 운영 실행: 보정표 `cost-cal-v1:ecb38effb8f1`(`qr-data/run/cost-calibration/`). 기록 `docs/measurements/2026-12-05-cost-calibration.md`, ADR-077 보강 1.
 - 판정: Corwin-Schultz 채택(ρ 0.567, 구간 하한 0.380), Abdi-Ranaldo 탈락, impact 직접 맞춤(커버리지 0.967, k 중앙값 2.80).
 - 다음: `tools/run_validator.py`가 보정표를 읽도록 연결(첫 holdout 질의 전 필수) → t1impl2. 사용자: 예약 작업 `qr-bulk-download`·`qr-data-queue` 다시 켜기.
+
+# 검증기 보정표 연결 (`docs/plans/2026-12-06-valcal.md`, task `valcal`, ADR-077 결정 6)
+## 상태: **완료** (2026-12-06)
+- `validator/process.py` `VALIDATOR_CALIBRATION`(`cost-cal-v1:ecb38effb8f1`)과 `load_validator_calibration`. `tools/run_validator.py`는 표를 잠금·DB보다 먼저 읽고, 못 읽으면 거부(exit 3), `--check-calibration` 추가.
+- 리뷰 지적 1건(손상 파일 일부가 거부가 아니라 크래시)을 고치고 재리뷰 통과.
+- 운영 확인(읽기만): `--check-calibration` → 종목 102·칸 1,435·impact k 74. validator.db 제출 0·판정 0, validator-trials.db trial 0.
+- ADR-077 보강 2, `docs/operations.md` §15.
+- 다음(실행 순서): t1impl2 → 선택 규칙 설정 해시 등록 → M4-0 → … → c3 → 첫 holdout 질의.

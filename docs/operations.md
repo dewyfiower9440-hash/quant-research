@@ -215,6 +215,7 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 
 ## 15. Phase 5 validator와 귀무 파이프라인 (2026-11-19)
 - validator.db(`C:\dev\qr-data\meta\validator.db`)는 validator 프로세스만 씁니다. 아직 상시 프로세스는 없고 라이브러리·도구만 있습니다. research는 `validation_request`(research.db)에 제출하고 `ack`를 읽기 전용으로 폴링합니다.
+- 비용 보정표(ADR-077 결정 6, 2026-12-06): `tools/run_validator.py`는 코드에 고정된 표 `VALIDATOR_CALIBRATION`(`validator/process.py`, 지금 `cost-cal-v1:ecb38effb8f1`)을 `C:\dev\qr-data\run\cost-calibration\`에서 읽어 모든 검증기 실행의 비용을 max(보정, 사전)으로 둡니다. 표가 없거나 손상되었거나 다른 표면 잠금·DB를 열기 전에 `{"refused": ...}`를 출력하고 **exit 3**으로 끝납니다(사전값으로 돌아가지 않음). 확인만: `uv run python tools/run_validator.py --check-calibration`(DB를 열지 않음). 표 교체는 코드 커밋과 ADR-077 보강으로만 합니다.
 - 귀무 검증: `uv run python tools/run_null_pipeline.py --reps 100` → `docs/measurements/phase5-null-pipeline.md`. 반복마다 임시 폴더의 DB를 쓰고 지우므로 운영 DB에 trial이 남지 않습니다. research.lock을 잡지 않지만 CPU를 오래 쓰므로 탐색 배치와 동시에 돌리지 않습니다.
 
 ## 16. Phase 6 모의매매 프로세스 (2026-11-19)

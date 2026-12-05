@@ -89,8 +89,9 @@ Stack: Python (uv)
   id `cost-cal-v1:<sha12>`), `CostModel.calibration` / `prior_floor` (left out of the experiment key at their defaults),
   `Market.half_spread` / `impact_k`, `RunConfig.calibration_table`, guarded quote reads `PointInTime.load_events`;
   tool `tools/calibrate_costs.py` (dry run by default, `--write` into `qr-data/run/cost-calibration/`, never
-  overwrites). Current table `cost-cal-v1:ecb38effb8f1` (`docs/measurements/2026-12-05-cost-calibration.md`);
-  `tools/run_validator.py` does not load it yet
+  overwrites). Current table `cost-cal-v1:ecb38effb8f1` (`docs/measurements/2026-12-05-cost-calibration.md`); the
+  validator judges with the table pinned in `validator/process.py` `VALIDATOR_CALIBRATION` and `tools/run_validator.py`
+  refuses (exit 3) without it; `--check-calibration` loads it only (ADR-077 addendum 2)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -173,3 +174,4 @@ Stack: Python (uv)
 - A commit followed by an abnormal shutdown left `.git/refs/heads/main` filled with NUL bytes ("No commits yet") → after every commit run `git fsck --no-dangling` and compare `git rev-parse HEAD` with `origin/main`; restore the ref file from `refs/remotes/origin/main` (2026-12-02)
 - Another command chained into the gate with `&&` (a check before or after it) or changed gate options (`--cov-report=`) is not credited by the verification hook ("다른 테스트 명령만 실행됨") → run the declared gate verbatim as its own command (a leading `cd <repo> &&` in Bash was credited) (2026-12-04)
 - A test constant named `SECRET` / `*_SECRET` trips ruff S105 (hardcoded password) → name fake credentials `FAKE_*` (e.g. `FAKE_SK`) and keep their values obviously fake (2026-12-04)
+- `binance.um.book_ticker_1s` repeats (symbol, event_ns) in 8.8 % of rows: the collector polls REST bookTicker about once a second and an unchanged book keeps its exchange `time` → these are 1 s state samples (ADR-077's 3,240 samples per hour counts them); do not dedupe them as duplicates (2026-12-05)
