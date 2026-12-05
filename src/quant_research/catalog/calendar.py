@@ -246,6 +246,102 @@ def require_no_queries(counts: dict[str, int]) -> None:
         raise CatalogError(f"a holdout was already queried {counts}: the calendar may only be registered before")
 
 
+# --- ADR-063: the data expansion datasets onto the joint calendar (one registration) ------------------------------
+# `bootstrap` is imported inside the functions: the bootstrap may import this module (module docstring constants).
+
+ROW_TABLES = ("dataset", "lag_policy", "seal_policy", "seal_window")
+_COUNT_SQL = {
+    "dataset": "select count(*) from dataset",
+    "lag_policy": "select count(*) from lag_policy",
+    "seal_policy": "select count(*) from seal_policy",
+    "seal_window": "select count(*) from seal_window",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ExpansionResult:
+    datasets_added: int
+    lag_policies_added: int
+    seal_epochs_added: int  # epochs 1 (ADR-013) and 2 (ADR-040), from `bootstrap_expansion_1`
+    moved_to_calendar: tuple[str, ...]  # epoch 3 (ADR-065)
+
+
+def expansion_ids() -> list[str]:
+    from quant_research.catalog.bootstrap import EXPANSION_1_DATASETS
+
+    return [d.dataset_id for d in EXPANSION_1_DATASETS]
+
+
+def pending_expansion(catalog: Catalog) -> list[str]:
+    """The ADR-063 datasets the catalog does not know yet (no dataset row), in registration order."""
+    known = {str(r[0]) for r in catalog.conn.execute("select dataset_id from dataset").fetchall()}
+    return [ds for ds in expansion_ids() if ds not in known]
+
+
+def catalog_row_counts(catalog: Catalog) -> dict[str, int]:
+    return {t: int(catalog.conn.execute(_COUNT_SQL[t]).fetchone()[0]) for t in ROW_TABLES}
+
+
+def expected_expansion_rows(n: int) -> dict[str, int]:
+    """Rows a registration of `n` new datasets adds: a dataset and a lag row each, seal epochs 1 / 2 / 3, the four
+    epoch-2 windows and the epoch-3 windows (the epoch-2 windows again + the joint blocks)."""
+    per_epoch3 = len(EPOCH2_WINDOWS) + len(joint_blocks())
+    return {"dataset": n, "lag_policy": n, "seal_policy": 3 * n, "seal_window": n * (len(EPOCH2_WINDOWS) + per_epoch3)}
+
+
+def expansion_todo(catalog: Catalog) -> dict[str, int]:
+    """Rows `register_expansion` will add from the catalog as it is now, dataset by dataset: a missing dataset or
+    lag row, and every seal epoch (with its windows) still missing up to the joint calendar. Equals
+    `expected_expansion_rows(22)` on a catalog without them and 0 after the registration; a registration cut off
+    half way (its inserts commit one by one) is counted for what it still lacks."""
+    epoch3 = len(EPOCH2_WINDOWS) + len(joint_blocks())
+    out: dict[str, int] = {t: 0 for t in ROW_TABLES}
+    for ds in expansion_ids():
+        has_dataset = catalog.conn.execute("select 1 from dataset where dataset_id = ?", (ds,)).fetchone()
+        has_lag = catalog.conn.execute("select 1 from lag_policy where dataset_id = ?", (ds,)).fetchone()
+        row = catalog.conn.execute("select max(epoch) from seal_policy where dataset_id = ?", (ds,)).fetchone()
+        latest = 0 if row is None or row[0] is None else int(row[0])
+        out["dataset"] += has_dataset is None
+        out["lag_policy"] += has_lag is None
+        out["seal_policy"] += max(3 - latest, 0)
+        out["seal_window"] += (len(EPOCH2_WINDOWS) if latest < 2 else 0) + (epoch3 if latest < 3 else 0)
+    return out
+
+
+def register_expansion(catalog: Catalog) -> ExpansionResult:
+    """`bootstrap_expansion_1` (datasets, lag priors, epochs 1 -> 2), then the same joint-calendar step as every
+    bulk dataset (epoch 2 -> 3). Idempotent: a second call adds nothing."""
+    from quant_research.catalog.bootstrap import bootstrap_expansion_1
+
+    boot = bootstrap_expansion_1(catalog)
+    moved = apply_registration(catalog, plan_registration(catalog, expansion_ids()))
+    return ExpansionResult(boot.datasets_added, boot.lag_policies_added, boot.seal_epochs_added, tuple(moved))
+
+
+def expansion_checks(
+    catalog: Catalog,
+    *,
+    keys: frozenset[tuple[str, int]],
+    digest: str,
+    before: dict[str, int],
+    expected: dict[str, int],
+    queries: dict[str, int],
+) -> dict[str, bool]:
+    """After `register_expansion`: the rows that existed are unchanged, exactly the `expected` rows were added
+    (`expansion_todo` taken before), every ADR-063 dataset is on the joint calendar with the epoch-2 research
+    windows kept, and the holdout was still never queried."""
+    after = catalog_row_counts(catalog)
+    research = [(w.from_ns, w.to_ns) for w in (*EPOCH2_WINDOWS, *joint_blocks()) if w.role == "research"]
+    ids = expansion_ids()
+    return {
+        "existing_rows_unchanged": seal_rows_digest(catalog, keys) == digest,
+        "rows_added": {t: after[t] - before[t] for t in ROW_TABLES} == expected,
+        "all_on_calendar": all(catalog.seal(ds).rationale == BULK_RATIONALE for ds in ids),
+        "research_windows": all(catalog.research_windows(ds) == research for ds in ids),
+        "still_no_queries": all(v == 0 for v in queries.values()),
+    }
+
+
 def backup_catalog(catalog: Catalog, dest: Path) -> BackupInfo:
     """A consistent copy through the SQLite online backup API; never overwrites."""
     if dest.exists():

@@ -314,3 +314,155 @@ def test_embargo_and_holdout_edges_are_refused(registered: Catalog, t: int) -> N
     pit = PointInTime(registered, role="research")
     with pytest.raises(SealViolationError):
         pit.check_span(_bulk_ids(registered)[0], t, t)
+
+
+# --- ADR-063: the data expansion datasets, registered once onto the joint calendar ---------------------------------
+
+
+def _calendared(path: Path) -> Catalog:
+    """A catalog like the operational one after ADR-065: bootstrap, then the joint calendar."""
+    c = Catalog.open(path)
+    bootstrap(c)
+    cal.apply_registration(c, cal.plan_registration(c))
+    return c
+
+
+def test_expansion_puts_every_adr_063_dataset_on_the_joint_calendar(tmp_path: Path) -> None:
+    c = _calendared(tmp_path / "catalog.db")
+    ids = cal.expansion_ids()
+    assert len(ids) == 22 and len(set(ids)) == 22
+    rows = cal.catalog_row_counts(c)
+    result = cal.register_expansion(c)
+    assert (result.datasets_added, result.lag_policies_added, result.seal_epochs_added) == (22, 22, 44)
+    assert sorted(result.moved_to_calendar) == sorted(ids)
+    added = {k: cal.catalog_row_counts(c)[k] - rows[k] for k in rows}
+    assert (
+        added
+        == cal.expected_expansion_rows(22)
+        == {
+            "dataset": 22,
+            "lag_policy": 22,
+            "seal_policy": 66,
+            "seal_window": 22 * 4 + 22 * 26,
+        }
+    )
+    research = [(b.from_ns, b.to_ns) for b in cal.joint_blocks() if b.role == "research"]
+    for ds in ids:
+        seal = c.seal(ds)
+        assert seal.epoch == 3 and seal.rationale == cal.BULK_RATIONALE
+        assert c.research_windows(ds) == [(_ns(2020, 1), _ns(2023, 1)), (_ns(2024, 12), _ns(2026, 7)), *research]
+    c.close()
+
+
+def test_expansion_leaves_every_existing_row_alone_and_a_rerun_adds_nothing(tmp_path: Path) -> None:
+    c = _calendared(tmp_path / "catalog.db")
+    keys = cal.existing_keys(c)
+    digest = cal.seal_rows_digest(c, keys)
+    before = cal.catalog_row_counts(c)
+    assert cal.pending_expansion(c) == cal.expansion_ids()
+    cal.register_expansion(c)
+    assert cal.seal_rows_digest(c, keys) == digest
+    assert cal.pending_expansion(c) == []
+    after = cal.catalog_row_counts(c)
+    again = cal.register_expansion(c)
+    assert (again.datasets_added, again.lag_policies_added, again.seal_epochs_added) == (0, 0, 0)
+    assert again.moved_to_calendar == () and cal.catalog_row_counts(c) == after
+    checks = cal.expansion_checks(
+        c, keys=keys, digest=digest, before=before, expected=cal.expected_expansion_rows(22), queries={"used": 0}
+    )
+    assert checks and all(checks.values())
+    c.close()
+
+
+def test_expansion_checks_fail_on_a_changed_row_count_or_a_holdout_query(tmp_path: Path) -> None:
+    c = _calendared(tmp_path / "catalog.db")
+    keys = cal.existing_keys(c)
+    digest = cal.seal_rows_digest(c, keys)
+    before = cal.catalog_row_counts(c)
+    cal.register_expansion(c)
+    full = cal.expected_expansion_rows(22)
+    ok = cal.expansion_checks(c, keys=keys, digest=digest, before=before, expected=full, queries={"used": 0})
+    assert all(ok.values())
+    queried = cal.expansion_checks(c, keys=keys, digest=digest, before=before, expected=full, queries={"used": 1})
+    assert queried["still_no_queries"] is False
+    short = cal.expected_expansion_rows(21)
+    fewer = cal.expansion_checks(c, keys=keys, digest=digest, before=before, expected=short, queries={})
+    assert fewer["rows_added"] is False  # one dataset more was added than the plan expected
+    c.close()
+
+
+def test_a_registration_cut_off_half_way_is_counted_for_what_it_still_lacks(tmp_path: Path) -> None:
+    """Review finding: `bootstrap_expansion_1` commits insert by insert, so an interrupted --apply can leave a
+    dataset row without its lag and seal rows; the rerun completes it and the checks must count it as expected."""
+    from quant_research.catalog.bootstrap import EXPANSION_1_DATASETS
+
+    c = _calendared(tmp_path / "catalog.db")
+    c.register_dataset(EXPANSION_1_DATASETS[0])  # the dataset row only: lag and seals missing
+    keys = cal.existing_keys(c)
+    digest = cal.seal_rows_digest(c, keys)
+    before = cal.catalog_row_counts(c)
+    todo = cal.expansion_todo(c)
+    assert todo == {**cal.expected_expansion_rows(22), "dataset": 21} and len(cal.pending_expansion(c)) == 21
+    cal.register_expansion(c)
+    checks = cal.expansion_checks(c, keys=keys, digest=digest, before=before, expected=todo, queries={"used": 0})
+    assert all(checks.values())
+    assert cal.expansion_todo(c) == dict.fromkeys(cal.ROW_TABLES, 0)
+    c.close()
+
+
+def _run_expansion_tool(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> tuple[int, dict[str, object]]:
+    tool = Path(__file__).resolve().parents[2] / "tools" / "register_expansion_1.py"
+    monkeypatch.setattr("sys.argv", [str(tool), *args])
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(str(tool), run_name="__main__")
+    out = cast(dict[str, object], json.loads(capsys.readouterr().out))
+    return int(cast(int, done.value.code)), out
+
+
+def test_the_expansion_tool_dry_run_writes_nothing_and_apply_passes_every_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+    (tmp_path / "meta").mkdir()
+    db = tmp_path / "meta" / "catalog.db"
+    c = _calendared(db)
+    keys, digest, rows = cal.existing_keys(c), cal.seal_rows_digest(c, cal.existing_keys(c)), cal.catalog_row_counts(c)
+    c.close()
+    code, dry = _run_expansion_tool(monkeypatch, capsys, [])
+    assert code == 0 and dry["applied"] is False
+    assert dry["would_add"] == cal.expected_expansion_rows(22) and dry["pending"] == cal.expansion_ids()
+    assert all(cast(dict[str, bool], dry["checks"]).values())  # the checks ran on the throwaway copy
+    datasets = cast(dict[str, dict[str, object]], dry["datasets"])
+    assert set(datasets) == set(cal.expansion_ids()) and datasets["defillama.stablecoins_1d"]["lag_hours"] == 48.0
+    assert not (tmp_path / "backup").exists()
+    c = Catalog.open(db)
+    assert cal.seal_rows_digest(c, keys) == digest and cal.catalog_row_counts(c) == rows  # the dry run wrote nothing
+    assert cal.pending_expansion(c) == cal.expansion_ids()
+    c.close()
+    tool = Path(__file__).resolve().parents[2] / "tools" / "register_expansion_1.py"
+    monkeypatch.setattr("sys.argv", [str(tool), "--apply"])
+    with pytest.raises(SystemExit) as refused:  # --apply without the download confirmation: argparse error
+        runpy.run_path(str(tool), run_name="__main__")
+    assert refused.value.code == 2 and "--downloads-stopped" in capsys.readouterr().err
+    code, done = _run_expansion_tool(monkeypatch, capsys, ["--apply", "--downloads-stopped"])
+    checks = cast(dict[str, bool], done["checks"])
+    assert code == 0 and done["applied"] is True and all(checks.values()) and len(checks) == 5
+    assert Path(str(cast(dict[str, object], done["backup"])["path"])).exists()
+    code, rerun = _run_expansion_tool(monkeypatch, capsys, [])  # afterwards a dry run has nothing to add
+    assert code == 0 and rerun["pending"] == [] and set(cast(dict[str, int], rerun["would_add"]).values()) == {0}
+
+
+def test_the_expansion_tool_refuses_to_apply_after_a_holdout_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+    (tmp_path / "meta").mkdir()
+    _calendared(tmp_path / "meta" / "catalog.db").close()
+    _validator_db(tmp_path / "meta" / "validator.db", used=1)
+    tool = Path(__file__).resolve().parents[2] / "tools" / "register_expansion_1.py"
+    monkeypatch.setattr("sys.argv", [str(tool), "--apply", "--downloads-stopped"])
+    with pytest.raises(CatalogError, match="holdout"):
+        runpy.run_path(str(tool), run_name="__main__")
+    assert not (tmp_path / "backup").exists()
