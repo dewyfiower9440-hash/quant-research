@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: adr063reg
 ---
 
@@ -58,11 +58,11 @@ task: adr063reg
 - [x] 1. 테스트 먼저(`register_expansion`, 검사, 도구 dry-run·apply·거부). 실패를 확인한다.
 - [x] 2. `calendar.py` 구현 → 테스트 통과.
 - [x] 3. 도구 구현 → 테스트 통과. `uv run pyright tools/register_expansion_1.py`.
-- [ ] 4. code-reviewer(이 diff) → 게이트 단독 → 커밋 → push → CI → `git fsck --no-dangling` · HEAD == origin/main.
-- [ ] 5. **운영 카탈로그 dry-run**(커밋된 코드로): 결과를 기록 문서에 적고 사용자에게 보고한다. → **정지점: 사용자가 결과를 승인하고 다운로드 작업을 멈춘 뒤에만 6.**
-- [ ] 6. `--apply --downloads-stopped` 1회. 검사가 모두 참이어야 한다. 그 뒤 다시 dry-run으로 "추가 0"(멱등)을 확인한다.
-- [ ] 7. 문서: ADR-063 상태 = 채택 + 등록 결과 보강, 기록 문서, progress → 게이트 → 커밋 → push → CI → fsck.
-- [ ] 8. 계획 닫기(마지막 편집) → 커밋·push. 다운로드 재개는 사용자에게 안내한다(예약 작업은 사용자만 바꾼다).
+- [x] 4. code-reviewer(이 diff) → 게이트 단독 → 커밋 → push → CI → `git fsck --no-dangling` · HEAD == origin/main.
+- [x] 5. **운영 카탈로그 dry-run**(커밋된 코드로): 결과를 기록 문서에 적고 사용자에게 보고한다. → **정지점: 사용자가 결과를 승인하고 다운로드 작업을 멈춘 뒤에만 6.**
+- [x] 6. `--apply --downloads-stopped` 1회. 검사가 모두 참이어야 한다. 그 뒤 다시 dry-run으로 "추가 0"(멱등)을 확인한다.
+- [x] 7. 문서: ADR-063 상태 = 채택 + 등록 결과 보강, 기록 문서, progress → 게이트 → 커밋 → push → CI → fsck.
+- [x] 8. 계획 닫기(마지막 편집) → 커밋·push. 다운로드 재개는 사용자에게 안내한다(예약 작업은 사용자만 바꾼다).
 
 ## 위험
 - **적용 중 다른 쓰기 주체:** 다운로드가 벌크 파일 행을 쓰는 중에 등록하면, 백업에서 복원할 때 그 행을 잃을 수 있다. 그래서 `--downloads-stopped`를 요구하고 `catalog_activity`를 보고한다(D2와 같은 방식).

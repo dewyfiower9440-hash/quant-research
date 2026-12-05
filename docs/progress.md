@@ -814,4 +814,18 @@
   - ADR-078 M1c 채택 기록 + c3 선택 기준 = 잔차
 - 측정 전 고정 숫자 표와 실행 순서는 `decisions.md`의 묶음 끝 메모에 있다. 숫자의 설정 해시 고정은 t1impl2 몫이다.
 - 바꾸지 않은 것: ADR-042·049·057·064~069의 판정·숫자. 코드·테스트·catalog·예약 작업·측정 변경 없음.
+
+# ADR-063 등록 (`docs/plans/2026-12-05-adr063-registration.md`, task `adr063reg`)
+## 상태: **등록 완료** (2026-12-05)
+- 1회 도구 `tools/register_expansion_1.py`(커밋 `9b95ae7`, CI 47520316576 success)
+  - dry-run은 운영 카탈로그를 읽기 전용으로 열고, 임시 사본에서 등록을 실제로 실행한다.
+  - `--apply`는 `--downloads-stopped`가 있어야 하고, holdout 질의가 있으면 거부하며, 백업한 뒤 검사 5개를 돈다.
+  - 리뷰 지적 1건(중간에 끊긴 등록의 기대 행 수)을 고치고 재리뷰를 통과했다.
+- 운영 등록(2026-12-05 12:39Z, 사용자 승인, 다운로드 정지)
+  - 22개 데이터셋, epoch 1 → 2 → 3(공동 달력).
+  - 추가 행: dataset 22, lag 22, seal_policy 66, seal_window 660.
+  - 검사 5개 참, 재실행 추가 0, H_hist 읽기 거부 확인.
+  - 백업: `qr-data/backup/catalog-pre-adr063-20261205T123939Z.db`.
+- ADR-063 상태: 채택 + 등록 보강. 기록: `docs/measurements/2026-12-05-adr063-registration.md`.
+- 다음: 다운로드 재개(사용자) → D4-1 구현(ADR-077).
 - 다음(실행 순서): ADR-063 등록 → D4-1 구현 → t1impl2(스트레스 SR·p·c·SR_in 기록 포함) → 선택 규칙 설정 해시 등록 → 원본 v2로 M2 재실행·M4 → 안 선택 → 검증기 적용 → M2 재확인(결함 탐지 100%) → T5 사전 점검 → c3 → 첫 holdout 질의.

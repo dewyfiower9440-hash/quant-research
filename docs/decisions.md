@@ -800,7 +800,7 @@
 - **근거.** 수치는 독립 재계산과 같았다. 표, 상태 파일의 SHA-256, 확인하지 못한 것은 `docs/measurements/v25-funnel-power.md`의 "측정 V0′·V1" 절.
 - **열린 항목.** 도구는 `--setup`으로 받은 설정 파일도 실행을 시작할 때마다 다시 쓴다(V1에서는 같은 내용). 읽기 전용으로 고치는 것은 다음 변경의 후보다. 남은 손실의 위치(결합 기준, 검증기)와 다음 측정은 초안만 있다(저장소 밖 `C:/dev/auto/working/2026-12-02-next-measure-draft.md`, 사용자 확정 전에는 등록·실행하지 않는다).
 
-## ADR-063 (2026-12-03, **초안 — 제안 상태, 사용자 승인 전에는 등록·실행하지 않는다**) 데이터 확장 1차: 무료·키 없는 데이터셋
+## ADR-063 (2026-12-03, 채택: 사용자 결정 2026-12-05 `task:adr063reg`, 카탈로그 등록 2026-12-05 12:39Z; 덧붙임 1 포함) 데이터 확장 1차: 무료·키 없는 데이터셋
 - **배경.** 데이터 재고표(저장소 밖 `C:/dev/auto/working/2026-12-03-data-source-inventory.md`)와 확장 계획(`docs/plans/2026-12-03-data-expansion-1.md`). 엔드포인트 확인 결과는 `docs/measurements/2026-12-03-data-x1-endpoints.md`. 키가 필요한 것(Upbit 입출금 상태, FRED, ECOS, SoSoValue, Binance 틱 호가)은 이 ADR 밖이다.
 - **결정 1 — 데이터셋(19개, `catalog/bootstrap.py` `EXPANSION_1_DATASETS`).**
   - Binance 벌크: `binance.cm.bulk.liquidation_snapshot`(공개 범위 **2023-06-25 ~ 2024-10-14뿐**), `binance.cm.bulk.klines`(무기한 1m), `binance.cm.bulk.funding`, `binance.um.bulk.delivery_klines`·`binance.cm.bulk.delivery_klines`(BTC·ETH 분기물 1h), `binance.um.bulk.book_ticker`(1분 집계, 파일 2023-05 ~ 2024-03), `binance.option.bulk.bvol_index`(1분 OHLC), `binance.option.bulk.eoh_summary`(2023-05-18 ~ 2023-10-23뿐).
@@ -835,6 +835,14 @@
     - 키 값은 어디에도 출력하지 않는다(`d0/keys.py`).
     - 요청 한도는 문서 값의 절반 이하다. Coinalyze는 분당 20회(문서 40)다.
   - **D12.** Bybit 체결 흐름 종목은 2021-01 기준 Binance 거래대금 상위 30이고, 각 종목은 Bybit 상장일부터 받는다(사용자 결정 2026-12-03). 목록과 근거는 엔드포인트 문서에 있다.
+- **등록 보강 (2026-12-05, task `adr063reg`).** 사용자가 ADR-063(덧붙임 1 포함)을 채택했다. 1회 도구 `tools/register_expansion_1.py`(커밋 `9b95ae7`)로 운영 카탈로그에 등록했다. 기록: `docs/measurements/2026-12-05-adr063-registration.md`.
+  - 데이터셋 22개(1차 19 + 2차 4, 겹침 1). 각 데이터셋에 dataset 행, lag 사전값(결정 2와 덧붙임 1 값 그대로), seal epoch 1 → 2(결정 3) → **epoch 3(ADR-065 공동 달력)**을 넣었다. 결정 3의 "2026-11 이후 구간은 D2 공동 달력 등록 때 함께 정한다"를 이렇게 이행한 것이다. D0 데이터셋도 같은 블록을 받는다.
+  - 추가 행: dataset 22, lag_policy 22, seal_policy 66, seal_window 660.
+  - 검사 5개 모두 참: 기존 seal 행 digest 불변, 추가 행 수 일치, 22개 모두 공동 달력, 연구 창 = epoch 2 연구 창 2개 + 공동 달력 연구 블록 11개, holdout 질의 0.
+  - 재실행 dry-run은 추가 0이다.
+  - 백업: `C:\dev\qr-data\backup\catalog-pre-adr063-20261205T123939Z.db`(sha256 `28b4249d…7204b`).
+  - 결정 5(셀은 VOI·가설로만 연다)와 결정 6(수집 목록은 유니버스가 아니다)은 그대로다. 등록은 읽을 수 있게 할 뿐이고 셀을 열지 않는다.
+  - lag 정책 rationale에는 등록 함수 그대로 "ADR-063 draft"가 남는다(문구일 뿐 값은 결정 2와 같다).
 
 ## ADR-064 (2026-12-04, 채택, 사용자 승인 2026-12-04 05:56Z) 사용자 결정 10건(2026-12-03)과 연구 계획 v3.1 확정
 - **맥락.** 최종 방향 보고서(`C:/dev/auto/working/2026-12-01-final-direction-report.md`) §7의 결정 10건을 사용자가 2026-12-03에 정했고(보고서 §17), §12의 ③으로 v3.1을 확정했다. 결정을 저장소에 기록한다. **기준 숫자는 새로 등록하지 않는다**(D-39의 숫자는 첫 보정 세트 뒤 해시와 함께, 1단 후보 규칙은 M1 사전 등록 뒤 ADR-049 결정 2·3·ADR-058 개정으로).
