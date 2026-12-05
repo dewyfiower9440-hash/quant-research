@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from quant_research.backtest import cost_calibration as cc
+from quant_research.backtest.costs import abdi_ranaldo, corwin_schultz
 
 HOUR = 3_600 * 10**9
 DAY = 24 * HOUR
@@ -257,3 +258,149 @@ def test_the_vectorised_arrays_equal_the_lookup_on_every_branch() -> None:
         for i, s in enumerate(symbols)
     }
     assert {"symbol_hour_vol", "symbol_hour", "symbol", "month_symbol", "adv_decile", "prior"} <= steps
+
+
+# --- step 6: the pieces the calibration tool computes -----------------------------------------------------------
+
+
+def test_hourly_mid_vol_is_the_daily_scaled_std_of_minute_mid_returns() -> None:
+    """One sample per second for an hour; the mid alternates +-0.1 % each minute: std of minute log returns
+    times sqrt(1440)."""
+    n = 3_600
+    t = T0 + np.arange(n, dtype=np.int64) * 10**9
+    minute = np.arange(n) // 60
+    mid = np.where(minute % 2 == 0, 100.0, 100.1)
+    vols = cc.hourly_mid_vol(["AAAUSDT"] * n, t, mid * 0.9999, mid * 1.0001)
+    r = np.diff(np.log(np.where(np.arange(60) % 2 == 0, 100.0, 100.1)))
+    assert vols[("AAAUSDT", T0)] == pytest.approx(float(np.std(r, ddof=1)) * math.sqrt(1_440), rel=1e-9)
+    few = cc.hourly_mid_vol(["AAAUSDT"] * 120, t[:120], mid[:120], mid[:120])
+    assert few == {}  # fewer than 30 minutes: no estimate
+
+
+def test_bar_estimators_are_half_spreads_from_hourly_bars() -> None:
+    highs = [101.0, 101.2, 100.9, 101.1]
+    lows = [99.0, 99.3, 99.1, 99.2]
+    closes = [100.0, 100.5, 99.8, 100.3]
+    cs, ar = cc.bar_half_spreads(highs, lows, closes)
+    pairs = [corwin_schultz(highs[i], lows[i], highs[i + 1], lows[i + 1]) for i in range(3)]
+    assert cs == pytest.approx(float(np.mean(pairs)) / 2)
+    assert ar == pytest.approx(abdi_ranaldo(closes, highs, lows) / 2)
+    one = cc.bar_half_spreads([101.0], [99.0], [100.0])  # one bar: no pair, no estimate
+    assert math.isnan(one[0]) and math.isnan(one[1])
+
+
+def test_month_levels_scale_the_estimator_by_the_adv_decile_ratio_of_the_j_block() -> None:
+    measured = {"AAAUSDT": 0.0002, "BBBUSDT": 0.0004}
+    estimated_j = {"AAAUSDT": 0.0004, "BBBUSDT": 0.0008}  # ratio 0.5 for both
+    adv_j = {"AAAUSDT": 1e9, "BBBUSDT": 1e8}
+    history = {"AAAUSDT": {"2021-03": 0.001}, "CCCUSDT": {"2021-03": 0.002}}
+    adv_hist = {"AAAUSDT": {"2021-03": 1e9}, "CCCUSDT": {"2021-03": 5e7}}
+    levels, ratio = cc.month_levels(measured, estimated_j, adv_j, history, adv_hist)
+    assert ratio == pytest.approx(0.5)
+    assert levels["AAAUSDT"]["2021-03"] == pytest.approx(0.0005)
+    assert levels["CCCUSDT"]["2021-03"] == pytest.approx(0.001)  # outside the measured: same decile ratio
+
+
+def test_depth_impact_k_inverts_the_square_root_law_on_a_linear_book() -> None:
+    """A book holding 1e6 notional per 1 % on the buy side: a 1e5 order moves the price 0.1 %."""
+    pcts = np.array([0.2, 1.0, 2.0, 3.0, 4.0, 5.0])
+    notional = pcts * 1e6
+    k = cc.depth_impact_k(pcts, notional, q=1e5, sigma_daily=0.02, adv=1e8, impact_y=0.7)
+    assert k == pytest.approx(0.001 / (0.7 * 0.02 * math.sqrt(1e5 / 1e8)), rel=1e-9)
+    assert math.isnan(cc.depth_impact_k(pcts, notional, q=1e7, sigma_daily=0.02, adv=1e8, impact_y=0.7))  # beyond 5 %
+
+
+def test_repriced_sr_moves_the_cost_difference_evenly_over_the_days() -> None:
+    pnl = np.array([0.01, -0.005, 0.008, 0.002, -0.001])
+    same = cc.repriced_sr(pnl, costs_fraction=0.01, ratio=1.0)
+    assert same == pytest.approx(float(np.mean(pnl) / np.std(pnl, ddof=1)))
+    dearer = cc.repriced_sr(pnl, costs_fraction=0.01, ratio=2.0)  # 1 % more cost spread over 5 days
+    assert dearer == pytest.approx(float(np.mean(pnl - 0.002) / np.std(pnl, ddof=1)))
+
+
+# --- step 6 review fixes -------------------------------------------------------------------------------------------
+
+
+def test_level_is_the_month_or_symbol_level_without_the_hour_shape_and_uses_the_adv_decile() -> None:
+    """Review finding 1: re-pricing a whole run needs the symbol's level, not one UTC hour's cell."""
+    table = cc.CostCalibration(
+        symbol_level={"AAAUSDT": 2e-4},
+        cells={"AAAUSDT|3": 9e-4},
+        vol_edges={},
+        adv_edges=tuple(float(x) for x in np.linspace(1e8, 9e8, 9)),
+        adv_levels=tuple(float(x) for x in np.linspace(1e-4, 1e-3, 10)),
+        month_level={"AAAUSDT": {"2021-03": 5e-4}, "XYZUSDT": {"2021-03": 7e-4}},
+    )
+    march = 1_614_556_800 * 10**9 + 3 * HOUR
+    assert table.level("AAAUSDT", T0 + 3 * HOUR, adv=None) == pytest.approx(2e-4)  # not the 9 bp cell
+    assert table.level("AAAUSDT", march, adv=None) == pytest.approx(5e-4)
+    assert table.level("XYZUSDT", march, adv=None) == pytest.approx(7e-4)
+    assert table.level("ZZZUSDT", march, adv=5e8) == pytest.approx(table.adv_levels[5])
+    assert math.isnan(table.level("ZZZUSDT", march, adv=None))
+
+
+def test_breakeven_multiple_is_where_the_mean_pnl_after_scaled_costs_is_zero() -> None:
+    """Review finding 2: total pnl 0.01 net of costs 0.02 (fractions of capital) breaks even at 1.5x the costs."""
+    pnl = np.array([0.004, 0.003, 0.003])
+    assert cc.breakeven_multiple(pnl, costs_fraction=0.02) == pytest.approx(1.5)
+    assert cc.repriced_sr(pnl, costs_fraction=0.02, ratio=1.5) == pytest.approx(0.0, abs=1e-12)
+    assert cc.breakeven_multiple(np.array([-0.01, -0.01]), costs_fraction=0.01) is None  # loses before costs
+    assert cc.breakeven_multiple(pnl, costs_fraction=0.0) is None
+
+
+def test_impact_k_is_fitted_by_least_squares_per_adv_decile() -> None:
+    """Review finding 3 (ADR-077 decision 3): y = k x per ADV decile, k = sum(xy) / sum(xx); deciles without
+    points take the overall fit."""
+    rng = np.random.default_rng(5)
+    points: list[tuple[float, float, float]] = []
+    for adv, k in ((1e7, 2.0), (1e9, 0.5)):
+        for _ in range(50):
+            x = float(rng.uniform(1e-4, 1e-3))
+            points.append((adv, x, k * x))
+    edges, ks = cc.fit_impact_k_by_adv_decile(points)
+    assert len(edges) == 9 and len(ks) == 10
+    assign = cc.assign_impact_k({"LOW": 1e7, "HIGH": 1e9}, edges, ks)
+    assert assign["LOW"] == pytest.approx(2.0) and assign["HIGH"] == pytest.approx(0.5)
+    with pytest.raises(ValueError, match="no impact"):
+        cc.fit_impact_k_by_adv_decile([])
+
+
+def test_hourly_mid_vol_uses_only_consecutive_minutes() -> None:
+    """Review finding 5: a gap of several minutes is not one minute's return."""
+    minutes = [m for m in range(60) if not 20 <= m < 30]  # a 10-minute collector gap
+    t = np.asarray([T0 + m * 60 * 10**9 for m in minutes], dtype=np.int64)
+    mid = np.asarray([100.0 if m < 25 else 105.0 for m in minutes])  # the jump falls inside the gap
+    vols = cc.hourly_mid_vol(["AAAUSDT"] * len(t), t, mid, mid)
+    assert vols[("AAAUSDT", T0)] == pytest.approx(0.0, abs=1e-12)  # no consecutive-minute move at all
+
+
+def test_month_levels_use_each_decile_its_own_ratio() -> None:
+    """Review finding 4: two ADV deciles with different measured / estimated ratios."""
+    measured = {f"L{i}": 0.0004 for i in range(5)} | {f"H{i}": 0.0001 for i in range(5)}
+    estimated = {f"L{i}": 0.0002 for i in range(5)} | {f"H{i}": 0.0002 for i in range(5)}  # ratio 2 vs 0.5
+    adv_j = {f"L{i}": 1e7 * (1 + i / 100) for i in range(5)} | {f"H{i}": 1e9 * (1 + i / 100) for i in range(5)}
+    history = {"LOWX": {"2021-03": 0.001}, "HIGHX": {"2021-03": 0.001}}
+    adv_hist = {"LOWX": {"2021-03": 1e7}, "HIGHX": {"2021-03": 2e9}}
+    levels, _ = cc.month_levels(measured, estimated, adv_j, history, adv_hist)
+    assert levels["LOWX"]["2021-03"] == pytest.approx(0.002) and levels["HIGHX"]["2021-03"] == pytest.approx(0.0005)
+
+
+def test_an_hour_with_too_few_consecutive_minute_returns_has_no_vol() -> None:
+    """Re-review finding 1: 30 minutes every other minute have no consecutive pair (the std was None and the tool
+    crashed); two 15-minute blocks have 28 returns, below the 29 an hour of 30 minutes gives."""
+    alternate = [T0 + m * 120 * 10**9 for m in range(30)]
+    t = np.asarray(alternate, dtype=np.int64)
+    mid = 100.0 + np.arange(30, dtype=np.float64)
+    assert cc.hourly_mid_vol(["AAAUSDT"] * 30, t, mid, mid) == {}
+    blocks = [T0 + m * 60 * 10**9 for m in [*range(15), *range(30, 45)]]
+    t2 = np.asarray(blocks, dtype=np.int64)
+    assert cc.hourly_mid_vol(["AAAUSDT"] * 30, t2, mid, mid) == {}
+
+
+def test_impact_k_deciles_are_cut_on_one_adv_per_symbol() -> None:
+    """Re-review finding 2: a symbol with many points must not move the decile edges (one ADV per symbol, as
+    the spread deciles)."""
+    points = [(1e7, 1e-3, 2e-3)] * 500 + [(float(a), 1e-3, 1e-3) for a in np.linspace(1e8, 1e9, 9)]
+    edges, _ = cc.fit_impact_k_by_adv_decile(points)
+    expected = np.quantile(np.asarray([1e7, *np.linspace(1e8, 1e9, 9)]), np.arange(1, 10) / 10)
+    np.testing.assert_allclose(edges, expected)

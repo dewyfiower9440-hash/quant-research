@@ -147,8 +147,8 @@ class PointInTime:
         # the guard needs these columns whatever the caller asks for (no received_ns = a looser event + lag guard)
         wanted = None if columns is None else list(dict.fromkeys([*_GUARD_COLUMNS, *columns]))
         frame = load_events(data_root, dataset_id, days, symbols=symbols, columns=wanted).frame
-        if frame.height == 0:
-            return frame
+        if frame.height == 0:  # nothing read: the same columns a read with rows has
+            return frame.with_columns(pl.lit(None, dtype=pl.Int64).alias("available_ns"))
         ev = pl.col("event_ns").cast(pl.Int64)
         return self.rows_visible(frame.filter((ev >= first_ns) & (ev <= last_ns)), dataset_id)
 

@@ -107,4 +107,4 @@ def test_the_guarded_read_always_reads_the_columns_the_guard_needs(catalog: Cata
     frame = pit.load_events(tmp_path, DS, D0 + DAY, D0 + 2 * DAY - S, symbols=["AAAUSDT"], columns=["bid_price"])
     assert {"symbol", "event_ns", "received_ns", "bid_price", "available_ns"} <= set(frame.columns)
     empty = pit.load_events(tmp_path, DS, D0 + 2 * DAY, D0 + 3 * DAY - S, symbols=["ZZZUSDT"], columns=["bid_price"])
-    assert empty.height == 0 and {"symbol", "event_ns", "bid_price"} <= set(empty.columns)
+    assert empty.height == 0 and {"symbol", "event_ns", "bid_price", "available_ns"} <= set(empty.columns)

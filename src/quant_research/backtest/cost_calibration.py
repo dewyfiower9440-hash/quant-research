@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import numpy as np
+import polars as pl
 from numpy.typing import NDArray
 
 F64 = NDArray[np.float64]
@@ -59,18 +60,21 @@ def hourly_half_spreads(symbols: Sequence[str], event_ns: I64, bid: F64, ask: F6
     valid samples are left out (collector gaps, ADR-077 decision 1)."""
     if len(symbols) == 0:
         raise ValueError("no quote samples")
-    hs = sample_half_spreads(bid, ask)
-    hours = np.asarray(event_ns, dtype=np.int64) // HOUR_NS * HOUR_NS
-    groups: dict[tuple[str, int], list[float]] = defaultdict(list)
-    for s, h, v in zip(symbols, hours.tolist(), hs.tolist(), strict=True):
-        if math.isfinite(v):
-            groups[(s, int(h))].append(v)
-    out = [
-        HourStat(s, h, float(np.median(vals)), len(vals))
-        for (s, h), vals in sorted(groups.items())
-        if len(vals) >= MIN_SAMPLES
-    ]
-    return out
+    frame = pl.DataFrame(
+        {
+            "symbol": list(symbols),
+            "hour": np.asarray(event_ns, dtype=np.int64) // HOUR_NS * HOUR_NS,
+            "hs": sample_half_spreads(bid, ask),
+        }
+    )
+    grouped = (
+        frame.filter(pl.col("hs").is_not_nan())
+        .group_by("symbol", "hour")
+        .agg(pl.col("hs").median().alias("median"), pl.len().alias("n"))
+        .filter(pl.col("n") >= MIN_SAMPLES)
+        .sort("symbol", "hour")
+    )
+    return [HourStat(str(s), int(h), float(m), int(n)) for s, h, m, n in grouped.iter_rows()]
 
 
 def _hour_of_day(ts_ns: int) -> int:
@@ -159,6 +163,17 @@ class CostCalibration:
             decile = int(np.searchsorted(np.asarray(self.adv_edges), adv, side="right"))
             return self.adv_levels[min(decile, len(self.adv_levels) - 1)], "adv_decile"
         return math.nan, "prior"
+
+    def level(self, symbol: str, ts_ns: int, *, adv: float | None) -> float:
+        """A symbol's level at `ts_ns` without the hour / volatility shape (re-pricing a whole run): its month
+        level, else its J-block level, else its ADV decile; NaN = the prior."""
+        month = self.month_level.get(symbol, {}).get(_month(ts_ns))
+        if month is not None:
+            return month
+        level = self.symbol_level.get(symbol)
+        if level is not None:
+            return level
+        return self._resolve(symbol, ts_ns, None, adv)[0]
 
     def lookup(self, symbol: str, ts_ns: int, *, sigma_daily: float | None, adv: float | None) -> float:
         """The half spread of a trade of `symbol` decided at `ts_ns`; NaN = no estimate (the cost prior)."""
@@ -350,3 +365,165 @@ def estimator_check(
             boot.append(r)
     lo, hi = (float(np.quantile(boot, 0.05)), float(np.quantile(boot, 0.95))) if boot else (math.nan, math.nan)
     return EstimatorCheck(rho, lo, hi, len(keys), math.isfinite(rho) and rho >= MIN_ESTIMATOR_RHO)
+
+
+# --- the pieces the calibration tool computes (tools/calibrate_costs.py) -----------------------------------------
+
+MIN_VOL_MINUTES = 30  # an hour's volatility needs this many minute mids
+
+
+def hourly_mid_vol(symbols: Sequence[str], event_ns: I64, bid: F64, ask: F64) -> dict[tuple[str, int], float]:
+    """Each (symbol, UTC hour)'s volatility in daily units: the std of the log returns between the last mids of
+    consecutive minutes, times sqrt(1440); hours with fewer than `MIN_VOL_MINUTES` - 1 returns between
+    consecutive minutes are left out."""
+    t = np.asarray(event_ns, dtype=np.int64)
+    frame = pl.DataFrame(
+        {
+            "symbol": list(symbols),
+            "t": t,
+            "mid": (np.asarray(bid, dtype=np.float64) + np.asarray(ask, dtype=np.float64)) / 2,
+        }
+    ).filter(pl.col("mid").is_finite() & (pl.col("mid") > 0))
+    minutes = (
+        frame.with_columns((pl.col("t") // HOUR_NS * HOUR_NS).alias("hour"), (pl.col("t") // 60_000_000_000).alias("m"))
+        .sort("symbol", "t")
+        .group_by("symbol", "hour", "m", maintain_order=True)
+        .agg(pl.col("mid").last())
+        .sort("symbol", "hour", "m")
+    )
+    per_hour = (
+        minutes.with_columns(
+            pl.col("mid").log().diff().over("symbol", "hour").alias("r"),
+            pl.col("m").diff().over("symbol", "hour").alias("gap"),
+        )
+        .with_columns(pl.when(pl.col("gap") == 1).then(pl.col("r")).alias("r"))  # consecutive minutes only
+        .group_by("symbol", "hour")
+        .agg(pl.col("r").std(ddof=1).alias("sd"), pl.col("r").count().alias("n_r"))
+        # the returns of consecutive minutes an hour of MIN_VOL_MINUTES minutes gives at least
+        .filter((pl.col("n_r") >= MIN_VOL_MINUTES - 1) & pl.col("sd").is_not_null())
+    )
+    return {(str(s), int(h)): float(sd) * math.sqrt(1_440) for s, h, sd, _n in per_hour.iter_rows()}
+
+
+def bar_half_spreads(highs: Sequence[float], lows: Sequence[float], closes: Sequence[float]) -> tuple[float, float]:
+    """(Corwin-Schultz, Abdi-Ranaldo) half spreads of a symbol from its consecutive hourly bars (the estimators
+    return full spreads; the CS value is the mean over bar pairs). NaN when fewer than two bars."""
+    from quant_research.backtest.costs import abdi_ranaldo, corwin_schultz
+
+    if len(highs) < 2:
+        return math.nan, math.nan
+    pairs = [corwin_schultz(highs[i], lows[i], highs[i + 1], lows[i + 1]) for i in range(len(highs) - 1)]
+    return float(np.mean(pairs)) / 2, abdi_ranaldo(closes, highs, lows) / 2
+
+
+def month_levels(
+    measured: Mapping[str, float],
+    estimated_j: Mapping[str, float],
+    adv_j: Mapping[str, float],
+    history: Mapping[str, Mapping[str, float]],
+    adv_history: Mapping[str, Mapping[str, float]],
+) -> tuple[dict[str, dict[str, float]], float]:
+    """ADR-077 decision 2: a symbol-month's level = its bar estimate times the J-block ratio measured / estimated
+    of its ADV decile (deciles of the J-block symbols' ADV; a decile without symbols takes the overall median
+    ratio). Returns the levels and the overall median ratio."""
+    ratios = {
+        s: measured[s] / estimated_j[s]
+        for s in measured
+        if s in estimated_j and estimated_j[s] > 0 and math.isfinite(estimated_j[s]) and s in adv_j
+    }
+    if not ratios:
+        return {}, math.nan
+    overall = float(np.median(list(ratios.values())))
+    advs = np.asarray([adv_j[s] for s in ratios], dtype=np.float64)
+    edges = np.quantile(advs, np.arange(1, 10) / 10)
+    groups: list[list[float]] = [[] for _ in range(10)]
+    for s, r in ratios.items():
+        groups[int(np.searchsorted(edges, adv_j[s], side="right"))].append(r)
+    by_decile = [float(np.median(g)) if g else overall for g in groups]
+    out: dict[str, dict[str, float]] = {}
+    for s, months in history.items():
+        for month, est in months.items():
+            adv = adv_history.get(s, {}).get(month)
+            if not (math.isfinite(est) and est > 0) or adv is None or not math.isfinite(adv):
+                continue
+            ratio = by_decile[int(np.searchsorted(edges, adv, side="right"))]
+            out.setdefault(s, {})[month] = est * ratio
+    return out, overall
+
+
+def depth_impact_k(pcts: F64, notional: F64, *, q: float, sigma_daily: float, adv: float, impact_y: float) -> float:
+    """ADR-077 decision 3: the k that makes Y * k * sigma * sqrt(Q / ADV) equal the price move an order of `q`
+    notional makes through one side of the book (cumulative notional at +-pcts %, linear from 0 at 0 %). NaN when
+    the order is beyond the deepest level or an input is not positive."""
+    p = np.concatenate([[0.0], np.abs(np.asarray(pcts, dtype=np.float64))])
+    n = np.concatenate([[0.0], np.asarray(notional, dtype=np.float64)])
+    order = np.argsort(p)
+    p, n = p[order], n[order]
+    if not (q > 0 and sigma_daily > 0 and adv > 0) or q > n[-1] or np.any(np.diff(n) < 0):
+        return math.nan
+    move = float(np.interp(q, n, p)) / 100
+    return move / (impact_y * sigma_daily * math.sqrt(q / adv))
+
+
+def repriced_sr(pnl_daily: F64, *, costs_fraction: float, ratio: float) -> float:
+    """Decision 7 (re-pricing, not a trial): the daily SR after the run's total cost (a fraction of capital)
+    is scaled by `ratio`, the difference spread evenly over the days."""
+    pnl = np.asarray(pnl_daily, dtype=np.float64)
+    if pnl.shape[0] < 2:
+        return math.nan
+    adjusted: F64 = np.asarray(pnl - costs_fraction * (ratio - 1.0) / pnl.shape[0], dtype=np.float64)
+    sd = float(np.std(adjusted, ddof=1))
+    return float(np.mean(adjusted)) / sd if sd > 0 else math.nan
+
+
+def breakeven_multiple(pnl_daily: F64, *, costs_fraction: float) -> float | None:
+    """Decision 7: the cost multiple at which the run's mean daily pnl is zero (same re-pricing as
+    `repriced_sr`: 1 + total pnl / total cost); None without costs or when the run loses before costs."""
+    pnl = np.asarray(pnl_daily, dtype=np.float64)
+    if costs_fraction <= 0 or pnl.shape[0] == 0:
+        return None
+    multiple = 1.0 + float(np.dot(pnl, np.ones(pnl.shape[0]))) / costs_fraction
+    return multiple if multiple > 0 else None
+
+
+def fit_impact_k_by_adv_decile(
+    points: Sequence[tuple[float, float, float]],
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Decision 3: least-squares k of y = k x per ADV decile, from (adv, x = Y sigma sqrt(Q / ADV), y = observed
+    move) points; a decile without points takes the overall fit. Returns (9 decile edges, 10 k)."""
+    finite = [(a, x, y) for a, x, y in points if math.isfinite(a) and a > 0 and math.isfinite(x) and math.isfinite(y)]
+    if not finite:
+        raise ValueError("no impact points to fit")
+    advs = np.asarray([a for a, _, _ in finite], dtype=np.float64)
+    # edges on one ADV per symbol (the distinct ADVs), as the spread deciles: many points must not move them
+    edges = np.quantile(np.unique(advs), np.arange(1, 10) / 10)
+    xs = np.asarray([x for _, x, _ in finite], dtype=np.float64)
+    ys = np.asarray([y for _, _, y in finite], dtype=np.float64)
+    overall = float(np.dot(xs, ys) / np.dot(xs, xs))
+    decile = np.searchsorted(edges, advs, side="right")
+    ks: list[float] = []
+    for d in range(10):
+        sel = decile == d
+        sxx = float(np.dot(xs[sel], xs[sel]))
+        ks.append(float(np.dot(xs[sel], ys[sel])) / sxx if sxx > 0 else overall)
+    return tuple(float(e) for e in edges), tuple(ks)
+
+
+def assign_impact_k(adv: Mapping[str, float], edges: Sequence[float], ks: Sequence[float]) -> dict[str, float]:
+    """Each symbol with a finite positive ADV gets its decile's k."""
+    e = np.asarray(edges, dtype=np.float64)
+    return {
+        s: float(ks[int(np.searchsorted(e, a, side="right"))]) for s, a in adv.items() if math.isfinite(a) and a > 0
+    }
+
+
+def depth_move(pcts: F64, notional: F64, *, q: float) -> float:
+    """The relative price move an order of `q` notional makes through one side of the book (cumulative notional at
+    +-pcts %, linear from 0 at 0 %); NaN beyond the deepest level or for a non-monotone curve."""
+    p = np.concatenate([[0.0], np.abs(np.asarray(pcts, dtype=np.float64))])
+    n = np.concatenate([[0.0], np.asarray(notional, dtype=np.float64)])
+    order = np.argsort(p)
+    p, n = p[order], n[order]
+    if not q > 0 or q > n[-1] or np.any(np.diff(n) < 0):
+        return math.nan
+    return float(np.interp(q, n, p)) / 100
