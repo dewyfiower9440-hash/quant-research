@@ -85,6 +85,12 @@ Stack: Python (uv)
   D4-1 cost calibration (077), residual SR as the c3 selection default (078). Verdicts:
   `docs/measurements/2026-12-05-m1c-m2-verdict.md`; the fixed-number table and execution order end the bundle in
   `docs/decisions.md`
+- D4-1 cost calibration (ADR-077, addendum 1): `backtest/cost_calibration.py` (`CostCalibration` table, JSON + sha256
+  id `cost-cal-v1:<sha12>`), `CostModel.calibration` / `prior_floor` (left out of the experiment key at their defaults),
+  `Market.half_spread` / `impact_k`, `RunConfig.calibration_table`, guarded quote reads `PointInTime.load_events`;
+  tool `tools/calibrate_costs.py` (dry run by default, `--write` into `qr-data/run/cost-calibration/`, never
+  overwrites). Current table `cost-cal-v1:ecb38effb8f1` (`docs/measurements/2026-12-05-cost-calibration.md`);
+  `tools/run_validator.py` does not load it yet
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

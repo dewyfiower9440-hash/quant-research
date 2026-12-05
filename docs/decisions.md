@@ -1172,6 +1172,15 @@
 - **대안과 기각.** bookTicker 벌크로 보정(H_hist, 불변-4). 봉 추정기만(실측 앵커 없음). c3 뒤로 미룸(새 trial로 N 증가). 적용 전후 표를 재실행으로(93 trial, N 상한의 약 9%). 보정표 전체를 CostModel에(실험 키 비대·불안정).
 - **위험.** J 블록이 짧다(c3 시작 때 약 50~65일): 대체 순서로 내려가는 칸이 많을 것이라 칸별 유효 시간을 보고한다. 최근 시장으로 과거를 보정한다(민감도 표). T0 수집 공백(D1)이 특정 시간대에 몰리면 보고한다.
 - **연결.** 계획 파일 `docs/plans/<날짜>-d4-1-costs.md`(구현 세션에서 작성·승인). 단계: (1) 보정 순수 함수 `backtest/cost_calibration.py`(경계: 대체 유효 시간 9/10, 표본 3,239/3,240, 상관 조건, 빈 입력 오류) → (2) 보정표 형식·버전 id(JSON + sha256) → (3) `CostModel.calibration`·`rate(..., half_spread)`·`Market.half_spread`·`impact_k`·`trade_rate`(**보정이 없으면 결과가 바이트 단위로 같다**) → (4) 실험 키(빈 `calibration`이면 지금 키) → (5) S1 스위치 → (7) 도구 `tools/calibrate_costs.py`(연구 창 밖 거부, dry-run, 출력은 `qr-data/run/`) → (8) 적용 전후 표 `--impact-table` → (6) impact k → (9) 하네스 v2 setup `cost` → (10) 문서(`docs/measurements/<날짜>-cost-calibration.md`). 단계 3·4는 위험 경로라 code-reviewer를 돌린다. 약 5~7일. 검증기 비용(결정 6)은 같은 계획에서 구현하되 첫 질의 전에 끝낸다.
+- **보강 1(2026-12-05, 구현과 첫 보정, task `d41impl`).** 계획 `docs/plans/2026-12-05-d4-1-costs.md`, 기록 `docs/measurements/2026-12-05-cost-calibration.md`. 결정과 숫자는 바꾸지 않았다.
+  - 구현: 커밋 `d45f5e3`(시장 배열·엔진), `c1811dd`(가드 호가 읽기, `RunConfig.calibration_table` 일치 검사, S1 스위치, 검증기 `prior_floor`), `73c9e3b`(도구 `tools/calibrate_costs.py`). 보정이 없으면 실험 키와 결과가 지금과 같다(테스트로 고정, S1 키 포함).
+  - 수수료(결정 4): 공식 FAQ https://www.binance.com/en/support/faq/360033544231 (2026-05-01 수정, 2026-12-05 확인)가 Regular User maker 0.02%·taker 0.05%로 지금 값과 같다. 공식 요율표는 읽지 못했다(미확인). 값은 그대로다.
+  - **보정표 `cost-cal-v1:ecb38effb8f1`**(`C:\dev\qr-data\run\cost-calibration\`). J0 호가 2026-11-08 10:21:50Z ~ 2026-12-05 17:01:38Z, 110종목 중 102종목 수준, 칸 1,435, 종목 수준 중앙값 0.89 bp.
+  - 추정기 판정(결정 2): Corwin-Schultz ρ 0.567(90% 구간 0.380 ~ 0.703, n 63) **채택**, Abdi-Ranaldo ρ 0.080 탈락. 구간 하한이 0.5 아래다(점추정 기준으로 판정). "top50"은 T0 호가 수집 종목으로 읽었다. 실측/추정 비율 0.024.
+  - impact(결정 3): book_depth 커버리지 0.967(최근 연구 월 2026-04 ~ 06, depth 파일이 있는 종목 기준) → **D4-1b로 나누지 않고 직접 맞춤.** k 중앙값 2.80(74종목 모두 사전값 1보다 큼).
+  - 원문과 다른 점(공개): ADV는 2026-06 1m klines(36종목 ADV 없음), impact 구간은 최근 연구 월 3개, 재가격은 회전율 가중 대신 균등 가중, 변동성 구간은 `sigma_daily` 근사.
+  - 결정 6의 영향: impact k가 모두 사전값보다 커서 검증기 비용은 커지는 방향이다. 검증기 도구(`tools/run_validator.py`)가 보정표를 읽는 연결은 다음 작업이며 첫 holdout 질의 전 필수다.
+  - 하네스 v2 `cost`(결정 8)와 c3의 S1 스위치 켬(결정 9)은 각각 t1impl2와 c3 등록 때 한다.
 
 ## ADR-078 (2026-12-05, 채택: 사용자 결정 2026-12-05; ADR-068 결정 3의 M1c 판정 기록) 잔차 선택 채택과 c3 기본 선택 기준
 - **맥락.** M1c(확인 ×1, 잔차 선택, 1,146배치, code_sha 621bfa4, 설정 해시 `d815194d…`)가 끝났다. 판정 기록 `docs/measurements/2026-12-05-m1c-m2-verdict.md` §1, result-verifier 독립 재계산 일치.

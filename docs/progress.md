@@ -829,3 +829,10 @@
 - ADR-063 상태: 채택 + 등록 보강. 기록: `docs/measurements/2026-12-05-adr063-registration.md`.
 - 다음: 다운로드 재개(사용자) → D4-1 구현(ADR-077).
 - 다음(실행 순서): ADR-063 등록 → D4-1 구현 → t1impl2(스트레스 SR·p·c·SR_in 기록 포함) → 선택 규칙 설정 해시 등록 → 원본 v2로 M2 재실행·M4 → 안 선택 → 검증기 적용 → M2 재확인(결함 탐지 100%) → T5 사전 점검 → c3 → 첫 holdout 질의.
+
+# D4-1 비용 보정 (`docs/plans/2026-12-05-d4-1-costs.md`, task `d41impl`, ADR-077)
+## 상태: **구현·첫 보정 완료 / 검증기 연결 대기** (2026-12-05)
+- 구현 커밋 `d45f5e3`·`c1811dd`·`73c9e3b`(CI 47530494263 success). 보정이 없으면 실험 키와 결과가 그대로다.
+- 2026-11 UM 1m klines를 사용자가 받은 뒤 운영 실행: 보정표 `cost-cal-v1:ecb38effb8f1`(`qr-data/run/cost-calibration/`). 기록 `docs/measurements/2026-12-05-cost-calibration.md`, ADR-077 보강 1.
+- 판정: Corwin-Schultz 채택(ρ 0.567, 구간 하한 0.380), Abdi-Ranaldo 탈락, impact 직접 맞춤(커버리지 0.967, k 중앙값 2.80).
+- 다음: `tools/run_validator.py`가 보정표를 읽도록 연결(첫 holdout 질의 전 필수) → t1impl2. 사용자: 예약 작업 `qr-bulk-download`·`qr-data-queue` 다시 켜기.
