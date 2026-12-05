@@ -79,6 +79,12 @@ Stack: Python (uv)
 - T1 M1 / M2 harness (ADR-067 / ADR-068, settings hash pinned by `tools/m1_settings.py` and a test):
   `tools/measure_funnel_power.py --m1 m1a|m1b|m1c` (m1b / m1c read m1a's `--setup`; `--trial` = M1-0) and `--m2 precise`;
   stage-1 switch `CampaignConfig.stage1_rule`, residual selection `selection_sr` (research migration 0004)
+- ADR bundle 2026-12-05 (ADR-070..078, registered, not implemented): harness source v2 `neutral` (071), c3 N cap 1000
+  and exhausted / absent closing (072), T5 pre-check and R0 combo gate (073), null-cause probe (074), power duty and
+  alpha review before the first query (075), lag-stress strengthening required before the first holdout query (076),
+  D4-1 cost calibration (077), residual SR as the c3 selection default (078). Verdicts:
+  `docs/measurements/2026-12-05-m1c-m2-verdict.md`; the fixed-number table and execution order end the bundle in
+  `docs/decisions.md`
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
