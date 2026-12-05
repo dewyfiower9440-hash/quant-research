@@ -976,7 +976,9 @@ def m1_fields(
 ) -> dict[str, object]:
     """The M1 columns of a row (T1 design §F.2-2..4): pooled days and p, the fixed-N bars, every rule's verdict,
     the validator verdict of a loose candidate (with its insufficient flag and reasons), the S3 SR before costs
-    (improvement 5) and the holdout's kurtosis and resampled crash days (improvement 4)."""
+    (improvement 5) and the holdout's kurtosis and resampled crash days (improvement 4). ADR-067 addendum 2: the
+    raw SRs and the cause judged on them (ADR-057 decision 3), which the runner fills under the residual selection
+    only; under the raw selection they are None and the main columns are the raw ones."""
     return {
         "pooled_days": summary.get("pooled_days"),
         "pooled_p": summary.get("pooled_p"),
@@ -989,7 +991,63 @@ def m1_fields(
         "s3_sr_gross": s3_sr_gross,
         "holdout_kurtosis": holdout_kurtosis,
         "crash_days": crash_days,
+        **{key: summary.get(key) for key in RAW_COLUMNS},
     }
+
+
+RAW_COLUMNS = ("best_sr_net_raw", "s3_sr_raw", "cross_sr_raw", "pooled_sr_raw", "cause_raw")
+
+
+@dataclass(frozen=True, slots=True)
+class NullFamilyRow:
+    """ADR-069 decision 1: one (family, sizing) group of a run's null. `mean_z` / `se`: the own S3 SR on the own
+    confirmation scale (SR x sqrt(days)) over the batches whose S3 ran; `mean_z_raw`: the same on the raw SR when
+    the rows carry it (residual selection), else None."""
+
+    family: str
+    sizing: str
+    batches: int
+    measured: int
+    mean_z: float | None
+    se: float | None
+    r0_candidates: int
+    mean_z_raw: float | None
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def null_family_table(rows: Sequence[Mapping[str, object]], *, own_days: int) -> list[NullFamilyRow]:
+    """ADR-069 decision 1: the null by family x sizing (a diagnostic; verdicts use the whole registered null)."""
+    groups: dict[tuple[str, str], list[Mapping[str, object]]] = {}
+    for row in rows:
+        if row.get("alpha") == "none":
+            groups.setdefault((str(row.get("family")), str(row.get("sizing"))), []).append(row)
+    scale = math.sqrt(own_days)
+    out: list[NullFamilyRow] = []
+    for (family, sizing), group in sorted(groups.items()):
+        zs = [v * scale for r in group if (v := _number(r.get("s3_sr"))) is not None]
+        raw = [v * scale for r in group if (v := _number(r.get("s3_sr_raw"))) is not None]
+        mean = sum(zs) / len(zs) if zs else None
+        se = None
+        if mean is not None and len(zs) > 1:
+            se = math.sqrt(sum((z - mean) ** 2 for z in zs) / (len(zs) - 1)) / math.sqrt(len(zs))
+        cand = sum(1 for r in group if cast(Mapping[str, bool], r["stages"]).get("candidate") is True)
+        out.append(
+            NullFamilyRow(family, sizing, len(group), len(zs), mean, se, cand, sum(raw) / len(raw) if raw else None)
+        )
+    return out
+
+
+def provenance_problem(rows: Sequence[Mapping[str, object]], settings_digest: str) -> str | None:
+    """ADR-067 addendum 2: why a run may not append to these rows (None: it may). Every row names the settings
+    digest it ran under; rows without one (written before the addendum) or with another one are another run. The
+    code sha is recorded, not compared: a later commit that leaves the settings alone is the same run."""
+    other = sum(1 for r in rows if r.get("settings_digest") != settings_digest)
+    if other:
+        return f"{other} rows were written without the settings digest {settings_digest[:12]}… (another run)"
+    return None
 
 
 def rescore(rows: Sequence[Mapping[str, object]], rule: str) -> list[dict[str, object]]:
@@ -1175,9 +1233,11 @@ def render_m1(
     kind: str,
     start_n: Mapping[str, int],
     seconds_per_batch: float | None,
+    own_days: int,
 ) -> str:
     """The M1 report (T1 design §F): every stage-1 rule re-scored on the same rows, the planted alphas by rule
-    and z, and the null by rule with its Wilson bound and expected false candidates against k. Selection by the
+    and z, and the null by rule with its Wilson bound and expected false candidates against k; then the null by
+    family x sizing on the own confirmation of `own_days` (ADR-069 decision 1, a diagnostic). Selection by the
     registered rule (§B.3) is the ADR's step, on these numbers, after an independent recount."""
     k = DecisionRule().k
     lines = [
@@ -1215,6 +1275,24 @@ def render_m1(
         upper = wilson(cand / n, n)[1] if n else math.nan
         lines.append(f"| {rule} | {n} | {cand} | {upper:.4f} | {final} | {expected_false(n, cand):.1f} |")
     lines += ["", f"- 기대 거짓 후보 수는 검증기 질의 예산 k = {k}과 견준다(v2.5 P11)."]
+    lines += [
+        "",
+        "## 귀무: 계열·비중별 (ADR-069 결정 1, 진단: 판정에 쓰지 않는다)",
+        "",
+        f"자기 z = 자기 S3 SR x √{own_days}(자기 확인 일수). 원래 SR 열은 잔차 선택(m1c)에서만 있다.",
+        "",
+        "| 계열 | 비중 | 배치 | S3 잰 배치 | 자기 z 평균 | 표준오차 | R0 후보 | 자기 z 평균(원래 SR) |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+
+    def show(value: float | None, fmt: str) -> str:
+        return "—" if value is None else format(value, fmt)
+
+    for t in null_family_table(null, own_days=own_days):
+        lines.append(
+            f"| {t.family} | {t.sizing} | {t.batches} | {t.measured} | {show(t.mean_z, '+.3f')} | "
+            f"{show(t.se, '.3f')} | {t.r0_candidates} | {show(t.mean_z_raw, '+.3f')} |"
+        )
     return "\n".join(lines) + "\n"
 
 

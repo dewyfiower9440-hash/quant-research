@@ -36,9 +36,11 @@ or at the end of a V0' call that was given `--v1-state`."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import copy
 import json
 import os
+import runpy
 import shutil
 import tempfile
 import time
@@ -66,6 +68,41 @@ def month_ns(y: int, m: int) -> int:
 
 def seed_of(*parts: object) -> int:
     return zlib.crc32("|".join(str(p) for p in parts).encode("utf-8")) % (2**31)
+
+
+async def _git(git: str, repo: Path, *args: str) -> str:
+    """One git command (no shell, fixed flags, the executable from `shutil.which`), 10 s at most."""
+    proc = await asyncio.create_subprocess_exec(
+        git, "-C", str(repo), *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+    except TimeoutError:
+        proc.kill()
+        raise
+    if proc.returncode != 0:
+        raise OSError(f"git {' '.join(args)} exited {proc.returncode}: {err.decode('utf-8', 'replace').strip()}")
+    return out.decode("utf-8", "replace").strip()
+
+
+def code_sha(repo: Path) -> str:
+    """ADR-067 addendum 2: the commit the measuring code is, with `+dirty` when src/ or tools/ hold uncommitted
+    changes (the rows were then written by code no commit holds)."""
+    git = shutil.which("git")
+    if git is None:
+        raise SystemExit("git is not on PATH: the rows must name the code's commit (ADR-067 addendum 2)")
+    try:
+        head = asyncio.run(_git(git, repo, "rev-parse", "HEAD"))
+        dirty = asyncio.run(_git(git, repo, "status", "--porcelain", "--", "src", "tools"))
+    except (OSError, TimeoutError) as e:
+        raise SystemExit(f"cannot read the code's git commit in {repo} (ADR-067 addendum 2): {e}") from e
+    return head + ("+dirty" if dirty else "")
+
+
+def settings_digest() -> str:
+    """ADR-067 addendum 2: the sha256 of the registered M1 / M2 settings (`tools/m1_settings.py`)."""
+    tool = runpy.run_path(str(Path(__file__).with_name("m1_settings.py")))
+    return str(tool["digest"]())
 
 
 def main() -> int:
@@ -165,6 +202,7 @@ def main() -> int:
         paired_report_problems,
         paired_run_kind,
         paired_variant,
+        provenance_problem,
         render,
         render_m1,
         render_paired,
@@ -283,6 +321,13 @@ def main() -> int:
         variant["trial"] = True
     if (why := variant_problem(rows, kind, variant)) is not None:  # ADR-060 decision 5: never a mixed file
         raise SystemExit(f"{state_path}: {why}; use another --state")
+    # ADR-067 addendum 2: every M1 / M2 row names the code commit and the registered settings it ran under, and a
+    # run never appends to rows of other settings (nor to rows written before the addendum)
+    provenance: dict[str, object] = {}
+    if (m1k is not None or m2set is not None) and not a.report_only:
+        provenance = {"code_sha": code_sha(Path(__file__).resolve().parents[1]), "settings_digest": settings_digest()}
+        if (why := provenance_problem(rows, str(provenance["settings_digest"]))) is not None:
+            raise SystemExit(f"{state_path}: {why}; use another --state")
     reps = a.reps or REPS
     null_reps = a.null_reps or (NULL_REPS_REMEASURE if kind == "after" else reps)
     if kind in PAIRED_KINDS:
@@ -364,6 +409,22 @@ def main() -> int:
         )
         report.write_bytes(text.encode("utf-8"))
 
+    if a.report_only and m1k is not None:  # ADR-067 addendum 2: an M1 report from a finished state file
+        if "start_n" not in setup:
+            raise SystemExit(f"{setup_path} has no M1 setup (start_n): nothing to report")
+        if waiting := m1_report_problems(rows, str(a.m1), seed=seed):  # the whole registered design, once
+            raise SystemExit(f"the report of {a.m1} is not written yet: " + "; ".join(waiting))
+        took = [float(cast(float, r["seconds"])) for r in rows if r.get("seconds") is not None]
+        text = render_m1(
+            rows,
+            kind=str(a.m1),
+            start_n={str(k): int(v) for k, v in cast(Mapping[str, int], setup["start_n"]).items()},
+            seconds_per_batch=sum(took) / len(took) if took else None,
+            own_days=shapes["w2"][1],
+        )
+        report.write_bytes(text.encode("utf-8"))
+        print(json.dumps({"report": str(report), a.m1: len(rows)}))
+        return 0
     if a.report_only and a.funnel is not None:  # ADR-062 decision 9: both runs whole, or no table
         if "quote_volume" not in setup:
             raise SystemExit(f"{setup_path} has no ADR-062 setup (quote_volume): nothing to report")
@@ -457,6 +518,8 @@ def main() -> int:
                 block_len=BLOCK_DAYS,
             )
     setup["strengths"] = strengths
+    if loaded_setup is None and provenance:  # ADR-067 addendum 2: a new setup names what fixed it (never added later)
+        setup["provenance"] = provenance
     try:  # written only when this run changed it; never by V1 (a restart leaves bytes and mtime alone)
         save_setup(setup_path, setup, loaded=loaded_setup, kind=kind)
     except ValueError as e:
@@ -674,6 +737,7 @@ def main() -> int:
                         oracle=oracle,
                     )
                     | loose_columns
+                    | provenance
                 )
         finally:
             store.close()
@@ -747,7 +811,9 @@ def main() -> int:
         waiting = m1_report_problems(rows, str(a.m1), seed=seed)  # the whole registered design, once
         if not waiting:
             report.write_bytes(
-                render_m1(rows, kind=str(a.m1), start_n=start_n, seconds_per_batch=per_batch).encode("utf-8")
+                render_m1(
+                    rows, kind=str(a.m1), start_n=start_n, seconds_per_batch=per_batch, own_days=shapes["w2"][1]
+                ).encode("utf-8")
             )
             written = str(report)
     elif kind == "after":  # ADR-060 decision 9: the table only when both runs hold their whole design

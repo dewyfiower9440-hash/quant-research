@@ -123,7 +123,29 @@ def test_m1_fields_carry_the_days_the_p_and_every_rule() -> None:
         "s3_sr_gross": 0.06,
         "holdout_kurtosis": 4.2,
         "crash_days": 3,
+        # ADR-067 addendum 2: raw selection (m1a / m1b) has no separate raw SR; the main columns are raw
+        "best_sr_net_raw": None,
+        "s3_sr_raw": None,
+        "cross_sr_raw": None,
+        "pooled_sr_raw": None,
+        "cause_raw": None,
     }
+
+
+def test_m1_fields_carry_the_raw_srs_and_cause_of_a_residual_selection() -> None:
+    """ADR-057 decision 3 / ADR-067 addendum 2: under the residual selection (m1c) every row also records the raw
+    SRs and the cause judged on them; the runner's summary has them, the row must not drop them."""
+    s = _summary(best_sr_net_raw=0.07, s3_sr_raw=0.05, cross_sr_raw=0.02, pooled_sr_raw=0.09, cause_raw="below_bar")
+    fields = m1_fields(s, "candidate", validated_loose=True)
+    assert {k: fields[k] for k in ("best_sr_net_raw", "s3_sr_raw", "cross_sr_raw", "pooled_sr_raw", "cause_raw")} == {
+        "best_sr_net_raw": 0.07,
+        "s3_sr_raw": 0.05,
+        "cross_sr_raw": 0.02,
+        "pooled_sr_raw": 0.09,
+        "cause_raw": "below_bar",
+    }
+    zero = m1_fields(_summary(s3_sr_raw=0.0, cause_raw="unstable"), "unstable", validated_loose=None)
+    assert zero["s3_sr_raw"] == 0.0 and zero["cause_raw"] == "unstable"  # 0.0 is a value, not a missing one
 
 
 def test_the_rule_flags_assume_a_raw_r0_runner_and_refuse_cell_rule_rows() -> None:
@@ -240,7 +262,7 @@ def test_the_m1_report_rescores_every_rule_and_states_the_null_against_k() -> No
         row_of(Condition("cross", 3.0, "low_vol", "expressible"), 1, "below_bar", s_loose, validated=None)
         | m1_fields(s_loose, "below_bar", validated_loose=True),
     ]
-    text = render_m1(rows, kind="m1a", start_n={"w2": 220, "w1": 219}, seconds_per_batch=12.0)
+    text = render_m1(rows, kind="m1a", start_n={"w2": 220, "w1": 219}, seconds_per_batch=12.0, own_days=149)
     assert "m1a" in text and "시드 59" in text
     assert "| r0 | cross | 3 | 2 | 1 | 1 |" in text and "| r2 | cross | 3 | 2 | 2 | 2 |" in text
     assert "| r2 | 1 | 1 |" in text  # the null: batches, candidates under R2
@@ -365,3 +387,112 @@ def test_the_settings_carry_every_value_the_adrs_register() -> None:
     )
     assert s["m2"]["overfit_z"] == 6.0
     assert tool["digest"]() == M1_SETTINGS_SHA256  # one serialization, the tool's own
+
+
+V0P = {"space_version": 5, "n_rule": "raw", "m1": "m1c"}
+
+
+def _null_row(family: str, sizing: str | None, rep: int, s3: float | None, **raw: object) -> dict[str, object]:
+    """A null row as the tool writes it: S3 measured (s3 not None) or not, an R0 candidate when s3 is large."""
+    cause = "candidate" if s3 is not None and s3 > 0.3 else ("unstable" if s3 is not None else "no_signal")
+    s = _summary(s3_sr=s3, pooled_sr=0.20 if cause == "candidate" else 0.05, **raw)
+    return row_of(
+        Condition("none", 0.0, family, "null"), rep, cause, s, validated=None, variant=V0P, sizing=sizing
+    ) | m1_fields(s, cause, validated_loose=None)
+
+
+def test_the_null_family_table_states_each_family_and_sizing_on_the_own_confirmation_scale() -> None:
+    """ADR-069 decision 1: every M report carries the null's family x sizing table (batches, S3 measured, mean own
+    z with its standard error, R0 candidates); own z = S3 SR x sqrt(own confirmation days)."""
+    from quant_research.validator.funnel_power import null_family_table
+
+    rows = [
+        _null_row("low_vol", "equal_capped", 0, 0.10),
+        _null_row("low_vol", "equal_capped", 1, 0.40),  # an R0 candidate
+        _null_row("low_vol", "equal_capped", 2, None),  # no S3
+        _null_row("low_vol", "portfolio_vol_target", 3, -0.05),
+        _null_row("ridge", None, 4, None),  # nothing reached S2: no sizing
+    ]
+    signal = row_of(Condition("cross", 3.0, "low_vol", "expressible"), 0, "unstable", _summary(), validated=None)
+    table = {(t.family, t.sizing): t for t in null_family_table([*rows, signal], own_days=100)}
+    assert set(table) == {("low_vol", "equal_capped"), ("low_vol", "portfolio_vol_target"), ("ridge", "None")}
+    eq = table[("low_vol", "equal_capped")]
+    assert (eq.batches, eq.measured, eq.r0_candidates) == (3, 2, 1)
+    assert eq.mean_z == pytest.approx(2.5)  # (0.10 + 0.40) / 2 x 10
+    assert eq.se == pytest.approx(1.5)  # sample sd of (1, 4) = 2.1213, / sqrt(2)
+    assert eq.mean_z_raw is None  # raw selection: no separate raw scale
+    one = table[("low_vol", "portfolio_vol_target")]
+    assert one.mean_z == pytest.approx(-0.5) and one.se is None  # one value: no standard error
+    assert table[("ridge", "None")].mean_z is None and table[("ridge", "None")].measured == 0
+
+
+def test_the_null_family_table_adds_the_raw_scale_under_the_residual_selection() -> None:
+    from quant_research.validator.funnel_power import null_family_table
+
+    rows = [
+        _null_row("low_vol", "equal_capped", 0, 0.10, s3_sr_raw=0.20),
+        _null_row("low_vol", "equal_capped", 1, 0.02, s3_sr_raw=0.0),
+    ]
+    (only,) = null_family_table(rows, own_days=100)
+    assert only.mean_z == pytest.approx(0.6) and only.mean_z_raw == pytest.approx(1.0)
+
+
+def test_the_m1_report_carries_the_null_family_table() -> None:
+    from quant_research.validator.funnel_power import render_m1
+
+    rows = [_null_row("low_vol", "equal_capped", 0, 0.40), _null_row("low_vol", "equal_capped", 1, 0.10)]
+    text = render_m1(rows, kind="m1c", start_n={"w2": 1}, seconds_per_batch=None, own_days=100)
+    assert "귀무: 계열·비중별" in text and "ADR-069" in text
+    assert "| low_vol | equal_capped | 2 | 2 | +2.500 | 1.500 | 1 | — |" in text
+
+
+def test_a_state_file_takes_rows_only_from_the_same_registered_settings() -> None:
+    """ADR-067 addendum 2: every row names the settings digest it ran under; a run never appends to rows without
+    one (written before the addendum) or with another one."""
+    from quant_research.validator.funnel_power import provenance_problem
+
+    assert provenance_problem([], "abc") is None
+    same = [{"settings_digest": "abc", "code_sha": "1111111"}, {"settings_digest": "abc", "code_sha": "2222222"}]
+    assert provenance_problem(same, "abc") is None  # a later commit (docs) alone changes nothing
+    problem = provenance_problem([*same, {"alpha": "none"}], "abc")
+    assert problem is not None and "1" in problem
+    assert provenance_problem([{"settings_digest": "zzz"}], "abc") is not None
+
+
+def test_the_tool_wires_the_provenance_and_the_m1_report_only_path() -> None:
+    """ADR-067 addendum 2 (review of harness2): the tool has no test of its own main, so its wiring is held here:
+    every row written by `replicate` carries the provenance, the provenance enters only a NEW setup, a run checks
+    the state file's provenance, and the M1 report path returns before the base panel is loaded."""
+    import ast
+
+    tool = Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"
+    source = tool.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    rows = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.BinOp)
+        and isinstance(node.left, ast.BinOp)
+        and isinstance(node.left.left, ast.Call)
+        and ast.unparse(node.left.left.func) == "row_of"
+    ]
+    assert len(rows) == 1
+    inner = rows[0].left
+    assert isinstance(inner, ast.BinOp) and ast.unparse(inner.right) == "loose_columns"
+    assert ast.unparse(rows[0].right) == "provenance"
+    guards = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and any(isinstance(t, ast.Assign) and ast.unparse(t.targets[0]) == "setup['provenance']" for t in node.body)
+    ]
+    assert len(guards) == 1 and ast.unparse(guards[0].test) == "loaded_setup is None and provenance"
+    checks = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "provenance_problem"
+    ]
+    assert len(checks) == 1
+    report_branch = source.index("if a.report_only and m1k is not None:")
+    assert report_branch < source.index("base = load_panel(")
+    assert "return 0" in source[report_branch : source.index("if a.report_only and a.funnel is not None:")]
