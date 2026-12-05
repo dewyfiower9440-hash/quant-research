@@ -27,7 +27,14 @@ class S1Scored:
 
 
 def s1_config(config: Mapping[str, object], cfg: S1Config) -> dict[str, object]:
-    return {**config, "stage": "S1", "s1": asdict(cfg)}
+    """The S1 experiment configuration. D4-1: the per-symbol round trips are left out while unset, so a
+    scalar-cost S1 keeps its pre-D4-1 experiment key; when set they enter as a sorted plain dict."""
+    s1: dict[str, object] = asdict(cfg)
+    if cfg.round_trip_by_symbol is None:
+        del s1["round_trip_by_symbol"]
+    else:
+        s1["round_trip_by_symbol"] = dict(sorted(cfg.round_trip_by_symbol.items()))
+    return {**config, "stage": "S1", "s1": s1}
 
 
 def panel_window(panel: Panel) -> list[int]:

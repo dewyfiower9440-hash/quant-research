@@ -108,3 +108,28 @@ def test_a_failed_s1_still_records_the_window_it_read(ledger: TrialLedger, panel
     [(raw,)] = _rows(ledger, "select metrics_json from trial where stage = 'S1' and status = 'failed'")
     metrics = json.loads(str(raw))
     assert metrics["window"] == panel_window(broken) and metrics["rows"] == broken.frame.height
+
+
+def test_the_s1_experiment_config_of_the_scalar_cost_is_the_pre_d41_one() -> None:
+    """D4-1 review finding 1: the S1 experiment key holds `asdict(S1Config)`; the new per-symbol field must stay
+    out while it is None, or every finished S1 trial loses its key (reuse_s1 would evaluate all of them again)."""
+    from quant_research.search.s1_stage import s1_config
+
+    assert s1_config({"a": 1}, S1Config()) == {
+        "a": 1,
+        "stage": "S1",
+        "s1": {"horizon_bars": 24, "round_trip_cost": 0.0016, "min_cross_section": 3},
+    }
+    per_symbol = s1_config({}, S1Config(round_trip_by_symbol={"BBB": 0.002, "AAA": 0.001}))
+    s1 = per_symbol["s1"]
+    assert isinstance(s1, dict) and s1["round_trip_by_symbol"] == {"AAA": 0.001, "BBB": 0.002}
+    assert json.dumps(per_symbol, sort_keys=True)  # the key stays JSON-serialisable
+
+
+def test_the_per_symbol_round_trips_cannot_be_changed_after_the_check() -> None:
+    """Review finding 4: the mapping is frozen when the config is built (and the config stays hashable)."""
+    source = {"AAA": 0.001}
+    cfg = S1Config(round_trip_by_symbol=source)
+    source["AAA"] = -5.0  # the caller's dict changes; the config does not
+    assert cfg.round_trip_by_symbol is not None and dict(cfg.round_trip_by_symbol) == {"AAA": 0.001}
+    assert hash(cfg) == hash(S1Config(round_trip_by_symbol={"AAA": 0.001}))

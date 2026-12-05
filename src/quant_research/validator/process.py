@@ -28,9 +28,10 @@ from typing import Literal, cast
 import numpy as np
 import structlog
 
+from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.panel import Panel
 from quant_research.backtest.panel_store import DEFAULT_DATASETS, Window
-from quant_research.backtest.run import RunConfig, run_backtest, spec_datasets, unblob
+from quant_research.backtest.run import run_backtest, spec_datasets, unblob
 from quant_research.catalog.epochs import EPOCH2_WINDOWS, HOLDOUT_UNTIL_NS, RESEARCH_UNTIL_NS
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
@@ -38,7 +39,7 @@ from quant_research.research.store import ResearchStore
 from quant_research.search.campaign import candidate_trials
 from quant_research.search.pipeline import panel_datasets
 from quant_research.strategy.spec import StrategySpec
-from quant_research.validator.null_pipeline import holdout_evaluation
+from quant_research.validator.null_pipeline import holdout_evaluation, validator_run_config
 from quant_research.validator.store import Submission, ValidatorError, ValidatorStore
 from quant_research.validator.verdict import DecisionRule, sharpe
 
@@ -165,10 +166,16 @@ def _log_reads(
         store.log_access(submission_id, dataset, window.first_ns, window.end_ns, purpose)
 
 
-def _fwd_sr(spec: StrategySpec, panel: Panel, catalog: Catalog, ledger: TrialLedger, seed: int) -> float | None:
-    fwd = run_backtest(
-        spec, panel, catalog, ledger, RunConfig(engine="event", seed=seed), stage="reference", fold="holdout-fwd"
-    )
+def _fwd_sr(
+    spec: StrategySpec,
+    panel: Panel,
+    catalog: Catalog,
+    ledger: TrialLedger,
+    seed: int,
+    calibration: CostCalibration | None = None,
+) -> float | None:
+    cfg = validator_run_config(seed, calibration)
+    fwd = run_backtest(spec, panel, catalog, ledger, cfg, stage="reference", fold="holdout-fwd")
     if fwd.status != "done":
         return None
     row = ledger.store.conn.execute("select pnl_daily from backtest_run where trial_id = ?", (fwd.trial_id,)).fetchone()
@@ -188,8 +195,10 @@ def process_request(
     rule: DecisionRule,
     datasets_read: Sequence[str] = DEFAULT_DATASETS,
     seed: int = 0,
+    calibration: CostCalibration | None = None,
 ) -> Outcome:
-    """Check, register, read (logged), judge or refuse one request."""
+    """Check, register, read (logged), judge or refuse one request. `calibration` (D4-1, ADR-077 decision 6):
+    the holdout runs cost max(calibrated, prior); None = the priors."""
     known = store.submission_of(req.request_id)
     placeholder = Submission(
         req.request_id, req.spec_hash, req.rule_hash, req.experiment_key, req.in_sample_sr, (), EPOCH
@@ -226,6 +235,7 @@ def process_request(
         in_sample_sr=req.in_sample_sr,
         seed=seed,
         panel_at_latency=lambda latency: holdout(spec, "hist", latency),
+        calibration=calibration,
     )
     if verdict.insufficient:  # ADR-042: no verdict, no query spent; research is told nothing either
         store.refuse(sid, "; ".join(verdict.reasons) or "insufficient")
@@ -233,7 +243,7 @@ def process_request(
     fwd_sr = None
     if verdict.passed:  # a failed H_hist verdict needs no forward read (it cannot change the bit)
         _log_reads(store, sid, datasets, H_FWD, "holdout_fwd")
-        fwd_sr = _fwd_sr(spec, holdout(spec, "fwd", 0), catalog, ledger, seed)
+        fwd_sr = _fwd_sr(spec, holdout(spec, "fwd", 0), catalog, ledger, seed, calibration)
     passed = final_bit(verdict.passed, fwd_sr, llm_origin=req.llm_origin)
     detail = dict(verdict.detail) | {
         "fwd_sr": fwd_sr,
@@ -260,6 +270,7 @@ def process_pending(
     holdout: HoldoutProvider,
     rule: DecisionRule,
     datasets_read: Sequence[str] = DEFAULT_DATASETS,
+    calibration: CostCalibration | None = None,
 ) -> list[Outcome]:
     """Every pending request, in order, under the epoch-2 budget k = rule.k (bound to the rule once). One request's
     failure is logged and leaves it registered for the next run; the queue goes on."""
@@ -277,6 +288,7 @@ def process_pending(
                     holdout=holdout,
                     rule=rule,
                     datasets_read=datasets_read,
+                    calibration=calibration,
                 )
             )
         except Exception:  # job boundary: one request must not stall the queue; it is retried next run

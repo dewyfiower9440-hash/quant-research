@@ -16,7 +16,7 @@ These numbers rank candidates for S2; they are NOT evidence of an edge (costs un
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import cast
 
@@ -34,13 +34,51 @@ from quant_research.strategy.spec import Node, StrategySpec
 F64 = npt.NDArray[np.float64]
 
 
+class RoundTrips(Mapping[str, float]):
+    """A read-only, hashable copy of per-symbol round-trip costs (S1Config stays a frozen, hashable value)."""
+
+    __slots__ = ("_items",)
+
+    def __init__(self, costs: Mapping[str, float]) -> None:
+        self._items: tuple[tuple[str, float], ...] = tuple(sorted((str(s), float(c)) for s, c in costs.items()))
+
+    def __getitem__(self, key: str) -> float:
+        for s, c in self._items:
+            if s == key:
+                return c
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(s for s, _ in self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __hash__(self) -> int:
+        return hash(self._items)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Mapping) and dict(self.items()) == dict(cast(Mapping[str, float], other).items())
+
+    def __repr__(self) -> str:
+        return f"RoundTrips({dict(self._items)!r})"
+
+
 @dataclass(frozen=True, slots=True)
 class S1Config:
     horizon_bars: int = 24
     round_trip_cost: float = 0.0016  # S0Context prior: 2 x taker 0.05% + 2 x 3 bps half-spread
     min_cross_section: int = 3
+    # D4-1 (ADR-077 decision 9): per-symbol round-trip costs (2 x (fee + calibrated half spread)); a symbol left
+    # out pays `round_trip_cost`. None = the scalar prior for every symbol (the S1 of before).
+    round_trip_by_symbol: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
+        bad = {s: c for s, c in (self.round_trip_by_symbol or {}).items() if not (math.isfinite(c) and c >= 0)}
+        if bad:
+            raise ValueError(f"round_trip_by_symbol must be finite and >= 0, got {bad}")
+        if self.round_trip_by_symbol is not None:  # frozen copy: the caller's dict may change after the check
+            object.__setattr__(self, "round_trip_by_symbol", RoundTrips(self.round_trip_by_symbol))
         if self.horizon_bars < 1:
             raise ValueError(f"horizon_bars must be >= 1, got {self.horizon_bars}")
         if not (math.isfinite(self.round_trip_cost) and self.round_trip_cost >= 0):
@@ -194,20 +232,31 @@ def evaluate_s1(spec: StrategySpec, panel: Panel, cfg: S1Config) -> S1Result:
         rows = rows.filter(pl.col("decision_ns") >= panel.evaluate_from_ns)
     ic_mean, ic_t, ic_n = _ic_stats(rows.select("decision_ns", "signal", "label"), cfg)
     pos = pl.col("long").cast(pl.Int8) - pl.col("short").cast(pl.Int8)
-    events = (
-        rows.filter(_finite("label"))
-        .with_columns(pos.alias("pos"))
-        .filter(pl.col("pos") != 0)
-        .group_by("decision_ns")
-        .agg((pl.col("pos").cast(pl.Float64) * pl.col("label")).mean().alias("r"))
-        .sort("decision_ns")
-    )
+    gross = pl.col("pos").cast(pl.Float64) * pl.col("label")
+    held = rows.filter(_finite("label")).with_columns(pos.alias("pos")).filter(pl.col("pos") != 0)
+    if cfg.round_trip_by_symbol is None:  # the scalar prior, exactly as before D4-1
+        events = held.group_by("decision_ns").agg(gross.mean().alias("r")).sort("decision_ns")
+    else:  # each position pays its symbol's round trip; the event return is the mean over positions
+        cost = pl.col("symbol").replace_strict(
+            dict(cfg.round_trip_by_symbol), default=cfg.round_trip_cost, return_dtype=pl.Float64
+        )
+        events = (
+            held.group_by("decision_ns")
+            .agg(gross.mean().alias("g"), (gross - cost).mean().alias("n"))
+            .sort("decision_ns")
+        )
     if events.height == 0:
         ev_mean = ev_net = ev_t = None
-    else:
+    elif cfg.round_trip_by_symbol is None:
         r = _series(events, "r") - cfg.round_trip_cost
         ev_net = float(np.dot(r, np.ones(r.shape[0]))) / r.shape[0]
         ev_mean = ev_net + cfg.round_trip_cost
+        ev_t = hac_t(r, cfg.horizon_bars)
+    else:
+        r = _series(events, "n")
+        g = _series(events, "g")
+        ev_net = float(np.dot(r, np.ones(r.shape[0]))) / r.shape[0]
+        ev_mean = float(np.dot(g, np.ones(g.shape[0]))) / g.shape[0]
         ev_t = hac_t(r, cfg.horizon_bars)
     return S1Result(cfg.horizon_bars, ic_mean, ic_t, ic_n, ev_mean, ev_net, ev_t, events.height, S1_FLAGS)
 
@@ -219,7 +268,9 @@ class IcFeatureEvaluator:
         self.cfg = cfg
 
     def evaluate(self, feature: Node, horizon_bars: int, panel: Panel) -> FeatureEvalRecord:
-        cfg = S1Config(horizon_bars, self.cfg.round_trip_cost, self.cfg.min_cross_section)
+        cfg = S1Config(
+            horizon_bars, self.cfg.round_trip_cost, self.cfg.min_cross_section, self.cfg.round_trip_by_symbol
+        )
         full = order(panel.frame)
         tree = expand(feature, {}, None)
         values = full.select("symbol", "decision_ns", "member").with_columns(evaluate(full, tree).alias("signal"))

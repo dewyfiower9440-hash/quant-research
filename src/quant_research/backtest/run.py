@@ -22,6 +22,7 @@ from typing import Literal
 import numpy as np
 import polars as pl
 
+from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.costs import CostModel, cost_config
 from quant_research.backtest.engines import EngineResult, EngineUnsupported, run_event, run_vector
 from quant_research.backtest.market import F64, Fidelity, FidelityUnavailable, Targets, prepare
@@ -47,6 +48,9 @@ class RunConfig:
     cost: CostModel = field(default_factory=CostModel)
     capital: float = 10_000.0
     seed: int = 0
+    # D4-1 (ADR-077): the table `cost.calibration` names; it shapes the market's per-trade costs and stays out of
+    # the experiment key (the key holds its id). Both or neither (`run_backtest` refuses one without the other).
+    calibration_table: CostCalibration | None = None
 
 
 @dataclass
@@ -141,6 +145,7 @@ def run_backtest(
     tags: Mapping[str, object] | None = None,
 ) -> RunOutcome:
     """One trial per call. `tags` are stored with the trial metrics (e.g. the S1 -> S2 promotion kind)."""
+    check_calibration(config)
     h, run_config = experiment_config(spec, panel, catalog, config)
     frame = panel.frame
     key = ledger.register_experiment(h, spec.model_dump_json(), run_config)
@@ -150,6 +155,16 @@ def run_backtest(
             trial.metrics.update(tags)
             out.metrics.update(tags)
         return out
+
+
+def check_calibration(config: RunConfig) -> None:
+    """The experiment key holds `cost.calibration`, the market uses `calibration_table`: they must name the same
+    table, or both be absent (a table without its id would change costs under an uncalibrated key)."""
+    table, wanted = config.calibration_table, config.cost.calibration
+    if table is None and wanted:
+        raise ValueError(f"cost calibration {wanted!r} is named but no calibration table was given")
+    if table is not None and table.version_id != wanted:
+        raise ValueError(f"calibration table {table.version_id} does not match the cost's calibration {wanted!r}")
 
 
 def experiment_config(
@@ -215,6 +230,7 @@ def _evaluate(
             panel.funding,
             fidelity=config.fidelity,
             config_latency_ns=panel.config.latency_ns,
+            calibration=config.calibration_table,
         )
         if config.engine == "vector":
             res = run_vector(

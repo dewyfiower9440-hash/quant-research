@@ -160,6 +160,34 @@ class BulkRead:
     files: list[tuple[str, int]]
 
 
+def load_events(
+    data_root: Path,
+    dataset_id: str,
+    days: Iterable[str],
+    *,
+    symbols: Iterable[str] | None = None,
+    columns: Sequence[str] | None = None,
+) -> BulkRead:
+    """Every lake file of the given UTC day folders (`lake/<dataset>/<YYYY-MM-DD>/*.parquet`, the compacted T0
+    segments), only the asked symbols (pushed down to the scan). Research code reads through
+    `PointInTime.load_events`, which adds the seal guard."""
+    wanted = None if symbols is None else sorted(set(symbols))
+    parts: list[tuple[str, int]] = []
+    frames: list[pl.DataFrame] = []
+    for day in sorted(set(days)):
+        for f in sorted((data_root / "lake" / dataset_id / day).glob("*.parquet")):
+            scan = pl.scan_parquet(f)
+            if columns is not None:
+                scan = scan.select(list(columns))
+            if wanted is not None:
+                scan = scan.filter(pl.col("symbol").is_in(wanted))
+            frames.append(scan.collect())
+            parts.append((f.relative_to(data_root).as_posix(), f.stat().st_size))
+    if not frames:  # nothing read: the asked columns, no rows
+        return BulkRead(pl.DataFrame({c: [] for c in columns or ()}), parts)
+    return BulkRead(pl.concat(frames, how="diagonal_relaxed"), parts)
+
+
 def read_lake_rows(path: Path, columns: Sequence[str], predicate: pl.Expr) -> pl.DataFrame:
     """Only the rows of one lake file that match `predicate` (pushed down to the Parquet scan, so a short
     window of a large file is read without materialising the whole file)."""

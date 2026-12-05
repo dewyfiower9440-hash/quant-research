@@ -21,6 +21,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.costs import CostModel
 from quant_research.backtest.panel import (
     MINUTE_NS,
@@ -496,6 +497,15 @@ def synthetic_splits(
     return Splits(sp.selection, sp.confirmation, sp.holdout, holdout_at)
 
 
+def validator_run_config(seed: int, calibration: CostCalibration | None) -> RunConfig:
+    """The validator's base run configuration: the priors, or (ADR-077 decision 6) the calibrated costs never
+    below the priors."""
+    if calibration is None:
+        return RunConfig(engine="event", seed=seed)
+    cost = CostModel(calibration=calibration.version_id, prior_floor=True)
+    return RunConfig(engine="event", seed=seed, cost=cost, calibration_table=calibration)
+
+
 def holdout_evaluation(
     spec: StrategySpec,
     holdout: Panel,
@@ -506,18 +516,20 @@ def holdout_evaluation(
     in_sample_sr: float,
     seed: int,
     panel_at_latency: Callable[[int], Panel] | None = None,
+    calibration: CostCalibration | None = None,
 ) -> Verdict:
     """The validator's judgement of one candidate on the synthetic holdout: base run + stress re-runs.
     The lag stresses need the holdout ASSEMBLED at the stressed latency (the execution prices are computed at
-    assembly time; changing only the config would re-run the base fills, review finding 2)."""
+    assembly time; changing only the config would re-run the base fills, review finding 2).
+    `calibration` (D4-1, ADR-077 decision 6): every run costs max(calibrated, prior); None = the priors."""
     if rule.lag_stresses and panel_at_latency is None:
         raise ValueError("the lag stress needs the holdout rebuilt at the stressed latency (panel_at_latency)")
-    base_cfg = RunConfig(engine="event", seed=seed)
+    base_cfg = validator_run_config(seed, calibration)
     base = run_backtest(spec, holdout, catalog, ledger, base_cfg, stage="reference", fold="holdout")
     pnl = _pnl(ledger, base) if base.status == "done" else np.zeros(0)
     stressed: dict[str, float | None] = {}
     for m in rule.cost_multipliers:
-        cfg = replace(base_cfg, cost=CostModel(stress=m))
+        cfg = replace(base_cfg, cost=replace(base_cfg.cost, stress=m))  # = CostModel(stress=m) without a table
         out = run_backtest(spec, holdout, catalog, ledger, cfg, stage="reference", fold=f"holdout-cost{m:g}")
         stressed[f"cost x{m:g}"] = sharpe(_pnl(ledger, out)) if out.status == "done" else None
     for name, lat in stress_latencies(holdout.config.latency_ns, holdout.config.timeframe_ns).items():

@@ -212,6 +212,41 @@ def test_holdout_evaluation_refuses_a_lag_stress_without_a_rebuilt_panel(
         )
 
 
+def test_a_calibration_table_makes_every_validator_run_use_the_floored_calibrated_cost(
+    env: tuple[Catalog, TrialLedger], base: Panel
+) -> None:
+    """D4-1 (ADR-077 decision 6): with a table the base, cost and lag runs all cost max(calibrated, prior); the
+    cost stresses multiply that cost. Without one nothing changes (the other tests)."""
+    import json
+
+    from quant_research.backtest.cost_calibration import CostCalibration
+
+    catalog, ledger = env
+    sp = synthetic_splits(base, SyntheticSpec(), seed=4, warmup_days=5, sel_days=14, conf_days=8)
+    syms = sorted(set(sp.holdout.frame["symbol"].to_list()))
+    table = CostCalibration(dict.fromkeys(syms, 0.0001), {}, {}, (), ())
+    body = templates()["mean_reversion"].model_dump(mode="json")
+    body["universe"] = {"selector": "pit_top_liquidity", "n": 3, "rebalance": "1d"}
+    from quant_research.strategy.spec import StrategySpec
+
+    holdout_evaluation(
+        StrategySpec.model_validate(body),
+        sp.holdout,
+        catalog,
+        ledger,
+        DecisionRule(bootstrap_reps=200, min_holdout_days=3, min_active_days=0, min_entries=0, min_mean_exposure=0.0),
+        in_sample_sr=0.0,
+        seed=1,
+        panel_at_latency=sp.holdout_at_latency,
+        calibration=table,
+    )
+    rows = ledger.store.conn.execute("select config_json from experiment").fetchall()
+    costs = [json.loads(str(r[0]))["cost"] for r in rows]
+    assert len(costs) >= 3  # base (lag runs share it), cost x2, cost x3
+    assert all(c["calibration"] == table.version_id and c["prior_floor"] is True for c in costs)
+    assert sorted({c["stress"] for c in costs}) == [1.0, 2.0, 3.0]
+
+
 def test_an_incomplete_holdout_verdict_carries_the_rule_hash_and_can_be_booked(tmp_path: Path) -> None:
     """Review 2 finding 7: the 'holdout run did not complete' verdict had no rule hash, so judge() refused it."""
     store = ValidatorStore.open(tmp_path / "v.db")

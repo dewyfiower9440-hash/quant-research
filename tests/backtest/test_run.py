@@ -8,6 +8,8 @@ import numpy as np
 import polars as pl
 import pytest
 
+from quant_research.backtest.cost_calibration import CostCalibration
+from quant_research.backtest.costs import CostModel
 from quant_research.backtest.market import NAME_CAP, prepare
 from quant_research.backtest.panel import (
     Panel,
@@ -357,3 +359,39 @@ def test_prepare_fills_the_calibrated_arrays_only_when_a_table_is_given(panel: P
     assert np.all(cal.half_spread[:, 0] == 0.0002) and np.all(np.isnan(cal.half_spread[:, 1:]))
     assert cal.impact_k[0] == 0.5 and np.all(np.isnan(cal.impact_k[1:]))
     np.testing.assert_array_equal(cal.price, plain.price)  # nothing else changes
+
+
+def _table_for(panel: Panel) -> CostCalibration:
+    syms = sorted(set(panel.frame["symbol"].to_list()))
+    return CostCalibration({s: 0.002 for s in syms}, {}, {}, (), ())  # 20 bp: far above the 3 bp prior
+
+
+def test_a_calibration_id_and_its_table_must_come_together(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """D4-1: the key holds the id, the market uses the table; one without the other, or a table whose id is not
+    the cost's, is refused before any trial is recorded."""
+    catalog, ledger = env
+    table = _table_for(panel)
+    bad = [
+        RunConfig(engine="vector", cost=CostModel(calibration=table.version_id)),
+        RunConfig(engine="vector", calibration_table=table),
+        RunConfig(engine="vector", cost=CostModel(calibration="cost-cal-v1:000000000000"), calibration_table=table),
+    ]
+    for cfg in bad:
+        with pytest.raises(ValueError, match="calibration"):
+            run_backtest(_spec(), panel, catalog, ledger, cfg)
+    assert ledger.store.conn.execute("select count(*) from trial").fetchone()[0] == 0
+
+
+def test_a_calibrated_run_costs_more_here_and_gets_its_own_experiment_key(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    catalog, ledger = env
+    table = _table_for(panel)
+    plain = run_backtest(_spec(), panel, catalog, ledger, RunConfig(engine="vector"))
+    cfg = RunConfig(engine="vector", cost=CostModel(calibration=table.version_id), calibration_table=table)
+    cal = run_backtest(_spec(), panel, catalog, ledger, cfg)
+    assert plain.status == cal.status == "done"
+    costs = (plain.metrics["costs"], cal.metrics["costs"])
+    assert isinstance(costs[0], float) and isinstance(costs[1], float) and costs[1] > costs[0]
+    keys = ledger.store.conn.execute("select count(distinct experiment_key) from trial").fetchone()[0]
+    assert keys == 2

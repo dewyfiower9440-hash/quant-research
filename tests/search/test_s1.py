@@ -20,7 +20,7 @@ from quant_research.search.s1 import (
     ic_by_decision,
 )
 from quant_research.strategy.space import SPACES, Point, build_point
-from quant_research.strategy.spec import Node
+from quant_research.strategy.spec import Node, StrategySpec
 
 M = 60 * 10**9
 H = 60 * M
@@ -179,6 +179,39 @@ def test_evaluate_s1_reports_ic_event_return_net_of_cost_and_flags(rw_panel: Pan
     assert m["horizon_bars"] == 6 and m["score"] == res.score()
 
 
+def _momentum_spec() -> StrategySpec:
+    point = Point.of(
+        "momentum",
+        {"lookback": 24, "quantile": 0.8},
+        {"side": "long_short", "smooth": 0, "universe_n": 8, "sizing": "equal", "time_stop": 0},
+    )
+    return build_point(SPACES["momentum"], point)
+
+
+def test_per_symbol_round_trips_equal_to_the_prior_give_the_prior_result(rw_panel: Panel) -> None:
+    """D4-1 (ADR-077 decision 9): the switch off, or every symbol at the prior, is the S1 of before."""
+    spec = _momentum_spec()
+    base = evaluate_s1(spec, rw_panel, S1Config(horizon_bars=6))
+    syms = sorted(set(rw_panel.frame["symbol"].to_list()))
+    same = evaluate_s1(spec, rw_panel, S1Config(horizon_bars=6, round_trip_by_symbol=dict.fromkeys(syms, 0.0016)))
+    assert base.event_mean is not None and same.event_mean is not None
+    assert same.event_mean == pytest.approx(base.event_mean, rel=1e-12, abs=1e-15)
+    assert same.event_mean_net == pytest.approx(base.event_mean_net, rel=1e-12, abs=1e-15)
+
+
+def test_per_symbol_round_trips_charge_each_position_its_own_cost(rw_panel: Panel) -> None:
+    """A dearer symbol lowers the net event return; symbols left out keep the scalar prior."""
+    spec = _momentum_spec()
+    base = evaluate_s1(spec, rw_panel, S1Config(horizon_bars=6))
+    syms = sorted(set(rw_panel.frame["symbol"].to_list()))
+    dear = evaluate_s1(spec, rw_panel, S1Config(horizon_bars=6, round_trip_by_symbol={syms[0]: 0.05}))
+    cheap = evaluate_s1(spec, rw_panel, S1Config(horizon_bars=6, round_trip_by_symbol=dict.fromkeys(syms, 0.0)))
+    assert base.event_mean_net is not None and dear.event_mean_net is not None and cheap.event_mean_net is not None
+    assert dear.event_mean_net < base.event_mean_net < cheap.event_mean_net
+    assert dear.event_mean == pytest.approx(base.event_mean)  # the gross return does not change
+    assert cheap.event_mean_net == pytest.approx(base.event_mean, rel=1e-9)  # zero cost: net = gross
+
+
 def test_s1_ignores_warm_up_rows(rw_panel: Panel) -> None:
     decisions = sorted(set(rw_panel.frame["decision_ns"].to_list()))
     late = Panel(rw_panel.frame, rw_panel.funding, rw_panel.files, rw_panel.config, decisions[len(decisions) // 2])
@@ -194,6 +227,8 @@ def test_s1_ignores_warm_up_rows(rw_panel: Panel) -> None:
         lambda: S1Config(horizon_bars=0),
         lambda: S1Config(round_trip_cost=-0.1),
         lambda: S1Config(min_cross_section=1),
+        lambda: S1Config(round_trip_by_symbol={"AAA": -0.001}),
+        lambda: S1Config(round_trip_by_symbol={"AAA": math.nan}),
     ],
 )
 def test_malformed_s1_settings_are_rejected(make: Callable[[], object]) -> None:

@@ -19,13 +19,19 @@ only becomes available inside the sealed holdout. Only the validator role may re
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 import polars as pl
 
 from quant_research.catalog.store import Catalog
+from quant_research.data.lake import load_events
 from quant_research.errors import AppError
+
+_DAY_S = 86_400
+_GUARD_COLUMNS = ("symbol", "event_ns", "received_ns")
 
 Role = Literal["research", "validator"]
 
@@ -118,6 +124,33 @@ class PointInTime:
                 inside = inside | in_window
             out = out.filter(inside)
         return out
+
+    def load_events(
+        self,
+        data_root: Path,
+        dataset_id: str,
+        first_ns: int,
+        last_ns: int,
+        *,
+        symbols: Iterable[str] | None = None,
+        columns: Sequence[str] | None = None,
+    ) -> pl.DataFrame:
+        """Rows of a day-folder event lake (the T0 quotes) with `first_ns <= event_ns <= last_ns`, read only after
+        `check_span` accepted the whole span and kept only where `rows_visible` allows (D4-1, ADR-077)."""
+        self.check_span(dataset_id, first_ns, last_ns)
+        # the day folders are by RECEIVE time (capture segments): one more day on each side, the filters below
+        # keep only the span's events
+        days = [
+            datetime.fromtimestamp(d * _DAY_S, tz=UTC).strftime("%Y-%m-%d")
+            for d in range(first_ns // (_DAY_S * 10**9) - 1, last_ns // (_DAY_S * 10**9) + 2)
+        ]
+        # the guard needs these columns whatever the caller asks for (no received_ns = a looser event + lag guard)
+        wanted = None if columns is None else list(dict.fromkeys([*_GUARD_COLUMNS, *columns]))
+        frame = load_events(data_root, dataset_id, days, symbols=symbols, columns=wanted).frame
+        if frame.height == 0:
+            return frame
+        ev = pl.col("event_ns").cast(pl.Int64)
+        return self.rows_visible(frame.filter((ev >= first_ns) & (ev <= last_ns)), dataset_id)
 
     def join_asof(
         self,
