@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Generator
+import re
+from collections.abc import Callable, Generator
 from dataclasses import replace
 from pathlib import Path
 
 import polars as pl
 import pytest
 
+from quant_research.backtest.cost_calibration import CostCalibration, to_json
 from quant_research.backtest.panel import Panel
 from quant_research.backtest.run import RunConfig, run_backtest
 from quant_research.catalog.bootstrap import bootstrap
@@ -21,10 +23,12 @@ from quant_research.strategy.spec import StrategySpec
 from quant_research.strategy.templates import build
 from quant_research.validator.process import (
     EPOCH,
+    VALIDATOR_CALIBRATION,
     HoldoutProvider,
     HoldoutRole,
     final_bit,
     finite_detail,
+    load_validator_calibration,
     pending_requests,
     process_pending,
     submit_candidate,
@@ -46,11 +50,19 @@ class Env:
         self.vledger = TrialLedger(self.vresearch, env_id="ENV-T", code_sha="abc")
         self.research_path = tmp / "r.db"
 
-    def run(self, holdout: HoldoutProvider, rule: DecisionRule) -> list[tuple[int, str, bool | None]]:
+    def run(
+        self, holdout: HoldoutProvider, rule: DecisionRule, *, calibration: CostCalibration | None = None
+    ) -> list[tuple[int, str, bool | None]]:
         ro = open_readonly(self.research_path)
         try:
             out = process_pending(
-                ro, store=self.vstore, ledger=self.vledger, catalog=self.catalog, holdout=holdout, rule=rule
+                ro,
+                store=self.vstore,
+                ledger=self.vledger,
+                catalog=self.catalog,
+                holdout=holdout,
+                rule=rule,
+                calibration=calibration,
             )
         finally:
             ro.close()
@@ -333,3 +345,98 @@ def test_the_validator_judges_a_portfolio_sized_spec_with_the_portfolio_weights(
 
 def s3_hash(venv: Env, trial_id: int) -> str:
     return str(venv.research.conn.execute("select spec_hash from trial where trial_id = ?", (trial_id,)).fetchone()[0])
+
+
+def _table_file(root: Path, table: CostCalibration) -> Path:
+    folder = root / "run" / "cost-calibration"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{table.version_id.replace(':', '-')}.json"
+    path.write_bytes(to_json(table).encode("utf-8"))
+    return path
+
+
+def _small_table(level: float = 0.0001) -> CostCalibration:
+    return CostCalibration({"AAAUSDT": level}, {}, {}, (), (), impact_k={"AAAUSDT": 2.0})
+
+
+def test_the_pinned_calibration_table_loads_by_its_id(tmp_path: Path) -> None:
+    """ADR-077 decision 6 (task valcal): the validator reads exactly the table its pinned id names."""
+    table = _small_table()
+    _table_file(tmp_path, table)
+    loaded = load_validator_calibration(tmp_path, table.version_id)
+    assert loaded.version_id == table.version_id and loaded.symbol_level == table.symbol_level
+
+
+def test_a_missing_calibration_table_is_refused_by_name(tmp_path: Path) -> None:
+    with pytest.raises(ValidatorError, match=r"cost-cal-v1-000000000000\.json"):
+        load_validator_calibration(tmp_path, "cost-cal-v1:000000000000")
+
+
+def test_a_damaged_calibration_table_is_refused(tmp_path: Path) -> None:
+    table = _small_table()
+    path = _table_file(tmp_path, table)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["content"]["symbol_level"]["AAAUSDT"] = 0.5  # hand-edited: the sha no longer matches
+    path.write_bytes(json.dumps(raw).encode("utf-8"))
+    with pytest.raises(ValidatorError, match="sha"):
+        load_validator_calibration(tmp_path, table.version_id)
+
+
+def _undecodable(p: Path) -> None:  # bit rot: UnicodeDecodeError while reading
+    p.write_bytes(b"\xff\xfe{not utf-8")
+
+
+def _short_vol_edges(p: Path) -> None:  # IndexError while parsing
+    p.write_bytes(p.read_bytes().replace(b'"vol_edges": {}', b'"vol_edges": {"A": [1.0]}'))
+
+
+def _overflow(p: Path) -> None:  # OverflowError: an integer too large for a float
+    p.write_bytes(p.read_bytes().replace(b'"adv_edges": []', b'"adv_edges": [' + b"9" * 400 + b"]"))
+
+
+def _directory(p: Path) -> None:  # a folder where the file should be: an OSError, not a missing file
+    p.unlink()
+    p.mkdir()
+
+
+@pytest.mark.parametrize(
+    "damage", [_undecodable, _short_vol_edges, _overflow, _directory], ids=lambda f: f.__name__.strip("_")
+)
+def test_every_unreadable_calibration_table_is_refused_not_crashed(
+    tmp_path: Path, damage: Callable[[Path], None]
+) -> None:
+    """Review finding 1 (task valcal): the tool's one-line refusal (exit 3) must cover every bad file."""
+    table = _small_table()
+    path = _table_file(tmp_path, table)
+    damage(path)
+    with pytest.raises(ValidatorError, match="cost calibration"):
+        load_validator_calibration(tmp_path, table.version_id)
+
+
+def test_a_table_filed_under_another_id_is_refused(tmp_path: Path) -> None:
+    table, other = _small_table(), _small_table(0.0002)
+    path = _table_file(tmp_path, table)
+    pinned = other.version_id
+    path.rename(path.with_name(f"{pinned.replace(':', '-')}.json"))  # the right name, the wrong content
+    with pytest.raises(ValidatorError, match="holds"):
+        load_validator_calibration(tmp_path, pinned)
+
+
+def test_the_pinned_id_has_the_calibration_tool_s_form() -> None:
+    assert re.fullmatch(r"cost-cal-v1:[0-9a-f]{12}", VALIDATOR_CALIBRATION)
+
+
+def test_process_pending_runs_every_holdout_evaluation_on_the_calibrated_floored_cost(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """The table given to process_pending reaches every validator run (base, stresses, forward)."""
+    sel, conf = panels
+    syms = sorted(set(conf.frame["symbol"].to_list()))
+    table = CostCalibration(dict.fromkeys(syms, 0.0001), {}, {}, (), ())
+    submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, now_ns=1)
+    ((_rid, status, _passed),) = venv.run(_holdout(conf), LENIENT, calibration=table)
+    assert status == "judged"
+    rows = venv.vresearch.conn.execute("select config_json from experiment").fetchall()
+    costs = [json.loads(str(r[0]))["cost"] for r in rows]
+    assert len(costs) >= 3  # precondition: the base run and the cost stresses
+    assert all(c["calibration"] == table.version_id and c["prior_floor"] is True for c in costs)

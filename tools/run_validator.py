@@ -33,6 +33,11 @@ def month_floor(ns: int) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--log-file", type=Path, default=None, help="append stdout and stderr here (pythonw has none)")
+    ap.add_argument(
+        "--check-calibration",
+        action="store_true",
+        help="load the pinned cost table only, print its id and size, open no database (ADR-077 decision 6)",
+    )
     a = ap.parse_args()
     if a.log_file is not None:  # a scheduled run (v2.3 step 9): its output must land somewhere
         a.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -55,11 +60,37 @@ def main() -> int:
     from quant_research.search.campaign_runner import MAX_WARMUP_BARS
     from quant_research.search.pipeline import panel_datasets
     from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
-    from quant_research.validator.process import H_FWD, H_HIST, HoldoutRole, process_pending
-    from quant_research.validator.store import ValidatorStore, open_readonly
+    from quant_research.validator.process import (
+        H_FWD,
+        H_HIST,
+        VALIDATOR_CALIBRATION,
+        HoldoutRole,
+        load_validator_calibration,
+        process_pending,
+    )
+    from quant_research.validator.store import ValidatorError, ValidatorStore, open_readonly
     from quant_research.validator.verdict import DecisionRule
 
     settings = load_settings()
+    # ADR-077 decision 6: every validator run costs max(calibrated, prior) with the pinned table; without exactly that
+    # table the validator does not run at all (no silent fall-back to the priors), before any lock or database
+    try:
+        calibration = load_validator_calibration(settings.data_root, VALIDATOR_CALIBRATION)
+    except ValidatorError as e:
+        print(json.dumps({"refused": str(e)}))
+        return 3
+    if a.check_calibration:
+        print(
+            json.dumps(
+                {
+                    "calibration": calibration.version_id,
+                    "symbols": len(calibration.symbol_level),
+                    "cells": len(calibration.cells),
+                    "impact_k": len(calibration.impact_k),
+                }
+            )
+        )
+        return 0
     # logs to stderr (stdout carries the ack bits only); no frame locals: they hold holdout results (review step 9)
     configure_logging(settings.log_level, json=True, show_locals=False)
     log = structlog.get_logger("run_validator")
@@ -106,7 +137,13 @@ def main() -> int:
     try:
         ledger = TrialLedger(trials, env_id="ENV-VALIDATOR", code_sha=git_sha(repo_root()))
         outcomes = process_pending(
-            research_ro, store=store, ledger=ledger, catalog=catalog, holdout=holdout, rule=DecisionRule()
+            research_ro,
+            store=store,
+            ledger=ledger,
+            catalog=catalog,
+            holdout=holdout,
+            rule=DecisionRule(),
+            calibration=calibration,
         )
         k, used = store.budget(2)
     finally:

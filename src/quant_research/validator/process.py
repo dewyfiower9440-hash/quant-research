@@ -23,12 +23,13 @@ import math
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, cast
 
 import numpy as np
 import structlog
 
-from quant_research.backtest.cost_calibration import CostCalibration
+from quant_research.backtest.cost_calibration import CostCalibration, from_json
 from quant_research.backtest.panel import Panel
 from quant_research.backtest.panel_store import DEFAULT_DATASETS, Window
 from quant_research.backtest.run import run_backtest, spec_datasets, unblob
@@ -49,6 +50,24 @@ H_FWD = Window(RESEARCH_UNTIL_NS, HOLDOUT_UNTIL_NS)
 EPOCH = 2
 HoldoutRole = Literal["hist", "fwd"]
 HoldoutProvider = Callable[[StrategySpec, HoldoutRole, int], Panel]  # (spec, holdout, latency_ns) -> panel
+# ADR-077 decision 6 (addendum 2): the one cost table the validator judges with. A new table takes a commit and an
+# ADR-077 addendum; tools/run_validator.py refuses to run when it cannot load exactly this table.
+VALIDATOR_CALIBRATION = "cost-cal-v1:ecb38effb8f1"
+
+
+def load_validator_calibration(data_root: Path, version_id: str = VALIDATOR_CALIBRATION) -> CostCalibration:
+    """The table `version_id` names, from run/cost-calibration/ (the file name of tools/calibrate_costs.py). A missing
+    file, a damaged one (sha256 not matching its content) or one holding another table is refused."""
+    path = data_root / "run" / "cost-calibration" / f"{version_id.replace(':', '-')}.json"
+    try:  # every way a bad file fails becomes the tool's one-line refusal (review finding 1)
+        table = from_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise ValidatorError(f"cost calibration {version_id}: no table file {path}") from e
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError, RecursionError) as e:
+        raise ValidatorError(f"cost calibration {version_id}: {path.name} refused ({e!r})") from e
+    if table.version_id != version_id:
+        raise ValidatorError(f"cost calibration {version_id}: {path.name} holds {table.version_id}")
+    return table
 
 
 @dataclass(frozen=True, slots=True)
