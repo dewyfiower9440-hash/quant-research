@@ -331,3 +331,29 @@ def test_a_run_records_its_residual_sr_beta_and_residual_daily_series(
     assert residual_series(raw, implied_market)[1] == pytest.approx(beta)
     assert out.metrics["sr_residual_daily"] == pytest.approx(sr_of(resid))
     assert out.metrics["sr_residual_daily"] != out.metrics["sr_daily"]
+
+
+def test_prepare_fills_the_calibrated_arrays_only_when_a_table_is_given(panel: Panel) -> None:
+    """D4-1: without a table the market is what it was (no arrays); with one, each decision and symbol gets the
+    table's lookup and each symbol its impact k."""
+    from quant_research.backtest.cost_calibration import CostCalibration
+
+    spec = _spec()
+    frame = select_top_liquidity(panel.frame, spec.universe.n)
+    plain, _ = prepare(spec, compile_spec(spec, frame), frame, panel.funding, fidelity="L1")
+    assert plain.half_spread is None and plain.impact_k is None
+    first = plain.symbols[0]
+    table = CostCalibration(
+        symbol_level={first: 0.0002},
+        cells={},
+        vol_edges={},
+        adv_edges=(),
+        adv_levels=(),
+        impact_k={first: 0.5},
+    )
+    cal, _ = prepare(spec, compile_spec(spec, frame), frame, panel.funding, fidelity="L1", calibration=table)
+    assert cal.half_spread is not None and cal.impact_k is not None
+    assert cal.half_spread.shape == plain.price.shape
+    assert np.all(cal.half_spread[:, 0] == 0.0002) and np.all(np.isnan(cal.half_spread[:, 1:]))
+    assert cal.impact_k[0] == 0.5 and np.all(np.isnan(cal.impact_k[1:]))
+    np.testing.assert_array_equal(cal.price, plain.price)  # nothing else changes

@@ -299,3 +299,42 @@ def test_the_rebalance_phase_is_anchored_to_absolute_time_not_to_the_first_row()
     assert a.trades != b.trades or not np.allclose(a.equity, b.equity)  # rows 0, 2, .. vs 1, 3, .. rebalance
     ev = run_event(shifted, w, COST, capital=C0, fidelity="L1", n_universe=1, rebalance_bars=2)
     np.testing.assert_allclose(ev.equity, b.equity, rtol=1e-12)  # both engines use the same anchor
+
+
+# --- D4-1 (ADR-077): calibrated half spreads and impact k on the market ------------------------------------------
+
+
+def test_a_calibrated_half_spread_per_bar_replaces_the_prior_in_both_engines() -> None:
+    """Buy C0 at bar 0 (half spread 1 bp), sell it at bar 1 (7 bp); the fee stays the prior."""
+    m = replace(market([[100.0], [100.0]]), half_spread=np.array([[0.0001], [0.0007]]))
+    t = targets([[1.0], [0.0]])
+    q0 = C0 / 100.0
+    buy = (FEE + 0.0001) * q0 * 100.0
+    sell = (FEE + 0.0007) * q0 * 100.0
+    ev = run_event(m, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    vec = run_vector(m, t, COST, capital=C0, fidelity="L1", n_universe=1, stateless=True)
+    assert ev.costs == pytest.approx(buy + sell, rel=1e-12) and vec.costs == pytest.approx(buy + sell, rel=1e-12)
+    np.testing.assert_allclose(ev.equity, vec.equity, rtol=1e-12)
+
+
+def test_a_missing_calibrated_value_falls_back_to_the_prior_and_impact_k_scales_the_impact() -> None:
+    prices = [[100.0], [100.0]]
+    plain = market(prices)
+    nan_spread = replace(plain, half_spread=np.array([[NAN], [NAN]]))
+    t = targets([[1.0], [0.0]])
+    a = run_event(plain, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    b = run_event(nan_spread, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    assert b.costs == a.costs  # NaN = no estimate: exactly the prior
+    with_volume = replace(plain, sigma_daily=np.full((2, 1), 0.04), adv=np.full((2, 1), 1e8))
+    k1 = run_event(with_volume, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    k2 = run_event(replace(with_volume, impact_k=np.array([2.0])), t, COST, capital=C0, fidelity="L1", n_universe=1)
+    impact_k1 = COST.impact_y * 1.0 * 0.04 * math.sqrt(C0 / 1e8)
+    assert k2.costs - k1.costs == pytest.approx(2 * impact_k1 * C0, rel=1e-6)  # buy and sell, k 2 vs k 1
+
+
+def test_the_prior_floor_keeps_a_calibrated_spread_below_the_prior_at_the_prior() -> None:
+    m = replace(market([[100.0], [100.0]]), half_spread=np.array([[0.0001], [0.0001]]))
+    t = targets([[1.0], [0.0]])
+    floored = run_event(m, t, replace(COST, prior_floor=True), capital=C0, fidelity="L1", n_universe=1)
+    plain = run_event(market([[100.0], [100.0]]), t, COST, capital=C0, fidelity="L1", n_universe=1)
+    assert floored.costs == pytest.approx(plain.costs, rel=1e-12)

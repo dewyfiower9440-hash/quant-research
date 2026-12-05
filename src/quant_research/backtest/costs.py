@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,13 +40,34 @@ class CostModel:
     stress: float = 1.0  # x1, x2, x3 stress runs (§9-5)
     maintenance_margin: float = 0.01  # conservative prior (BTC tier 1 is lower; small caps higher)
     liquidation_fee: float = 0.005  # prior, fraction of notional
+    # D4-1 (ADR-077): the id of the calibration table the market's per-symbol half spreads and impact k come
+    # from ("" = the priors above); with `prior_floor` (the validator, decision 6) a calibrated value never
+    # falls below its prior. Both stay out of the experiment key while they hold their defaults (`cost_config`).
+    calibration: str = ""
+    prior_floor: bool = False
 
-    def rate(self, notional: float, sigma_daily: float | None, adv: float | None) -> float:
-        """Cost of a trade as a fraction of its notional (fee + half spread + impact), times the stress."""
+    def rate(
+        self,
+        notional: float,
+        sigma_daily: float | None,
+        adv: float | None,
+        *,
+        half_spread: float | None = None,
+        impact_k: float | None = None,
+    ) -> float:
+        """Cost of a trade as a fraction of its notional (fee + half spread + impact), times the stress. A
+        calibrated `half_spread` / `impact_k` replaces the prior; None or NaN means no estimate (the prior)."""
+        spread = self._calibrated(half_spread, self.half_spread)
+        k = self._calibrated(impact_k, self.impact_k)
         impact = 0.0
         if sigma_daily is not None and adv is not None and adv > 0 and notional > 0:
-            impact = self.impact_y * self.impact_k * sigma_daily * math.sqrt(notional / adv)
-        return self.stress * (self.fee + self.half_spread + impact)
+            impact = self.impact_y * k * sigma_daily * math.sqrt(notional / adv)
+        return self.stress * (self.fee + spread + impact)
+
+    def _calibrated(self, value: float | None, prior: float) -> float:
+        if value is None or not math.isfinite(value):
+            return prior
+        return max(value, prior) if self.prior_floor else value
 
     def stressed(self, factor: float) -> CostModel:
         return CostModel(
@@ -57,7 +78,20 @@ class CostModel:
             self.stress * factor,
             self.maintenance_margin,
             self.liquidation_fee,
+            self.calibration,
+            self.prior_floor,
         )
+
+
+def cost_config(cost: CostModel) -> dict[str, object]:
+    """The cost part of the experiment configuration: every field, except that `calibration` and `prior_floor`
+    are left out while they hold their defaults, so an uncalibrated run keeps its pre-D4-1 experiment key."""
+    out: dict[str, object] = asdict(cost)
+    if not cost.calibration:
+        del out["calibration"]
+    if not cost.prior_floor:
+        del out["prior_floor"]
+    return out
 
 
 def corwin_schultz(high1: float, low1: float, high2: float, low2: float) -> float:

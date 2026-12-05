@@ -19,6 +19,7 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
+from quant_research.backtest.cost_calibration import CostCalibration, calibration_arrays
 from quant_research.backtest.costs import CostModel
 from quant_research.errors import AppError
 from quant_research.strategy.compile import Compiled
@@ -52,6 +53,10 @@ class Market:
     sigma_daily: F64  # (T, N) for impact
     adv: F64  # (T, N) average daily quote volume (impact)
     funding_known: bool  # False: no funding data loaded (perps: funding not modelled)
+    # D4-1 (ADR-077): calibrated half spread per decision and symbol (T, N) and impact k per symbol (N); NaN or
+    # None = the cost model's prior
+    half_spread: F64 | None = None
+    impact_k: F64 | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +153,7 @@ def prepare(
     *,
     fidelity: Fidelity,
     config_latency_ns: int = 0,
+    calibration: CostCalibration | None = None,
 ) -> tuple[Market, Targets]:
     if fidelity == "L2":
         raise FidelityUnavailable("L2 fidelity needs aggTrades replay; aggTrades are not collected (T2)")
@@ -247,6 +253,13 @@ def prepare(
             events.setdefault((t, i), []).append((float(rate), float(mark)))
             if not np.isnan(price[t, i]):
                 fund[t, i] += float(rate) * float(mark) / price[t, i]
+    adv = _matrix(frame, "_adv", decisions, symbols)
+    half_spread: F64 | None = None
+    impact_k: F64 | None = None
+    if calibration is not None:  # D4-1: the table's value per decision and symbol (NaN = the prior)
+        half_spread, impact_k = calibration_arrays(
+            calibration, symbols, np.array(decisions, dtype=np.int64), sigma_daily, adv
+        )
     market = Market(
         decisions=np.array(decisions, dtype=np.int64),
         symbols=symbols,
@@ -260,13 +273,30 @@ def prepare(
         funding=fund,
         funding_events=events,
         sigma_daily=sigma_daily,
-        adv=_matrix(frame, "_adv", decisions, symbols),
+        adv=adv,
         funding_known=funding_known,
+        half_spread=half_spread,
+        impact_k=impact_k,
     )
     return market, Targets(weight=weight, desire=desire)
 
 
-def trade_rate(cost: CostModel, notional: float, sigma_daily: float, adv: float, fidelity: Fidelity) -> float:
+def trade_rate(
+    cost: CostModel,
+    notional: float,
+    sigma_daily: float,
+    adv: float,
+    fidelity: Fidelity,
+    *,
+    half_spread: float | None = None,
+    impact_k: float | None = None,
+) -> float:
     if fidelity == "L0":
         return 0.0
-    return cost.rate(notional, None if math.isnan(sigma_daily) else sigma_daily, None if math.isnan(adv) else adv)
+    return cost.rate(
+        notional,
+        None if math.isnan(sigma_daily) else sigma_daily,
+        None if math.isnan(adv) else adv,
+        half_spread=half_spread,
+        impact_k=impact_k,
+    )

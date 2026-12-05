@@ -11,6 +11,7 @@ from quant_research.backtest.costs import (
     CostModel,
     abdi_ranaldo,
     corwin_schultz,
+    cost_config,
     funding_payment,
     liquidation_price,
     measured_half_spread,
@@ -29,6 +30,46 @@ def test_trade_cost_is_fee_plus_half_spread_plus_square_root_impact_times_stress
     assert m.rate(10_000, 0.04, 1e8) == pytest.approx(0.0005 + 0.0002 + 0.0004)
     assert m.stressed(3).rate(10_000, 0.04, 1e8) == pytest.approx(3 * 0.0011)
     assert m.rate(10_000, None, None) == pytest.approx(0.0007)  # no volume data: impact not modelled
+
+
+def test_a_calibrated_half_spread_and_impact_k_replace_the_priors_and_missing_values_fall_back() -> None:
+    m = CostModel(fee=0.0005, half_spread=0.0003, impact_y=0.5, impact_k=1.0)
+    # impact with k 2 = 0.5 * 2 * 0.04 * sqrt(1e4 / 1e8) = 0.0004
+    assert m.rate(10_000, 0.04, 1e8, half_spread=0.0001, impact_k=2.0) == pytest.approx(0.0005 + 0.0001 + 0.0004)
+    assert m.rate(10_000, None, None, half_spread=math.nan) == pytest.approx(0.0005 + 0.0003)  # NaN = no estimate
+    assert m.rate(10_000, 0.04, 1e8, impact_k=None) == pytest.approx(m.rate(10_000, 0.04, 1e8))
+
+
+def test_the_prior_floor_never_lets_a_calibrated_cost_fall_below_the_priors() -> None:
+    """ADR-077 decision 6: the validator uses max(calibrated, prior)."""
+    floor = CostModel(fee=0.0005, half_spread=0.0003, impact_y=0.5, impact_k=1.0, prior_floor=True)
+    assert floor.rate(10_000, None, None, half_spread=0.0001) == pytest.approx(0.0008)  # 1 bp -> the 3 bp prior
+    assert floor.rate(10_000, None, None, half_spread=0.0007) == pytest.approx(0.0012)  # 7 bp kept
+    low_k = floor.rate(10_000, 0.04, 1e8, impact_k=0.25)
+    assert low_k == pytest.approx(floor.rate(10_000, 0.04, 1e8))  # k 0.25 -> the prior k 1
+
+
+def test_stressed_keeps_the_calibration_and_the_prior_floor() -> None:
+    m = CostModel(calibration="cost-cal-v1:abc", prior_floor=True).stressed(2)
+    assert (m.calibration, m.prior_floor, m.stress) == ("cost-cal-v1:abc", True, 2.0)
+
+
+def test_the_cost_config_of_an_uncalibrated_model_is_the_pre_calibration_dict() -> None:
+    """D4-1: without a calibration the experiment key must stay what it was, so the two new fields are left out
+    of the configuration while they hold their defaults (the seven fields below are the pre-D4-1 `asdict`)."""
+    assert cost_config(CostModel()) == {
+        "fee": 0.0005,
+        "half_spread": 0.0003,
+        "impact_y": 0.7,
+        "impact_k": 1.0,
+        "stress": 1.0,
+        "maintenance_margin": 0.01,
+        "liquidation_fee": 0.005,
+    }
+    assert cost_config(CostModel(stress=2.0))["stress"] == 2.0 and "calibration" not in cost_config(CostModel())
+    calibrated = cost_config(CostModel(calibration="cost-cal-v1:abc", prior_floor=True))
+    assert calibrated["calibration"] == "cost-cal-v1:abc" and calibrated["prior_floor"] is True
+    assert "prior_floor" not in cost_config(CostModel(calibration="cost-cal-v1:abc"))
 
 
 @given(st.floats(1, 1e7), st.floats(1, 3))

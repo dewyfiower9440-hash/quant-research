@@ -58,7 +58,15 @@ def _gap_fraction(market: Market, t: int, i: int) -> float:
 
 
 def _rate(cost: CostModel, market: Market, t: int, i: int, notional: float, fidelity: Fidelity) -> float:
-    return trade_rate(cost, notional, float(market.sigma_daily[t, i]), float(market.adv[t, i]), fidelity)
+    return trade_rate(
+        cost,
+        notional,
+        float(market.sigma_daily[t, i]),
+        float(market.adv[t, i]),
+        fidelity,
+        half_spread=None if market.half_spread is None else float(market.half_spread[t, i]),
+        impact_k=None if market.impact_k is None else float(market.impact_k[i]),
+    )
 
 
 def _liquidation_price(entry: float, side: int, weight: float, n_universe: int, cost: CostModel) -> float:

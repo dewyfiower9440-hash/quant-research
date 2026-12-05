@@ -15,14 +15,14 @@ import math
 import time
 import zlib
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
 import numpy as np
 import polars as pl
 
-from quant_research.backtest.costs import CostModel
+from quant_research.backtest.costs import CostModel, cost_config
 from quant_research.backtest.engines import EngineResult, EngineUnsupported, run_event, run_vector
 from quant_research.backtest.market import F64, Fidelity, FidelityUnavailable, Targets, prepare
 from quant_research.backtest.panel import Panel, select_top_liquidity
@@ -166,7 +166,7 @@ def experiment_config(
         "seal_epochs": seals,
         "engine": config.engine,
         "fidelity": config.fidelity,
-        "cost": asdict(config.cost),
+        "cost": cost_config(config.cost),  # D4-1: an uncalibrated cost keeps its pre-calibration key
         "capital": config.capital,
         "seed": config.seed,
         "panel": {
