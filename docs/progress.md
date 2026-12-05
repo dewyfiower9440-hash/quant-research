@@ -777,7 +777,8 @@
 
 # M1 하네스 보강 2 (`docs/plans/2026-12-05-harness2.md`, task `harness2`, ADR-067 보강 2)
 ## 상태: **구현 완료 / M1c 재실행 대기** (2026-12-05)
-- 계기: 전면 검토(`working/2026-12-05-full-review.md`)의 H1·M1·L6. 사용자가 원래 SR 열 없이 돌던 M1c를 92/1,146행에서 멈췄다(부분 파일 `funnel-power-m1c.noraw-partial.jsonl`, 판정에 쓰지 않음).
+- 계기: 전면 검토(`working/2026-12-05-full-review.md`)의 H1·M1·L6. 사용자가 원래 SR 열 없이 돌던 M1c를 176/1,146행에서 멈췄다(부분 파일 `funnel-power-m1c.noraw-partial.jsonl`, 판정에 쓰지 않음).
 - 변경: M1 행에 원래 SR 열(`*_raw`, `cause_raw`), M1 보고서에 귀무 계열·비중 표(ADR-069 결정 1), `--m1 … --report-only`, 행과 새 setup에 `code_sha`·`settings_digest`, 설정 해시가 다른 행에는 이어 쓰지 않음. 설정 해시 `d815194d…b56e` 불변.
 - 확인: m1a·m1b 상태 파일로 `--report-only` 실행(배치 0, 기존 setup·보고서 불변). 판정 기록 §4 정정("S2 양수만 S3" 아님)과 §5a(H2 영향 범위) 추가.
 - 다음: M1c 재실행(새 상태 파일) → M2 → D4-1. 새 ADR 묶음에 "하네스 원본 v2 — M4·귀무 원인 규명 측정 전 필수" 포함.
+- 완료(2026-12-05): 커밋 `b5fad0e`, CI run 47480476803 success, fsck 이상 없음. M1c 명령 검증(배치 0): 등록 m1c 1,146배치 인식, 파일 쓰기 없음. 보강 전 부분 파일에는 이어 쓰기 거부(176행, 설정 해시 없음).
