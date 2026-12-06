@@ -17,12 +17,15 @@ from datetime import date
 from pathlib import Path
 from typing import Literal, cast
 
-from quant_research.brain.power_statement import PowerStatement
+from quant_research.brain.power_statement import AggregatePower, PowerStatement, z_to_daily_sr
 
 ScopeKind = Literal["hypothesis", "family", "dataset", "cell"]
-EntryStatus = Literal["absent", "reopened"]
+# ADR-072 decision 3: `exhausted` = the area's budget is spent with no R0 candidate; NOT an absence conclusion (its
+# power is stated as [per-batch lower bound, independent upper bound]); `absent` = an absence with power
+EntryStatus = Literal["absent", "reopened", "exhausted"]
 _SCOPES: tuple[ScopeKind, ...] = ("hypothesis", "family", "dataset", "cell")
-_STATUSES: tuple[EntryStatus, ...] = ("absent", "reopened")
+_STATUSES: tuple[EntryStatus, ...] = ("absent", "reopened", "exhausted")
+_HOLDING: tuple[EntryStatus, ...] = ("absent", "exhausted")  # the statuses a version change reopens
 
 
 class LedgerError(ValueError):
@@ -52,6 +55,49 @@ class Entry:
     versions: Versions
     status: EntryStatus = "absent"
     reopen_reason: str = ""
+    # ADR-072 decisions 3 and 5 (None on entries recorded before them): the batches spent on the area, the upper
+    # bound of the same-market correlation used for K_eff, and the power interval of the K batches
+    k_batches: int | None = None
+    rho_rep_upper: float | None = None
+    power_lower: float | None = None
+    power_upper: float | None = None
+
+
+def exhausted_entry(
+    entry_id: str,
+    scope: str,
+    *,
+    scope_kind: ScopeKind,
+    tested: str,
+    k_batches: int,
+    strength_z: float,
+    holdout_days: int,
+    power: AggregatePower,
+    recorded: date,
+    versions: Versions,
+) -> Entry:
+    """ADR-072 decision 3: an area whose budget is spent with no R0 candidate (and few enough undetermined batches).
+    `power` and `min_detectable_z` hold the per-batch lower bound at `strength_z`; the entry always carries the
+    [lower, independent upper] interval, so it is never read as an absence."""
+    if not 0.0 < power.lower < 1.0:
+        raise LedgerError(f"{scope}: the per-batch lower bound must be in (0, 1), got {power.lower}")
+    return Entry(
+        id=entry_id,
+        scope=scope,
+        scope_kind=scope_kind,
+        tested=tested,
+        batches=k_batches,
+        power=power.lower,
+        min_detectable_z=strength_z,
+        min_detectable_daily_sr=z_to_daily_sr(strength_z, holdout_days),
+        recorded=recorded,
+        versions=versions,
+        status="exhausted",
+        k_batches=k_batches,
+        rho_rep_upper=power.rho,
+        power_lower=power.lower,
+        power_upper=power.independent_upper,
+    )
 
 
 def entry_from_statement(
@@ -99,16 +145,32 @@ def reopen_reasons(e: Entry, current: Versions) -> list[str]:
 
 
 def due_for_reopening(ledger: Sequence[Entry], current: Versions) -> list[tuple[Entry, list[str]]]:
-    return [(e, r) for e in ledger if e.status == "absent" and (r := reopen_reasons(e, current))]
+    return [(e, r) for e in ledger if e.status in _HOLDING and (r := reopen_reasons(e, current))]
 
 
 def reopen(ledger: Sequence[Entry], current: Versions) -> list[Entry]:
     """New ledger: entries whose versions changed are marked `reopened` with the reason (nothing is deleted)."""
     out: list[Entry] = []
     for e in ledger:
-        r = reopen_reasons(e, current) if e.status == "absent" else []
+        r = reopen_reasons(e, current) if e.status in _HOLDING else []
         out.append(replace(e, status="reopened", reopen_reason="; ".join(r)) if r else e)
     return out
+
+
+def reopen_for_new_budget(ledger: Sequence[Entry], budget: str) -> list[Entry]:
+    """ADR-072 decision 6: a new N budget the user registers reopens every `exhausted` entry and nothing else (an
+    absence with power reopens only on a version change)."""
+    if not budget.strip():
+        raise LedgerError("a new budget needs its registration (ADR or settings hash) as the reason")
+    return [
+        replace(e, status="reopened", reopen_reason=f"new N budget: {budget}") if e.status == "exhausted" else e
+        for e in ledger
+    ]
+
+
+def exhausted(ledger: Sequence[Entry], scope: str) -> list[Entry]:
+    """Exhausted entries that still stand for a scope (not absences: see `standing`)."""
+    return [e for e in ledger if e.scope == scope and e.status == "exhausted"]
 
 
 def standing(ledger: Sequence[Entry], scope: str) -> list[Entry]:
@@ -204,7 +266,20 @@ def parse(raw: Mapping[str, object]) -> Entry:
         versions=Versions(data_map, _str(vv, "harness"), _str(vv, "space")),
         status=status,
         reopen_reason=_str(raw, "reopen_reason"),
+        k_batches=_count(raw, "k_batches"),
+        rho_rep_upper=_num(raw, "rho_rep_upper", optional=True),
+        power_lower=_num(raw, "power_lower", optional=True),
+        power_upper=_num(raw, "power_upper", optional=True),
     )
+
+
+def _count(raw: Mapping[str, object], key: str) -> int | None:
+    v = raw.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise LedgerError(f"{key} must be a non-negative int")
+    return v
 
 
 def from_json(text: str) -> list[Entry]:

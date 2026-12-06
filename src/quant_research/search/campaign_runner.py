@@ -85,7 +85,8 @@ S1_HORIZON_BARS: dict[str, int] = {"1h": 24, "4h": 6, "1d": 5}  # about one day,
 # validator's holdout panel keeps the same number (tools/run_validator.py). An invariant test pins it against
 # every v3 and regime space.
 MAX_WARMUP_BARS = 1_200
-Status = Literal["exhausted", "budget", "stopped", "gate", "waiting_data"]
+# "n_cap" (ADR-072 decision 1): the next batch's pooled N would pass the cap; a human reviews before more batches
+Status = Literal["exhausted", "budget", "stopped", "gate", "waiting_data", "n_cap"]
 NRule = Literal["raw", "cell"]
 # T1 design §B.1 (confirmed 2026-12-04): R0 = the ADR-049 bar; R1 / R2 fix the N of the same best-of-N bar (v3.1
 # §5.1 improvement 1). The FDR rules R3 / R4 were left out (an online FDR is stricter than R0 at this N).
@@ -125,10 +126,22 @@ class CampaignConfig:
     # ADR-070 decision 1: S1 points below this exposure proxy are not promoted to S2 (0 = off, the switch's value
     # when on is 0.05); a default value is left out of `identity()`, so earlier campaigns resume
     min_s1_exposure: float = 0.0
+    # ADR-072 decisions 1 and 2 (None = off, the behaviour of before; left out of `identity()` then): no batch starts
+    # whose pooled N would pass `n_cap`; with `family_budget` (the factor 1.5 of decision 2) an area stops being
+    # picked once it used factor x its equal share of the batches the cap allows
+    n_cap: int | None = None
+    family_budget: float | None = None
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0):
             raise ValueError(f"min_s1_exposure must be finite and >= 0, got {self.min_s1_exposure}")
+        if self.n_cap is not None and self.n_cap < 1:
+            raise ValueError(f"n_cap must be >= 1, got {self.n_cap}")
+        if self.family_budget is not None:
+            if not (math.isfinite(self.family_budget) and self.family_budget > 0.0):
+                raise ValueError(f"family_budget must be finite and > 0, got {self.family_budget}")
+            if self.n_cap is None:
+                raise ValueError("family_budget shares the batches an n_cap allows: set n_cap too")
         if self.space_version not in (2, 3, 4, 5):  # 5: ADR-061 (`.../v5`)
             raise ValueError(f"space_version must be 2, 3, 4 or 5, got {self.space_version}")
         if self.n_rule not in ("raw", "cell"):
@@ -156,6 +169,10 @@ class CampaignConfig:
             out.pop("selection_sr")
         if self.min_s1_exposure == 0.0:
             out.pop("min_s1_exposure")
+        if self.n_cap is None:
+            out.pop("n_cap")
+        if self.family_budget is None:
+            out.pop("family_budget")
         return out
 
 
@@ -319,6 +336,53 @@ def stage1_bars(history: Sequence[Mapping[str, object]], prior: Mapping[str, int
 def pooled_n(history: Sequence[Mapping[str, object]], prior: Mapping[str, int]) -> int:
     """The N of the pooled bar for the next batch: every S3 judged on the two splits so far, plus its two."""
     return sum(prior.get(w, 0) + _judged(history, w) for w in WINDOWS) + 2
+
+
+MODEL_AREA = "models"
+NO_N = ("infeasible", "data_missing")  # causes whose batch judged nothing: no N, no budget
+
+
+def area_of(cell: Cell) -> str:
+    """ADR-072 decision 2: the closing area of a cell = its family (all timeframes, windows and universes); the model
+    cells together are one area."""
+    return MODEL_AREA if cell.family in MODEL_FAMILIES else base_family(cell.family)
+
+
+def area_batches(history: Sequence[Mapping[str, object]]) -> dict[str, int]:
+    """Batches each area spent (a batch that judged nothing, infeasible or data missing, spends nothing)."""
+    out: dict[str, int] = {}
+    for h in history:
+        if str(h["cause"]) in NO_N:
+            continue
+        a = area_of(Cell.parse(str(h["cell"])))
+        out[a] = out.get(a, 0) + 1
+    return out
+
+
+def area_budget(history: Sequence[Mapping[str, object]], prior: Mapping[str, int], *, n_cap: int, factor: float,
+                areas: int) -> float | None:  # fmt: skip
+    """B_f = factor x (batches so far + batches the cap still allows) / areas, the remaining batches estimated from
+    the pooled N's measured growth per batch of this campaign (ADR-072 decision 2). None until a batch has grown N."""
+    spent = sum(area_batches(history).values())
+    grown = pooled_n(history, prior) - pooled_n([], prior)
+    if spent == 0 or grown <= 0 or areas < 1:
+        return None
+    left = max(n_cap - pooled_n(history, prior), 0) / (grown / spent)
+    return factor * (spent + left) / areas
+
+
+def blocked_cells(state: CampaignState, prior: Mapping[str, int], config: CampaignConfig) -> frozenset[str]:
+    """The cells of areas whose budget is spent (empty when `family_budget` is off)."""
+    if config.family_budget is None or config.n_cap is None:
+        return frozenset()
+    cells = state.all_cells()
+    areas = {area_of(c) for c in cells}
+    budget = area_budget(state.history, prior, n_cap=config.n_cap, factor=config.family_budget, areas=len(areas))
+    if budget is None:
+        return frozenset()
+    used = area_batches(state.history)
+    full = {a for a in areas if used.get(a, 0) >= budget}
+    return frozenset(c.key for c in cells if area_of(c) in full)
 
 
 def pair_key(version: int, cell: Cell, window: str) -> str:
@@ -829,7 +893,15 @@ def run_campaign(
         ok, why = gate()
         if not ok:
             return CampaignOutcome("gate", ran, why)
-        cell = state.next_cell(bandit, seed=config.seed, seq=len(state.history), first_pull_all=config.first_pull_all)
+        if config.n_cap is not None and (n_next := pooled_n(state.history, prior_s3 or {})) > config.n_cap:
+            return CampaignOutcome("n_cap", ran, f"the next batch's pooled N {n_next} passes the cap {config.n_cap}")
+        blocked = blocked_cells(state, prior_s3 or {}, config)
+        cell = state.next_cell(
+            bandit, seed=config.seed, seq=len(state.history), first_pull_all=config.first_pull_all, blocked=blocked
+        )
+        if cell is None and blocked and any(k in blocked for k in state.eligible()):
+            # every cell left belongs to an area at its budget (ADR-072 decision 2): no new round, a human reviews
+            return CampaignOutcome("exhausted", ran, "every eligible area has spent its budget (ADR-072)")
         if cell is None:
             if rounds is None:
                 return CampaignOutcome("exhausted", ran, "no eligible cell")

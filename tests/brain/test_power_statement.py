@@ -1,0 +1,105 @@
+"""ADR-072 decisions 3 and 5 (power of K batches) and ADR-075 decisions 1 and 2 (the switch registration table)."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from quant_research.brain.power_statement import (
+    SwitchPowerTable,
+    aggregate_power,
+    mcnemar_one_sided,
+    noninferiority_power,
+    null_gate_pass,
+    superiority_power,
+    switch_power,
+)
+
+
+def test_k_batches_give_the_per_batch_lower_bound_and_the_independent_upper_bound() -> None:
+    a = aggregate_power(0.083, 14, None)
+    assert a.lower == 0.083
+    assert a.independent_upper == pytest.approx(1 - (1 - 0.083) ** 14)
+    assert (a.k_eff, a.with_rho) == (None, None)  # rho not measured: no absence with power
+
+
+def test_the_within_market_correlation_shrinks_the_effective_batch_count() -> None:
+    """ADR-072 numbers: at p 0.083 (N 1000) power 0.8 needs 18.6 effective batches; with rho 0.054 that takes many
+    batches, with rho 0.15 it is out of reach (K_eff tends to 1 / rho = 6.7)."""
+    needed = math.log(0.2) / math.log(1 - 0.083)
+    assert needed == pytest.approx(18.6, abs=0.05)
+    a = aggregate_power(0.083, 40, 0.15)
+    assert a.k_eff == pytest.approx(40 / (1 + 39 * 0.15))
+    assert a.with_rho is not None and a.with_rho < 0.8 <= a.independent_upper
+    assert aggregate_power(0.083, 40, 0.0).with_rho == pytest.approx(a.independent_upper)  # rho 0: independent
+    one = aggregate_power(0.083, 1, 0.5)
+    assert one.k_eff == 1.0 and one.with_rho == pytest.approx(0.083)  # one batch: rho plays no part
+    zero = aggregate_power(0.083, 0, 0.1)
+    assert (zero.independent_upper, zero.with_rho) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(("p", "k", "rho"), [(-0.1, 3, None), (1.1, 3, None), (0.1, -1, None), (0.1, 3, 1.5)])
+def test_malformed_aggregate_inputs_are_refused(p: float, k: int, rho: float | None) -> None:
+    with pytest.raises(ValueError):
+        aggregate_power(p, k, rho)
+
+
+def test_the_exact_one_sided_mcnemar_p() -> None:
+    assert mcnemar_one_sided(0, 0) == 1.0
+    assert mcnemar_one_sided(5, 0) == pytest.approx(1 / 32)
+    assert mcnemar_one_sided(3, 2) == pytest.approx((10 + 5 + 1) / 32)
+    with pytest.raises(ValueError):
+        mcnemar_one_sided(-1, 2)
+
+
+def test_the_null_gate_probabilities_are_the_registered_table() -> None:
+    """ADR-075's table: <= 3 of 888 at rates 0.002 / 0.0045 / 0.0099."""
+    assert null_gate_pass(0.002, allowed=3, batches=888) == pytest.approx(0.895, abs=0.0005)
+    assert null_gate_pass(0.0045, allowed=3, batches=888) == pytest.approx(0.434, abs=0.0005)
+    assert null_gate_pass(0.0099, allowed=8, batches=888) == pytest.approx(0.483, abs=0.0005)
+    assert null_gate_pass(0.0, allowed=0, batches=888) == 1.0
+    assert null_gate_pass(0.5, allowed=10, batches=3) == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        null_gate_pass(1.5, allowed=3, batches=888)
+
+
+def test_the_superiority_power_reproduces_adr_075_within_simulation_error() -> None:
+    """ADR-075's table (z 4 base 0.136, 258 pairs, KEEP 0.8, 4000 simulations): >= 0.05 and p <= 0.05 adopts with
+    0.534 at a true gain of 0.05 and 0.989 at 0.10; the M1b rule (>= 0.10) 0.522 at 0.10. 2000 simulations here:
+    se about 0.011 at 0.5."""
+
+    def adopt(gain: float, min_gain: float) -> float:
+        return superiority_power(
+            n=258, base=35 / 258, gain=gain, keep=0.8, min_gain=min_gain, alpha=0.05, sims=2000, seed=7
+        )
+
+    assert adopt(0.05, 0.05) == pytest.approx(0.534, abs=0.04)
+    assert adopt(0.10, 0.05) == pytest.approx(0.989, abs=0.02)
+    assert adopt(0.10, 0.10) == pytest.approx(0.522, abs=0.04)
+
+
+def test_the_non_inferiority_power_reproduces_adr_070_within_simulation_error() -> None:
+    """ADR-070's table (z 4, KEEP 0.8): pass probability 0.11 at a true difference of -0.05 and 0.95 at 0."""
+
+    def passes(diff: float) -> float:
+        return noninferiority_power(n=258, base=35 / 258, diff=diff, keep=0.8, margin=0.05, sims=2000, seed=3)
+
+    assert passes(-0.05) == pytest.approx(0.11, abs=0.03)
+    assert passes(0.0) == pytest.approx(0.95, abs=0.02)
+
+
+def test_a_switch_table_states_whether_it_meets_the_registration_minimum() -> None:
+    """ADR-075 decision 2: P(adopt | 0.10) >= 0.8, else the table says "screening only"."""
+
+    def table(min_gain: float) -> SwitchPowerTable:
+        return switch_power(
+            n=258, base=35 / 258, keep=0.8, min_gain=min_gain, alpha=0.05, null_allowed=3, null_batches=888,
+            sims=500, seed=1,
+        )  # fmt: skip
+
+    good, weak = table(0.05), table(0.10)
+    assert good.meets_minimum and not weak.meets_minimum
+    assert set(good.adopt) == {0.0, 0.05, 0.10} and set(good.null_gate) == {0.002, 0.0045, 0.0099}
+    assert good.adopt[0.0] < 0.05  # no gain: adopted rarely
+    assert "선별용" in "\n".join(weak.lines()) and "선별용" not in "\n".join(good.lines())

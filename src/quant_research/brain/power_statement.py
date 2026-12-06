@@ -12,9 +12,12 @@ daily returns the same z is a daily Sharpe ratio of z / sqrt(days) (`z_to_daily_
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
+
+import numpy as np
+import numpy.typing as npt
 
 Z95 = 1.959963984540054
 # Proposal only (design v3.1 section 18, B1): the power a "none found" statement should reach. Not registered:
@@ -132,3 +135,147 @@ def state(
         scope, "absent_with_power", mdz, power, lower, sr,
         f"{scope}: 찾지 못함. z ≥ {mdz:g}{sr_txt}인 알파였다면 {lower:.0%} 이상 확률(Wilson 95% 하한)로 잡았을 것",
     )  # fmt: skip
+
+
+# ---- ADR-072 decisions 3 and 5: the power of K batches of one area
+
+
+@dataclass(frozen=True, slots=True)
+class AggregatePower:
+    """What K batches of one area could have found, each with a per-batch detection probability of at least
+    `lower` (the Wilson lower bound of the harness recovery at that N). `independent_upper` = 1 - (1 - p)^K assumes
+    independent batches (an UPPER bound: batches of one area re-search the same real market); `with_rho` uses
+    K_eff = K / (1 + (K - 1) rho) with the measured within-market correlation's upper bound (None: not measured)."""
+
+    lower: float
+    independent_upper: float
+    k: int
+    rho: float | None
+    k_eff: float | None
+    with_rho: float | None
+
+
+def aggregate_power(p_lower: float, k: int, rho: float | None) -> AggregatePower:
+    if not 0.0 <= p_lower <= 1.0:
+        raise ValueError(f"p_lower must be in [0, 1], got {p_lower}")
+    if k < 0:
+        raise ValueError(f"k must be >= 0, got {k}")
+    if rho is not None and not 0.0 <= rho <= 1.0:
+        raise ValueError(f"rho must be in [0, 1], got {rho}")
+    upper = 1.0 - (1.0 - p_lower) ** k
+    if rho is None:
+        return AggregatePower(p_lower, upper, k, None, None, None)
+    if k == 0:
+        return AggregatePower(p_lower, upper, k, rho, 0.0, 0.0)
+    k_eff = k / (1.0 + (k - 1) * rho)
+    return AggregatePower(p_lower, upper, k, rho, k_eff, 1.0 - (1.0 - p_lower) ** k_eff)
+
+
+# ---- ADR-075 decision 1: the power table every switch or rule registration carries
+
+Z90_ONE_SIDED = 1.6448536269514722
+
+
+def _paired(
+    rng: np.random.Generator, n: int, sims: int, base: float, new: float, keep: float
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+    """Paired binary model (ADR-070 / ADR-075 assumption): a batch recovered at baseline stays recovered with
+    probability KEEP (lowered when the new rate cannot hold it); the new arm's other successes come from the
+    baseline failures so that its marginal is `new`."""
+    b = rng.random((sims, n)) < base
+    k = min(keep, new / base) if base > 0 else 0.0
+    gain = max(new - base * k, 0.0) / max(1.0 - base, 1e-12)
+    nw = np.where(b, rng.random((sims, n)) < k, rng.random((sims, n)) < gain)
+    return b, nw
+
+
+def mcnemar_one_sided(only_new: int, only_base: int) -> float:
+    """Exact one-sided McNemar p: P(X >= only_new), X ~ Bin(only_new + only_base, 1/2); 1 with no discordant pair."""
+    if only_new < 0 or only_base < 0:
+        raise ValueError("discordant counts must be >= 0")
+    m = only_new + only_base
+    if m == 0:
+        return 1.0
+    return sum(math.comb(m, j) for j in range(only_new, m + 1)) / 2**m
+
+
+def superiority_power(
+    *, n: int, base: float, gain: float, keep: float, min_gain: float, alpha: float, sims: int, seed: int
+) -> float:
+    """P(adopt | true gain): adopt when the paired difference >= `min_gain` AND McNemar one-sided p <= `alpha`."""
+    rng = np.random.default_rng(seed)
+    b, nw = _paired(rng, n, sims, base, min(base + gain, 1.0), keep)
+    on = np.sum(nw & ~b, axis=1)
+    ob = np.sum(b & ~nw, axis=1)
+    hits = [
+        (o - x) / n >= min_gain and mcnemar_one_sided(int(o), int(x)) <= alpha
+        for o, x in zip(on.tolist(), ob.tolist(), strict=True)
+    ]
+    return sum(hits) / sims
+
+
+def noninferiority_power(
+    *, n: int, base: float, diff: float, keep: float, margin: float, sims: int, seed: int
+) -> float:
+    """P(pass | true difference): pass when the one-sided 95 % paired Wald lower bound of (new - base) >= -margin."""
+    rng = np.random.default_rng(seed)
+    b, nw = _paired(rng, n, sims, base, max(base + diff, 0.0), keep)
+    d = nw.astype(np.float64) - b.astype(np.float64)
+    mean = d.mean(axis=1)
+    se = d.std(axis=1, ddof=1) / math.sqrt(n)
+    return float(np.mean(mean - Z90_ONE_SIDED * se >= -margin))
+
+
+def null_gate_pass(rate: float, *, allowed: int, batches: int) -> float:
+    """P(at most `allowed` false candidates in `batches`) at a true per-batch rate (binomial)."""
+    if not 0.0 <= rate <= 1.0 or allowed < 0 or batches < 0:
+        raise ValueError("rate must be in [0, 1], allowed and batches >= 0")
+    top = min(allowed, batches)
+    return sum(math.comb(batches, i) * rate**i * (1 - rate) ** (batches - i) for i in range(top + 1))
+
+
+SWITCH_GAINS = (0.0, 0.05, 0.10)  # ADR-075 decision 1
+NULL_RATES = (0.002, 0.0045, 0.0099)
+MIN_ADOPT_AT_GAIN = 0.8  # ADR-075 decision 2: P(adopt | gain 0.10) >= 0.8, else "screening only"
+
+
+@dataclass(frozen=True, slots=True)
+class SwitchPowerTable:
+    """ADR-075 decision 1: the registration table of a switch (superiority) and its null gate."""
+
+    adopt: Mapping[float, float]  # true gain -> P(adopt)
+    null_gate: Mapping[float, float]  # true false-candidate rate -> P(gate passes)
+    meets_minimum: bool  # decision 2
+
+    def lines(self) -> list[str]:
+        out = ["| true gain | " + " | ".join(f"{g:g}" for g in self.adopt) + " |"]
+        out.append("|---" * (len(self.adopt) + 1) + "|")
+        out.append("| P(adopt) | " + " | ".join(f"{p:.3f}" for p in self.adopt.values()) + " |")
+        out.append("")
+        out.append("| null true rate | " + " | ".join(f"{r:g}" for r in self.null_gate) + " |")
+        out.append("|---" * (len(self.null_gate) + 1) + "|")
+        out.append("| P(gate passes) | " + " | ".join(f"{p:.3f}" for p in self.null_gate.values()) + " |")
+        if not self.meets_minimum:
+            out.append("")
+            out.append("선별용, 검출 불가 영역: P(채택 | 이득 0.10) < 0.8 (ADR-075 결정 2)")
+        return out
+
+
+def switch_power(
+    *,
+    n: int,
+    base: float,
+    keep: float,
+    min_gain: float,
+    alpha: float,
+    null_allowed: int,
+    null_batches: int,
+    sims: int,
+    seed: int,
+) -> SwitchPowerTable:
+    adopt = {
+        g: superiority_power(n=n, base=base, gain=g, keep=keep, min_gain=min_gain, alpha=alpha, sims=sims, seed=seed)
+        for g in SWITCH_GAINS
+    }
+    gate = {r: null_gate_pass(r, allowed=null_allowed, batches=null_batches) for r in NULL_RATES}
+    return SwitchPowerTable(adopt, gate, adopt[0.10] >= MIN_ADOPT_AT_GAIN)

@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import cast
 
+import pytest
+
 from quant_research.backtest.panel import Panel
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
@@ -643,3 +645,126 @@ def test_the_s1_exposure_switch_is_part_of_the_identity_only_when_on() -> None:
     for bad in (-0.01, math.nan, math.inf):
         with pytest.raises(ValueError, match="min_s1_exposure"):
             CampaignConfig(min_s1_exposure=bad)
+
+
+def test_no_batch_starts_whose_pooled_n_would_pass_the_cap(
+    env: tuple[Catalog, TrialLedger],
+    panels: tuple[Panel, Panel],
+) -> None:
+    """ADR-072 decision 1: the next batch's pooled N (earlier S3s + this batch's two) 1000 runs under a cap of 1000,
+    1001 stops with `n_cap` before anything is evaluated; no cap = the behaviour of before."""
+    catalog, ledger = env
+
+    def run(prior_w2: int, cap: int | None) -> tuple[CampaignOutcome, CampaignState]:
+        state = CampaignState.new(f"cap-{prior_w2}-{cap}", CELLS)
+        out = run_campaign(
+            state,
+            _bandit(state),
+            ledger=ledger,
+            catalog=catalog,
+            panels=lambda _cell: panels,
+            config=replace(_one_batch(), n_cap=cap),
+            gate=lambda: (True, ""),
+            stop=lambda: False,
+            persist=lambda _s, _b: None,
+            prior_s3={"w2": prior_w2},
+        )
+        return out, state
+
+    over, state = run(999, 1000)
+    assert over.status == "n_cap" and over.batches == 0 and state.history == [] and "1001" in over.reason
+    at, state = run(998, 1000)
+    assert at.status == "budget" and len(state.history) == 1
+    free, _ = run(5000, None)
+    assert free.status == "budget"
+
+
+def _judged_batch(cell: str, s3: bool = True) -> dict[str, object]:
+    return {"cell": cell, "cause": "no_signal", "reward": 0.0, "summary": {"s3_sr": 0.1 if s3 else None}}
+
+
+def test_an_area_budget_is_its_share_of_the_batches_the_cap_allows() -> None:
+    """ADR-072 decision 2: B_f = 1.5 x (batches so far + batches left under the cap at the measured N growth) /
+    areas; batches that judged nothing spend no budget; the model cells are one area."""
+    from quant_research.search.campaign_runner import MODEL_AREA, area_batches, area_budget, area_of
+
+    assert area_of(Cell("ridge", "1d", 100, "w2")) == area_of(Cell("combo", "1h", 30, "w1")) == MODEL_AREA
+    assert area_of(Cell("momentum", "1d", 100, "w2")) == area_of(Cell("momentum", "1h", 30, "w1")) == "momentum"
+    history = [_judged_batch("momentum@1h|top30|w2")] * 4 + [
+        {"cell": "funding_carry@1h|top30|w2", "cause": "data_missing", "reward": 0.0, "summary": {}}
+    ]
+    assert area_batches(history) == {"momentum": 4}
+    prior = {"w2": 90}  # pooled N 92 before, 96 after 4 judged S3: 1 N per batch, 904 batches left under 1000
+    assert area_budget(history, prior, n_cap=1000, factor=1.5, areas=2) == pytest.approx(1.5 * (4 + 904) / 2)
+    assert area_budget([], prior, n_cap=1000, factor=1.5, areas=2) is None  # no measured growth yet
+    flat = [_judged_batch("momentum@1h|top30|w2", s3=False)]
+    assert area_budget(flat, prior, n_cap=1000, factor=1.5, areas=2) is None  # N has not grown
+
+
+def test_an_area_at_its_budget_is_not_picked_but_one_below_it_is() -> None:
+    """ADR-072 decision 2 boundary: B - 1 batches keep the area, B batches block every cell of it (queued ones too);
+    off by default."""
+    from quant_research.search.campaign_runner import blocked_cells
+
+    state = CampaignState.new("budget", CELLS)
+    momentum = frozenset(c.key for c in state.all_cells() if c.family == "momentum")  # every cell of the area
+    assert {c.family for c in state.all_cells()} == {"momentum", "funding_carry"}  # precondition: 2 areas
+    # momentum spent 2 judged batches (pooled N 92 -> 94, 1 N per batch): B = f x (2 + left) / 2
+    state.history = [_judged_batch("momentum@1h|top30|w2")] * 2
+    cfg = replace(CONFIG, n_cap=94 + 2, family_budget=1.0)  # 2 left: B = 1.0 x 4 / 2 = 2 = used -> blocked
+    assert blocked_cells(state, {"w2": 90}, cfg) == momentum
+    cfg = replace(CONFIG, n_cap=94 + 4, family_budget=1.0)  # 4 left: B = 3 > 2 used (B - 1) -> open
+    assert blocked_cells(state, {"w2": 90}, cfg) == frozenset()
+    cfg = replace(CONFIG, n_cap=94 + 2, family_budget=1.5)  # 2 left: B = 1.5 x 4 / 2 = 3 > 2 used
+    assert blocked_cells(state, {"w2": 90}, cfg) == frozenset()
+    cfg = replace(CONFIG, n_cap=94, family_budget=1.0)  # nothing left: B = 1.0 x 2 / 2 = 1 <= 2 used
+    assert blocked_cells(state, {"w2": 90}, cfg) == momentum
+    assert blocked_cells(state, {"w2": 90}, CONFIG) == frozenset()  # off by default
+    pick = state.next_cell(_bandit(state), seed=1, seq=0, blocked=frozenset({"momentum@1h|top30|w2"}))
+    assert pick is not None and pick.key == "funding_carry@1h|top30|w2"
+    state.queue = ["momentum@1h|top30|w2", "funding_carry@1h|top30|w2"]
+    queued = state.next_cell(_bandit(state), seed=1, seq=0, blocked=frozenset({"momentum@1h|top30|w2"}))
+    assert queued is not None and queued.key == "funding_carry@1h|top30|w2" and state.queue[0] == "momentum@1h|top30|w2"
+    state.record(queued, "no_signal", BatchSummary(0, 0, 0, 0, None, None, None, None, None, ()), reward=0.0)
+    assert state.queue == ["momentum@1h|top30|w2"]  # review: the target behind the blocked head runs once
+    every = frozenset(c.key for c in state.all_cells())
+    state.queue = []
+    assert state.next_cell(_bandit(state), seed=1, seq=0, blocked=every) is None
+
+
+def test_a_campaign_whose_open_areas_all_spent_their_budget_stops_and_says_so(
+    env: tuple[Catalog, TrialLedger],
+    panels: tuple[Panel, Panel],
+) -> None:
+    """Review of step 7: not 'no eligible cell' (nor a new round): the reason names the budget."""
+    catalog, ledger = env
+    state = CampaignState.new("spent", CELLS)
+    state.history = [_judged_batch("momentum@1h|top30|w2")] * 2 + [_judged_batch("funding_carry@1h|top30|w2")] * 2
+    # pooled N 92 -> 96 over 4 batches, cap 96: nothing left, B = 1.0 x 4 / 2 = 2 = what each area used
+    out = run_campaign(
+        state,
+        _bandit(state),
+        ledger=ledger,
+        catalog=catalog,
+        panels=lambda _cell: panels,
+        config=replace(CONFIG, n_cap=96, family_budget=1.0),
+        gate=lambda: (True, ""),
+        stop=lambda: False,
+        persist=lambda _s, _b: None,
+        prior_s3={"w2": 90},
+    )
+    assert out.status == "exhausted" and "budget" in out.reason and out.batches == 0 and len(state.history) == 4
+
+
+def test_the_cap_and_the_budget_are_part_of_the_identity_only_when_set() -> None:
+    import pytest as _pytest
+
+    assert {"n_cap", "family_budget"}.isdisjoint(CampaignConfig().identity())
+    on = CampaignConfig(n_cap=1000, family_budget=1.5).identity()
+    assert (on["n_cap"], on["family_budget"]) == (1000, 1.5)
+    with _pytest.raises(ValueError, match="n_cap"):
+        CampaignConfig(n_cap=0)
+    with _pytest.raises(ValueError, match="family_budget"):
+        CampaignConfig(n_cap=1000, family_budget=0.0)
+    with _pytest.raises(ValueError, match="n_cap too"):
+        CampaignConfig(family_budget=1.5)

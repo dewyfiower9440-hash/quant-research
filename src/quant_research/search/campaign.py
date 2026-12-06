@@ -310,16 +310,25 @@ class CampaignState:
     def eligible(self) -> list[str]:
         return [k for k in self.cells if k not in self.retired]
 
-    def next_cell(self, bandit: FamilyBandit, *, seed: int, seq: int, first_pull_all: bool = False) -> Cell | None:
+    def next_cell(
+        self,
+        bandit: FamilyBandit,
+        *,
+        seed: int,
+        seq: int,
+        first_pull_all: bool = False,
+        blocked: frozenset[str] = frozenset(),
+    ) -> Cell | None:
         """A queued transition target first, else the bandit's pick among eligible cells; None = campaign over.
         `first_pull_all` (v2.5 N06): while an eligible cell has no batch of its own in this round (undiscounted
-        pulls since its last reopening), the bandit picks among those only."""
-        while self.queue:
-            key = self.queue[0]
-            if key not in self.retired:
-                return Cell.parse(key)
+        pulls since its last reopening), the bandit picks among those only. `blocked` (ADR-072 decision 2): cell
+        keys of areas whose budget is spent; neither picked nor taken from the queue (they stay queued)."""
+        while self.queue and self.queue[0] in self.retired:
             self.queue.pop(0)
-        eligible = self.eligible()
+        for key in self.queue:
+            if key not in self.retired and key not in blocked:
+                return Cell.parse(key)
+        eligible = [k for k in self.eligible() if k not in blocked]
         if not eligible:
             return None
         if first_pull_all:
@@ -332,8 +341,8 @@ class CampaignState:
         key = cell.key
         if key not in self.cells:
             self.cells.append(key)
-        if self.queue and self.queue[0] == key:
-            self.queue.pop(0)
+        if key in self.queue:  # the head, or (an area blocked ahead of it, ADR-072) a later queued target: once
+            self.queue.remove(key)
         self.pulls[key] = self.pulls.get(key, 0) + 1
         self.history.append({"cell": key, "cause": cause, "reward": reward, "summary": _summary_json(summary)})
         for target in transitions(cell, cause):

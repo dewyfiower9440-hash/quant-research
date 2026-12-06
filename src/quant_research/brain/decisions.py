@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from quant_research.brain.power_statement import aggregate_power
+
 SubmitDecision = Literal["submit", "hold", "reject"]
 CloseDecision = Literal["close", "keep", "undetermined"]
 RegistrationKind = Literal[
@@ -103,6 +105,71 @@ def closing(e: AbsenceEvidence, rule: CloseRule) -> tuple[CloseDecision, str]:
     if e.detectable_sr <= rule.max_detectable_sr:
         return "close", f"SR >= {e.detectable_sr:.2f} would have been found with power {e.power:.0%}; none was"
     return "keep", f"only SR >= {e.detectable_sr:.2f} is excluded; weaker alphas remain possible"
+
+
+AreaState = Literal["open", "exhausted", "undetermined", "absent_with_power"]
+
+
+@dataclass(frozen=True, slots=True)
+class AreaEvidence:
+    """ADR-072 decision 3: one closing area (a family; the model cells are one area) of a capped campaign."""
+
+    batches: int  # batches spent on the area
+    budget: float  # its budget B_f
+    r0_candidates: int
+    undetermined_share: float  # share of its batches the funnel could not judge
+    p_lower: float | None  # per-batch Wilson lower bound of the harness recovery at strength z 4 and this N
+    rho_upper: float | None  # the same-market repetition correlation's 95 % upper bound (None: not measured)
+
+
+@dataclass(frozen=True, slots=True)
+class ExhaustRule:
+    max_undetermined_share: float  # ADR-072: 0.3
+    min_power: float  # ADR-072: 0.8 at K_eff
+
+
+def area_state(e: AreaEvidence, rule: ExhaustRule) -> tuple[AreaState, str]:
+    """ADR-072 decision 3. `exhausted` is not an absence: its power is [p_lower, 1 - (1 - p_lower)^K]; only a
+    measured rho upper bound whose K_eff power reaches `min_power` makes `absent_with_power`."""
+    if e.r0_candidates > 0:
+        return "open", f"{e.r0_candidates} R0 candidates"
+    if e.batches < e.budget:
+        return "open", f"{e.batches} of {e.budget:g} budgeted batches"
+    if e.undetermined_share > rule.max_undetermined_share:
+        return "undetermined", f"undetermined share {e.undetermined_share:.0%} > {rule.max_undetermined_share:.0%}"
+    if e.p_lower is None:
+        return "exhausted", "budget spent, no R0 candidate; no harness power at this N"
+    agg = aggregate_power(e.p_lower, e.batches, e.rho_upper)
+    interval = f"power [{agg.lower:.3f}, {agg.independent_upper:.3f}]"
+    if agg.with_rho is not None and agg.with_rho >= rule.min_power:
+        return "absent_with_power", f"K_eff {agg.k_eff:.1f} gives power {agg.with_rho:.3f}; {interval}"
+    return "exhausted", f"budget spent, no R0 candidate; {interval} (not an absence)"
+
+
+DirectionDecision = Literal["continue", "interim_report", "stop"]
+CLOSED: frozenset[AreaState] = frozenset({"exhausted", "absent_with_power"})
+
+
+def direction_change(
+    sources: Sequence[AreaState],
+    *,
+    n_cap_reached: bool,
+    budget_used: float,
+    candidates: int,
+    run_of_closed: int,
+    interim_share: float,
+) -> tuple[DirectionDecision, str]:
+    """ADR-072 decision 4: stop the automatic run for a human review when the N cap is reached or the last
+    `run_of_closed` information sources (in closing order) are all exhausted / absent with power; with no R0
+    candidate at all after `interim_share` of the budget, an interim report only (no stop)."""
+    if n_cap_reached:
+        return "stop", "the N cap is reached"
+    tail = list(sources[-run_of_closed:]) if run_of_closed > 0 else []
+    if run_of_closed > 0 and len(tail) == run_of_closed and all(s in CLOSED for s in tail):
+        return "stop", f"{run_of_closed} information sources in a row closed: {', '.join(tail)}"
+    if candidates == 0 and budget_used >= interim_share:
+        return "interim_report", f"{budget_used:.0%} of the budget spent with no R0 candidate"
+    return "continue", "within the budget"
 
 
 def time_box(elapsed_days: float, limit_days: float) -> Literal["ok", "decide"]:

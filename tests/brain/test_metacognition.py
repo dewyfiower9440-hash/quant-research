@@ -323,6 +323,53 @@ def test_unrelated_data_change_does_not_reopen() -> None:
     assert al.reopen([entry()], cur) == [entry()]
 
 
+def exhausted(i: str = "A-0100", scope: str = "mean_reversion") -> al.Entry:
+    return al.exhausted_entry(
+        i, scope, scope_kind="family", tested="c3 1d/1h x w1/w2", k_batches=27, strength_z=4.0, holdout_days=700,
+        power=ps.aggregate_power(0.083, 27, None), recorded=date(2026, 12, 6), versions=V1,
+    )  # fmt: skip
+
+
+def test_an_exhausted_entry_carries_its_power_interval_and_is_no_absence(tmp_path: Path) -> None:
+    """ADR-072 decision 3: budget spent with no R0 candidate is `exhausted`, recorded with [lower, independent
+    upper]; `standing` (the absences) does not list it."""
+    e = exhausted()
+    assert e.status == "exhausted" and (e.k_batches, e.power_lower) == (27, 0.083)
+    assert e.power_upper == pytest.approx(1 - (1 - 0.083) ** 27) and e.rho_rep_upper is None
+    assert al.standing([e], "mean_reversion") == [] and al.exhausted([e], "mean_reversion") == [e]
+    p = tmp_path / "absence.json"
+    al.save([entry(), e], p)
+    assert al.load(p) == [entry(), e]  # the new fields round-trip
+    with pytest.raises(al.LedgerError):
+        al.exhausted_entry(
+            "A-1", "x", scope_kind="family", tested="x", k_batches=1, strength_z=4.0, holdout_days=700,
+            power=ps.aggregate_power(0.0, 1, None), recorded=date(2026, 12, 6), versions=V1,
+        )  # fmt: skip
+
+
+def test_a_ledger_written_before_the_new_fields_still_loads() -> None:
+    old = al.to_json([entry()])
+    for key in ("k_batches", "rho_rep_upper", "power_lower", "power_upper"):
+        old = old.replace(f'"{key}": null,', "").replace(f',\n  "{key}": null', "")
+    assert "k_batches" not in old  # precondition: the file has none of the new keys
+    assert al.from_json(old) == [entry()]
+    with pytest.raises(al.LedgerError, match="k_batches"):
+        al.from_json(al.to_json([exhausted()]).replace('"k_batches": 27', '"k_batches": -1'))
+
+
+def test_a_new_n_budget_reopens_only_the_exhausted_entries() -> None:
+    """ADR-072 decision 6: an absence with power reopens only on a version change."""
+    led = [entry(), exhausted()]
+    after = al.reopen_for_new_budget(led, "ADR-0xx N 1500")
+    assert after[0] == led[0]
+    assert after[1].status == "reopened" and "ADR-0xx N 1500" in after[1].reopen_reason
+    with pytest.raises(al.LedgerError):
+        al.reopen_for_new_budget(led, " ")
+    changed = al.Versions(V1.data, "cs-1", "v4")  # a version change reopens both kinds
+    assert [e.status for e in al.reopen(led, changed)] == ["reopened", "reopened"]
+    assert len(al.due_for_reopening(led, changed)) == 2
+
+
 def test_bad_ledger_files_are_refused() -> None:
     good = al.to_json([entry()])
     with pytest.raises(al.LedgerError):
