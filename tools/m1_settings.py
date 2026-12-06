@@ -108,6 +108,7 @@ def settings_v2() -> dict[str, object]:
         LAG_TIE,
         LOOKAHEAD_EXTENSION,
         M1_REPS,
+        M4_ZERO_RERUN,
         M4B_JUDGED_Z,
         M4B_KEEP,
         M4B_MARGIN,
@@ -144,7 +145,9 @@ def settings_v2() -> dict[str, object]:
     return {
         "v1": digest(),  # the M1 / M2 settings the v2 runs still read (cells, the calibration set)
         "harness": HARNESS_V2,
-        "seeds": dict(V2_SEEDS),  # user decision 2026-12-06: M4 62, the M2 re-run 63; the probe 64 (it replaced 61)
+        "seeds": dict(
+            V2_SEEDS
+        ),  # M4 65 (it replaced 62 after the failed M4-0), the M2 re-run 63, the probe 64 (it replaced 61)
         "source": {  # ADR-071
             "name": SOURCE_NAMES["neutral"],
             "winsor": WINSOR,
@@ -156,6 +159,8 @@ def settings_v2() -> dict[str, object]:
                 "draws": STRENGTH_ZERO_DRAWS,
                 "limit": STRENGTH_ZERO_LIMIT,
                 "se": 2.0,
+                # ADR-071 addendum (2026-12-06): seed 62 failed by chance; one re-run on the new M4 seed, no more
+                "rerun": dict(M4_ZERO_RERUN),
             },
         },
         "cost": {"calibration": V2_COST, "s1": "calibrated"},  # ADR-077 decision 8, user decisions (3) and (6)

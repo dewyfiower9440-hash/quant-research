@@ -738,7 +738,8 @@ def test_an_m4b_row_must_be_of_the_registered_run_its_file_is_given_as() -> None
     """Review finding 1: source and switch are not enough. A trial row, another M1 kind, other settings, seed or
     cost table, or a budget-probe row would judge another comparison."""
     v2 = {"source": "neutral-v1", "switch": "s1_exposure", "cost": "cost-cal-v1:x", "s1_count": None}
-    row: Row = {"m1": "m1a", "settings_digest": "d1", "seed": 62, "v2": v2}
+    key: Row = {"alpha": "cross", "z": 4.0, "family": "low_vol", "rep": 0}
+    row: Row = key | {"m1": "m1a", "settings_digest": "d1", "seed": 62, "v2": v2}
 
     def problem(r: Row, *, switch: str | None = "s1_exposure", source: str = "neutral") -> str | None:
         return m4b_row_problem(r, source=source, switch=switch, digest="d1", seed=62, cost="cost-cal-v1:x")
@@ -757,6 +758,10 @@ def test_an_m4b_row_must_be_of_the_registered_run_its_file_is_given_as() -> None
     ]
     for r in bad:
         assert problem(r) is not None, r
+    for name, value in (("rep", None), ("rep", 1.5), ("rep", True), ("z", "4"), ("alpha", 3), ("family", None)):
+        broken = {k: v for k, v in row.items() if k != name} | ({} if value is None else {name: value})
+        assert problem(broken) == "no batch key (alpha, z, family, rep)", (name, value)
+    assert problem(row | {"z": 4}) is None  # JSON may hold a whole-number strength as an int
     assert problem(row, switch=None) == "v2.switch 's1_exposure', not None"
     assert problem(row, source="bootstrap") == "v2.source 'neutral-v1', not 'bootstrap'"
 
@@ -783,6 +788,11 @@ def test_the_m4b_power_table_leaves_out_what_the_keep_assumption_cannot_hold() -
     assert not keep_feasible(1.0, 1.0, 0.6) and not keep_feasible(0.98, 1.03, 0.8)
     table = m4b_power_table(pairs=40, base=0.9, sims=50, seed=1)
     assert len(table) == 2 and all(len(r) == 4 for r in table) and table[0][2] is None
+    # base 0: a negative difference cannot exist (the rate would fall below 0), 0 and +0.05 are computed
+    assert [[p is None for p in r] for r in m4b_power_table(pairs=40, base=0.0, sims=50, seed=1)] == [
+        [True, True, False, False],
+        [True, True, False, False],
+    ]
     mid = m4b_power_table(pairs=40, base=0.5, sims=200, seed=1)
     assert all(p is not None and 0.0 <= p <= 1.0 for r in mid for p in r)
     assert cast(float, mid[1][3]) >= cast(float, mid[1][0])  # more pass at +0.05 than at -0.05
@@ -822,8 +832,19 @@ def test_the_m4b_report_tool_refuses_a_wrong_file_and_writes_the_waiting_report(
     with pytest.raises(SystemExit, match="more than once"):
         report(off, on, doubled, None, None)
     keyless = state("keyless.jsonl", "bootstrap", "s1_exposure", [{"alpha": "none", "z": 0.0, "family": "combo"}])
-    with pytest.raises(SystemExit, match="--m4b-report: 'rep'"):  # a row without its batch key: refused, no traceback
+    with pytest.raises(SystemExit, match=r"keyless\.jsonl:1: no batch key"):  # which file, which line
         report(off, on, keyless, None, None)
+    for name, text, why in (
+        ("list.jsonl", "[1]\n", r"list\.jsonl:1: not a JSON object"),
+        ("cut.jsonl", '{"alpha": "none", "z"\n', r"cut\.jsonl:1: not JSON"),
+    ):
+        (tmp_path / name).write_bytes(text.encode("utf-8"))
+        with pytest.raises(SystemExit, match=why):
+            report(off, on, tmp_path / name, None, None)
+    late = state("late.jsonl", "bootstrap", "s1_exposure", _nulls(0, 0))
+    late.write_bytes(late.read_bytes() + b'{"alpha": "none"}\n')
+    with pytest.raises(SystemExit, match=rf"late\.jsonl:{4 * M4B_NULL_N + 1}: no batch key"):
+        report(off, on, late, None, None)
     out = tmp_path / "m4b.md"
     assert report(off, on, boot, None, out) == 0
     assert "판정: **대기**" in out.read_text(encoding="utf-8")  # 12 replications are not the registered 129

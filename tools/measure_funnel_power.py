@@ -99,20 +99,24 @@ def m4b_report(off: Path | None, on: Path | None, on_boot: Path | None, off_boot
     def rows_of(path: Path, source: str, switch: str | None) -> list[dict[str, object]]:
         if not path.exists():
             raise SystemExit(f"{path}: no such state file")
-        text = path.read_text(encoding="utf-8")
-        rows = [cast(dict[str, object], json.loads(line)) for line in text.splitlines() if line.strip()]
-        problems = [
-            why
-            for r in rows
-            if (
-                why := m4b_row_problem(
-                    r, source=source, switch=switch, digest=digest, seed=V2_SEEDS["m4"], cost=V2_COST
-                )
-            )
-            is not None
-        ]
+        rows: list[dict[str, object]] = []
+        problems: list[str] = []  # each names its line of the file
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError as e:
+                raise SystemExit(f"{path}:{number}: not JSON ({e.msg})") from e
+            if not isinstance(parsed, dict):
+                raise SystemExit(f"{path}:{number}: not a JSON object")
+            row = cast(dict[str, object], parsed)
+            why = m4b_row_problem(row, source=source, switch=switch, digest=digest, seed=V2_SEEDS["m4"], cost=V2_COST)
+            if why is not None:
+                problems.append(f"{path}:{number}: {why}")
+            rows.append(row)
         if problems:
-            raise SystemExit(f"{path}: {len(problems)} of {len(rows)} rows are not of that run (first: {problems[0]})")
+            raise SystemExit(f"{problems[0]} ({len(problems)} of {len(rows)} rows are not of that run)")
         return rows
 
     try:

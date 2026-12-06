@@ -1854,7 +1854,12 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 
 
 # The registered harness v2 runs (user decisions 2026-12-06; hashed by tools/m1_settings.py `settings_v2`)
-V2_SEEDS = {"m4": 62, "m2": 63, "probe": PROBE_SEED}  # M4-0 / M4b / the repetition; the M2 re-run; the probe
+# M4 seed: 62 until its M4-0 failed the validity rule of ADR-071 decision 5 (slow_reversion -0.188, se 0.070). The
+# diagnosis (docs/measurements/2026-12-06-m4zero-diagnosis.md) found the neutral source unbiased (+0.010 +- 0.004)
+# and the rule failing about 4 % of the time per alpha by the luck of the seed, so M4-0 is re-run ONCE on seed 65
+# (ADR-071 addendum, user decision 2026-12-06). A second failure sends the v2 source back to review.
+V2_SEEDS = {"m4": 65, "m2": 63, "probe": PROBE_SEED}  # M4-0 / M4b / the repetition; the M2 re-run; the probe
+M4_ZERO_RERUN = {"failed_seed": 62, "reruns": 1, "then": "review the v2 source; no further seed"}
 V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every registered v2 run costs with
 
 
@@ -1869,7 +1874,7 @@ def v2_registered_problem(
     base_window: bool,
 ) -> str | None:
     """Why a harness v2 command line is not one of the registered runs (None: it is). Registered: the D4-1 cost
-    table; the registered base span; seed 62 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
+    table; the registered base span; seed 65 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
     the M2 re-run, 64 and the registered 444 replications for the probe; the probe ignores `--source` (it runs its
     four nulls), every other run names its null with `--source`. Anything else needs `--trial`."""
     problems: list[str] = []
@@ -2300,7 +2305,13 @@ def m4b_row_problem(
 ) -> str | None:
     """Why a row is not of the registered M4b run its file is given as (None: it is): a registered (non-trial) m1a
     row under the registered v2 settings hash, on the registered seed and cost table, of the named null source and
-    switch state, at the registered S1 budget (a budget-probe row is a diagnostic)."""
+    switch state, at the registered S1 budget (a budget-probe row is a diagnostic). A row without its batch key
+    (alpha, z, family, rep) is no row of any run."""
+    alpha, z, family, rep = (row.get(k) for k in ("alpha", "z", "family", "rep"))
+    keyed = isinstance(alpha, str) and isinstance(family, str)
+    keyed = keyed and isinstance(z, int | float) and not isinstance(z, bool)
+    if not (keyed and isinstance(rep, int) and not isinstance(rep, bool)):
+        return "no batch key (alpha, z, family, rep)"
     if row.get("trial") is True:
         return "a trial row"
     if row.get("m1") != "m1a":
