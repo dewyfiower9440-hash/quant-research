@@ -14,6 +14,7 @@ import json
 import runpy
 from dataclasses import asdict
 from pathlib import Path
+from typing import cast
 
 ADOPTION: dict[str, object] = {
     "null_batches": 888,
@@ -88,6 +89,97 @@ def settings() -> dict[str, object]:
             "overfit_z": OVERFIT_Z,
         },
     }
+
+
+def settings_v2() -> dict[str, object]:
+    """The harness v2 settings (ADR-070..077), a FRAME: its hash is not registered yet. The next task ("register the
+    selection rules and measurement numbers") fills the `None` places (probe point, representative cell, the
+    regression tolerances, the repetition bound's method) and pins the hash in a test before M4-0 runs. `settings()`
+    and its registered hash (ADR-067 / ADR-068) are unchanged."""
+    from quant_research.brain.power_statement import MIN_ADOPT_AT_GAIN, NULL_RATES, SWITCH_GAINS
+    from quant_research.validator.funnel_power import (
+        BUDGET_PROBE_EVERY,
+        BUDGET_PROBE_S1,
+        HARNESS_V2,
+        LAG_STRESSES,
+        LAG_TIE,
+        S1_EXPOSURE_BAR,
+        SOURCE_NAMES,
+        STRENGTH_ZERO_ALPHAS,
+        STRENGTH_ZERO_DRAWS,
+    )
+    from quant_research.validator.null_pipeline import STRENGTH_ZERO_LIMIT, WINSOR
+
+    harness = runpy.run_path(str(Path(__file__).with_name("measure_funnel_power.py")))  # main() is not run
+    return {
+        "v1": digest(),  # the M1 / M2 settings the v2 runs still read (cells, seeds, the calibration set)
+        "harness": HARNESS_V2,
+        "source": {  # ADR-071
+            "name": SOURCE_NAMES["neutral"],
+            "winsor": WINSOR,
+            "sign_unit": "day-common",
+            "block_days": harness["BLOCK_DAYS"],
+            "nulls": sorted(SOURCE_NAMES.values()),  # both run; judged by the larger of each gate number
+            "strength_zero": {
+                "alphas": list(STRENGTH_ZERO_ALPHAS),
+                "draws": STRENGTH_ZERO_DRAWS,
+                "limit": STRENGTH_ZERO_LIMIT,
+                "se": 2.0,
+            },
+        },
+        "cost": None,  # ADR-077 decision 8: "prior" or the table id, fixed at registration
+        "s1_exposure": {  # ADR-070
+            "bar": S1_EXPOSURE_BAR,
+            "budget_probe": {"s1_count": BUDGET_PROBE_S1, "every": BUDGET_PROBE_EVERY},
+            "adoption": {
+                "sparse_max": [3, 43],
+                "noninferiority_margin": 0.05,
+                "z": 4.0,
+                "proxy_rank_correlation_min": 0.5,
+            },
+        },
+        "closing": {  # ADR-072
+            "n_cap": 1000,
+            "family_budget": 1.5,
+            "max_undetermined_share": 0.3,
+            "min_power": 0.8,
+            "repetition": {"markets": 43, "seeds": 5, "rho_upper_stop": 0.15, "cell": None, "upper_method": None},
+        },
+        "probe": {  # ADR-074
+            "seed": 61,
+            "reps": 444,
+            "margin": 0.2,
+            "variants": ["bootstrap", "neutral", "block1", "blocksign"],
+            "point": None,
+            "overlap_priority": None,  # a mean both > 0 and equivalent to 0: to be registered (addendum)
+        },
+        "switch_power": {  # ADR-075
+            "gains": list(SWITCH_GAINS),
+            "null_rates": list(NULL_RATES),
+            "min_adopt_at_gain_0_10": MIN_ADOPT_AT_GAIN,
+        },
+        "lag_rule": {  # ADR-076
+            "stresses": list(LAG_STRESSES),
+            "tie": LAG_TIE,
+            "loss_denominator": "every planted batch of the precise set",
+            "no_leaked_candidate": None,  # no leaked batch reaches the validator: the code says "undetermined"
+        },
+        "m2_tolerance": None,  # calibration_set.Tolerance and its baseline: fixed at registration
+    }
+
+
+def unregistered_v2() -> list[str]:
+    """The places of `settings_v2` still to be fixed (dotted paths); the v2 hash is registered when this is empty."""
+
+    def walk(node: object, path: str) -> list[str]:
+        if node is None:
+            return [path]
+        if isinstance(node, dict):
+            items = cast(dict[str, object], node).items()
+            return [p for k, v in items for p in walk(v, f"{path}.{k}" if path else k)]
+        return []
+
+    return walk(settings_v2(), "")
 
 
 def canonical() -> str:

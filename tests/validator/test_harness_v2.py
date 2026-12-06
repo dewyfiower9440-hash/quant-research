@@ -10,15 +10,21 @@ import numpy as np
 import pytest
 
 from quant_research.validator.funnel_power import (
+    LagOptionTable,
     MeanTest,
     NullCount,
     budget_probed,
+    choose_lag_option,
     funnel_columns,
     harness_v2_design,
     harness_v2_variant,
+    lag_option_pass,
+    lag_option_table,
+    m2_report,
     mean_test,
     null_count,
     probe_finding,
+    render_m2,
     repetition_correlation,
     spearman_rho,
     strength_zero_problem,
@@ -238,3 +244,139 @@ def test_a_repetition_correlation_needs_two_markets_with_the_same_two_or_more_se
         repetition_correlation([[True, False]])
     with pytest.raises(ValueError):
         repetition_correlation([[True], [False]])
+
+
+ALPHA_K = 0.0025  # alpha / k of ADR-042 (0.05 / 20)
+
+
+def _m2(
+    case: str, validated: bool | None, lag: tuple[float, float], p: tuple[float, float], **tag: object
+) -> dict[str, object]:
+    """One M2 row: floor 0.08, the two lag stresses' (SR, p)."""
+    detail: dict[str, object] | None = None
+    if validated is not None:
+        detail = {
+            "c_floor": 0.08,
+            "stress": {"lag+1": {"sr": lag[0], "p": p[0]}, "lagx2": {"sr": lag[1], "p": p[1]}},
+        }
+    cause = "candidate" if validated is not None else "no_signal"
+    return {"case": case, "defect": None, "cause": cause, "validated": validated, "verdict_detail": detail} | tag
+
+
+def test_the_lag_options_are_recomputed_from_the_recorded_stress_numbers() -> None:
+    """ADR-076 decision 3: A = both lag SRs >= c x SR_in (inclusive), B = both lag p <= alpha / k (inclusive)."""
+
+    def passes(row: dict[str, object]) -> tuple[bool, bool, bool]:
+        a = lag_option_pass(row, "A", alpha_per_query=ALPHA_K)
+        b = lag_option_pass(row, "B", alpha_per_query=ALPHA_K)
+        return a, b, lag_option_pass(row, "A+B", alpha_per_query=ALPHA_K)
+
+    assert passes(_m2("c", True, (0.08, 0.09), (0.0025, 0.001))) == (True, True, True)  # both at their bounds
+    assert passes(_m2("c", True, (0.0799, 0.09), (0.001, 0.001))) == (False, True, False)
+    assert passes(_m2("c", True, (0.09, 0.09), (0.0026, 0.001))) == (True, False, False)
+    assert passes(_m2("c", False, (0.5, 0.5), (0.0001, 0.0001))) == (False, False, False)  # current rule failed it
+    assert passes(_m2("c", None, (0.5, 0.5), (0.0001, 0.0001))) == (False, False, False)  # never judged
+    missing = _m2("c", True, (0.09, 0.09), (0.001, 0.001))
+    missing["verdict_detail"] = {"c_floor": 0.08, "stress": {"lag+1": {"sr": 0.09, "p": 0.001}}}  # no lagx2
+    assert passes(missing) == (False, False, False)
+    with pytest.raises(ValueError, match="verdict_detail"):
+        lag_option_pass({"validated": True}, "A", alpha_per_query=ALPHA_K)  # a v1 row cannot be recomputed
+
+
+def _table(leaked: list[dict[str, object]], rows: list[dict[str, object]]) -> LagOptionTable:
+    planted = {"slow": ("slow_reversion", 120), "cross": ("cross", 120)}
+    return lag_option_table([*rows, *leaked], planted, alpha_per_query=ALPHA_K)
+
+
+def test_the_option_table_counts_losses_over_every_planted_batch_and_the_caught_lookaheads() -> None:
+    """ADR-076 decision 4: the denominator is every planted batch of the set (240), not the candidates."""
+    rows = [
+        _m2("slow", True, (0.09, 0.09), (0.001, 0.001)),  # passes A and B
+        _m2("slow", True, (0.05, 0.09), (0.001, 0.001)),  # B only
+        _m2("cross", True, (0.09, 0.09), (0.01, 0.001)),  # A only
+        _m2("cross", False, (0.0, 0.0), (0.5, 0.5)),
+        _m2("cross", None, (0.0, 0.0), (0.5, 0.5)),
+        _m2("null", True, (0.09, 0.09), (0.001, 0.001)),  # not a planted case: not counted
+    ]
+    leaked = [
+        _m2("look", True, (0.06, 0.05), (0.001, 0.001), defect="lookahead"),  # the current rule passes it; A catches
+        _m2("look", False, (0.0, 0.0), (0.5, 0.5), defect="lookahead"),
+    ]
+    t = _table(leaked, rows)
+    assert (t.planted_batches, t.current_passes) == (240, 3)
+    assert t.passes == {"A": 2, "B": 2, "A+B": 1}
+    assert t.loss == pytest.approx({"A": 1 / 240, "B": 1 / 240, "A+B": 2 / 240})
+    assert t.by_alpha["slow_reversion"] == {"batches": 120, "current": 2, "A": 1, "B": 2, "A+B": 1}
+    assert t.by_alpha["cross"] == {"batches": 120, "current": 1, "A": 1, "B": 0, "A+B": 0}
+    none_passed = _table([], [_m2("slow", True, (0.09, 0.09), (0.001, 0.001))])
+    assert none_passed.by_alpha["cross"] == {"batches": 120, "current": 0, "A": 0, "B": 0, "A+B": 0}  # 0 is shown
+    assert t.lookahead_reached == 2 and t.lookahead_caught == {"current": 1, "A": 2, "B": 1, "A+B": 2}
+    assert choose_lag_option(t)[0] == "A"  # only A catches every lookahead
+
+
+def test_the_registered_rule_picks_the_option() -> None:
+    """ADR-076 decision 4 rules 1-4."""
+    good = _m2("slow", True, (0.09, 0.09), (0.001, 0.001))
+    a_only = _m2("slow", True, (0.09, 0.09), (0.01, 0.01))
+    caught_by_both = _m2("look", True, (0.05, 0.05), (0.01, 0.01), defect="lookahead")
+    caught_by_b = _m2("look", True, (0.09, 0.09), (0.01, 0.01), defect="lookahead")
+    caught_by_a = _m2("look", True, (0.05, 0.05), (0.001, 0.001), defect="lookahead")
+    missed = _m2("look", True, (0.09, 0.09), (0.001, 0.001), defect="lookahead")
+    # both catch all, losses 0 vs 4/240 = 0.0167 (within 0.02): the stricter B
+    assert choose_lag_option(_table([caught_by_both], [good] + [a_only] * 4))[0] == "B"
+    # both catch all, losses 0 vs 5/240 = 0.0208 (past 0.02): A loses less
+    assert choose_lag_option(_table([caught_by_both], [good] + [a_only] * 5))[0] == "A"
+    assert choose_lag_option(_table([caught_by_b], [good]))[0] == "B"
+    # A misses one leak, B misses the other, together they catch both
+    assert choose_lag_option(_table([caught_by_a, caught_by_b], [good]))[0] == "A+B"
+    assert choose_lag_option(_table([missed], [good]))[0] == "stop"
+    choice, why = choose_lag_option(_table([], [good]))
+    # review of step 6: no leaked batch reached the validator -> no evidence on detection, no choice by loss alone
+    assert choice == "undetermined" and "not registered" in why
+
+
+def test_the_m2_report_shows_the_cases_the_options_and_the_rules_result() -> None:
+    t = _table(
+        [_m2("look", True, (0.05, 0.05), (0.01, 0.01), defect="lookahead")],
+        [_m2("slow", True, (0.09, 0.09), (0.001, 0.001))],
+    )
+    text = render_m2(
+        "M2", [("slow", "planted", 120, 30, 0, 0), ("look", "defect", 1, 0, 59, 0)], t, alpha_per_query=ALPHA_K
+    )
+    assert "| slow | planted | 120 | 30 | 0.250 | 0 | 0 |" in text
+    assert "| A | 1 | 0.0000 | 0.000 | 1 / 1 |" in text and "현 규칙의 lookahead: 0 / 1" in text
+    assert "**B**" in text and "계산이다" in text
+
+
+def test_the_m2_report_of_a_run_parses_its_rows_with_the_calibration_sets_own_summary() -> None:
+    """The feedback path of ADR-076's connection: M2 rows -> `outcome_of` / `summarize` -> the report."""
+    from quant_research.brain.calibration_set import CalibrationCase, ChangeKind, PlantedDefect
+
+    on: frozenset[ChangeKind] = frozenset({"code"})
+    cases = [
+        CalibrationCase("slow", "slow_reversion", 4.0, "mean_reversion", "expressible", 2, on),
+        CalibrationCase("null", "none", 0.0, "momentum", "null", 1, on),
+        CalibrationCase(
+            "look", "slow_reversion", 6.0, "mean_reversion", "expressible", 1, on,
+            PlantedDefect("lookahead", "next bar leaked", "lag_stress_failed"),
+        ),
+    ]  # fmt: skip
+
+    def row(case: str, rep: int, validated: bool | None, **more: object) -> dict[str, object]:
+        base = _m2(case, validated, (0.09, 0.09), (0.001, 0.001))
+        return base | {"rep": rep, "stages": {"candidate": validated is not None}} | more
+
+    rows = [
+        row("slow", 0, True),
+        row("slow", 1, None),
+        row("null", 0, None),
+        row("look", 0, False, defect="lookahead", lag_stress_failed=True),
+    ]
+    text = m2_report(rows, cases, title="M2 test", alpha_per_query=ALPHA_K)
+    assert "| slow | planted | 2 | 1 | 0.500 | 0 | 0 |" in text
+    assert "| null | null | 1 | 0 | 0.000 | 0 | 0 |" in text
+    assert "| look | defect | 1 | 1 | 1.000 | 0 | 0 |" in text  # the leak reached the validator and was caught
+    assert "심은 알파 배치(분모): 2, 현 규칙 통과: 1" in text
+    old = [row("slow", 0, True) | {"verdict_detail": None}]
+    with pytest.raises(ValueError, match="verdict_detail"):
+        m2_report(old, cases, title="M2 test", alpha_per_query=ALPHA_K)

@@ -227,6 +227,7 @@ def main() -> int:
         m1_report_problems,
         m1_run_kind,
         m1_variant,
+        m2_report,
         market_alpha,
         null_conditions,
         oracle_passes,
@@ -950,6 +951,14 @@ def main() -> int:
         line.pop("this_call_missing", None)  # counted by (alpha, z, family, rep), always 0 here: misleading
         have = {(str(r.get("case")), int(cast(int, r["rep"]))) for r in rows}
         line["m2_missing"] = sum(1 for c in m2set.cases for rep in range(c.reps) if (c.id, rep) not in have)
+        if kind == "m2" and line["m2_missing"] == 0:  # the whole registered set: its report (a trial writes none)
+            try:
+                text = m2_report(rows, m2set.cases, title=f"M2 {m2set.version}", alpha_per_query=rule.alpha_per_query)
+            except ValueError as e:  # rows validated before ADR-076 decision 2 hold no stress numbers
+                line["report_waits_for"] = [f"M2 report: {e}"]
+            else:
+                report.write_bytes(text.encode("utf-8"))
+                line["report"] = str(report)
     print(json.dumps(line))
     return 0
 

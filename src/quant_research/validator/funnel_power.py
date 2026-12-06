@@ -18,6 +18,7 @@ from typing import Literal, cast
 import numpy as np
 import numpy.typing as npt
 
+from quant_research.brain.calibration_set import CalibrationCase, outcome_of, summarize
 from quant_research.search.multiplicity import psr, sharpe_stats
 from quant_research.validator.null_pipeline import Alpha, StrengthZero, oracle_pnl, strength_zero_valid, wilson
 from quant_research.validator.verdict import DecisionRule, sr_test
@@ -1756,7 +1757,8 @@ def probe_finding(
 @dataclass(frozen=True, slots=True)
 class RepetitionCorrelation:
     """ADR-072 decision 5: the within-market correlation of recoveries over search seeds (one-way ANOVA ICC for
-    binary outcomes) and its one-sided 95 % upper bound by a market (cluster) bootstrap."""
+    binary outcomes) and the 95th percentile of a market (cluster) bootstrap (`upper`; not a calibrated 95 % bound,
+    see `repetition_correlation`)."""
 
     rho: float
     upper: float
@@ -1796,3 +1798,181 @@ def repetition_correlation(
     kept = [b for b in boots if not math.isnan(b)]
     upper = float(np.quantile(kept, 0.95)) if kept else rho
     return RepetitionCorrelation(rho, upper, table.shape[0], table.shape[1], float(table.mean()))
+
+
+# ---- M2 report (t1impl2 step 6): the calibration set's summary and ADR-076's two options from the recorded rows
+
+LagOption = Literal["A", "B", "A+B"]
+LAG_STRESSES = ("lag+1", "lagx2")
+LAG_TIE = 0.02  # ADR-076 decision 4 (3): within this loss difference the stricter option B is chosen
+
+
+def lag_option_pass(row: Mapping[str, object], option: LagOption, *, alpha_per_query: float) -> bool:
+    """Whether a batch the CURRENT rule passed (`validated` True) would still pass under an option of ADR-076
+    decision 3, from the row's recorded verdict numbers. A: both lag stress SRs >= c x SR_in (the recorded floor);
+    B: both lag stresses reject H0 (p <= alpha / k). A missing stress number fails the option; a row without the
+    recorded verdict (a v1 row) cannot be recomputed and is refused."""
+    if row.get("validated") is not True:
+        return False
+    detail = row.get("verdict_detail")
+    if not isinstance(detail, Mapping):
+        raise ValueError("a validated row without verdict_detail (recorded before ADR-076 decision 2)")
+    d = cast(Mapping[str, object], detail)
+    stress = d.get("stress")
+    none: Mapping[str, object] = {}
+    cells = cast(Mapping[str, object], stress) if isinstance(stress, Mapping) else none
+    floor = d.get("c_floor")
+
+    def number(name: str, key: str) -> float | None:
+        cell = cells.get(name)
+        v = cast(Mapping[str, object], cell).get(key) if isinstance(cell, Mapping) else None
+        return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+    def a_ok() -> bool:
+        if not isinstance(floor, int | float):
+            return False
+        return all((sr := number(s, "sr")) is not None and sr >= float(floor) for s in LAG_STRESSES)
+
+    def b_ok() -> bool:
+        return all((p := number(s, "p")) is not None and p <= alpha_per_query for s in LAG_STRESSES)
+
+    if option == "A":
+        return a_ok()
+    if option == "B":
+        return b_ok()
+    return a_ok() and b_ok()
+
+
+@dataclass(frozen=True, slots=True)
+class LagOptionTable:
+    """ADR-076 decision 4 from one M2 run's rows. Loss = (batches the current rule passes - batches the option
+    passes) / every planted batch of the set (240 in the precise set)."""
+
+    planted_batches: int
+    current_passes: int
+    passes: Mapping[str, int]
+    loss: Mapping[str, float]
+    by_alpha: Mapping[str, Mapping[str, int]]  # alpha -> {"batches": reps, "current": n, "A": n, "B": n, "A+B": n}
+    lookahead_reached: int  # leaked batches that became candidates
+    lookahead_caught: Mapping[str, int]  # of those, not passed under "current" / each option
+
+
+def lag_option_table(
+    rows: Sequence[Mapping[str, object]],
+    planted: Mapping[str, tuple[str, int]],
+    *,
+    alpha_per_query: float,
+    lookahead: str = "lookahead",
+) -> LagOptionTable:
+    """`planted`: case id -> (alpha, registered reps) of the set's planted (no defect) cases; rows carry `case` and
+    `defect` (the M2 run's tags)."""
+    options: tuple[LagOption, ...] = ("A", "B", "A+B")
+    mine = [r for r in rows if r.get("defect") is None and str(r.get("case")) in planted]
+    current = [r for r in mine if r.get("validated") is True]
+    passes = {o: sum(1 for r in current if lag_option_pass(r, o, alpha_per_query=alpha_per_query)) for o in options}
+    total = sum(reps for _alpha, reps in planted.values())
+    by_alpha: dict[str, dict[str, int]] = {}
+    for alpha, reps in planted.values():  # every planted alpha, also one nothing passed: 0 is a value
+        cell = by_alpha.setdefault(alpha, {"batches": 0, "current": 0, **dict.fromkeys(options, 0)})
+        cell["batches"] += reps
+    for r in current:
+        cell = by_alpha[planted[str(r.get("case"))][0]]
+        cell["current"] += 1
+        for o in options:
+            cell[o] += lag_option_pass(r, o, alpha_per_query=alpha_per_query)
+    leaked = [r for r in rows if r.get("defect") == lookahead and r.get("cause") == "candidate"]
+    caught: dict[str, int] = {"current": sum(1 for r in leaked if r.get("validated") is not True)}
+    for o in options:
+        caught[o] = sum(1 for r in leaked if not lag_option_pass(r, o, alpha_per_query=alpha_per_query))
+    return LagOptionTable(
+        planted_batches=total,
+        current_passes=len(current),
+        passes=passes,
+        loss={o: (len(current) - passes[o]) / total if total else 0.0 for o in options},
+        by_alpha=by_alpha,
+        lookahead_reached=len(leaked),
+        lookahead_caught=caught,
+    )
+
+
+LagChoice = Literal["A", "B", "A+B", "stop", "undetermined"]
+
+
+def choose_lag_option(t: LagOptionTable) -> tuple[LagChoice, str]:
+    """ADR-076 decision 4, as registered: (1) only options that catch EVERY planted lookahead that reached the
+    validator stay; (2) the smaller recovery loss wins; (3) within LAG_TIE the stricter B; (4) neither catches all:
+    A and B together (to be re-measured), and if together they still miss one, the selection stops.
+    The ADR does not say what to do when NO leaked batch reached the validator: the run then holds no evidence on
+    either option's detection, so the choice is `undetermined` (review of step 6: choosing by loss alone would be a
+    rule decided after seeing the rows; `settings_v2` lists the case as unregistered)."""
+    if t.lookahead_reached == 0:
+        return "undetermined", "no leaked batch reached the validator: rule 1 has nothing to judge (not registered)"
+    full = [o for o in ("A", "B") if t.lookahead_caught[o] == t.lookahead_reached]
+    if len(full) == 2:
+        if abs(t.loss["A"] - t.loss["B"]) <= LAG_TIE:
+            return "B", f"both catch every lookahead; losses within {LAG_TIE}: the stricter B"
+        best: LagChoice = "A" if t.loss["A"] < t.loss["B"] else "B"
+        return best, f"both catch every lookahead; {best} loses less"
+    if full == ["A"]:
+        return "A", "only A catches every lookahead"
+    if full == ["B"]:
+        return "B", "only B catches every lookahead"
+    if t.lookahead_caught["A+B"] == t.lookahead_reached:
+        return "A+B", "neither alone catches every lookahead; together they do: apply both and re-measure"
+    return "stop", "A and B together still miss a lookahead: stop the selection, back to the cause"
+
+
+def m2_report(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], *, title: str, alpha_per_query: float
+) -> str:
+    """The M2 report of a finished run: the calibration set's own summary (`summarize` of the parsed rows) and the
+    ADR-076 option table. Rows validated before ADR-076 decision 2 (no recorded verdict numbers) are refused."""
+    by_id = {c.id: c for c in cases}
+    outcomes = [
+        outcome_of(str(r.get("case")), int(cast(int, r["rep"])), r) for r in rows if str(r.get("case")) in by_id
+    ]
+    summary = summarize(cases, outcomes)
+    lines = [(s.case_id, s.kind, s.measured, s.hits, s.not_reached, s.failed) for s in summary.values()]
+    planted = {c.id: (c.alpha, c.reps) for c in cases if c.kind == "planted"}
+    table = lag_option_table(rows, planted, alpha_per_query=alpha_per_query)
+    return render_m2(title, lines, table, alpha_per_query=alpha_per_query)
+
+
+def render_m2(
+    title: str,
+    cases: Sequence[tuple[str, str, int, int, int, int]],
+    table: LagOptionTable,
+    *,
+    alpha_per_query: float,
+) -> str:
+    """The M2 report. `cases`: (case id, kind, measured, hits, not reached, failed) per case, from
+    `brain.calibration_set.summarize` (planted: validated; null: false candidates; defect: detected of the batches
+    that reached the validator)."""
+    lines = [f"# {title}", "", "## 사례별 결과", ""]
+    lines += ["| 사례 | 종류 | 잰 배치 | 적중 | 비율 | 검증기 전 탈락 | 실패 |", "|---|---|---|---|---|---|---|"]
+    for cid, kind, measured, hits, not_reached, failed in cases:
+        rate = "-" if measured == 0 else f"{hits / measured:.3f}"
+        lines.append(f"| {cid} | {kind} | {measured} | {hits} | {rate} | {not_reached} | {failed} |")
+    choice, why = choose_lag_option(table)
+    lines += ["", "## ADR-076 안 A·B (같은 행으로 계산, 판정 아님)", ""]
+    lines += [f"- 심은 알파 배치(분모): {table.planted_batches}, 현 규칙 통과: {table.current_passes}"]
+    lines += [f"- 안 B의 기준: 스트레스 p ≤ {alpha_per_query:g}", ""]
+    lines += ["| 안 | 통과 | 손실 | 현 통과 중 탈락 비율 | lookahead 잡음 / 후보 |", "|---|---|---|---|---|"]
+    for o in ("A", "B", "A+B"):
+        dropped = "-" if table.current_passes == 0 else f"{1 - table.passes[o] / table.current_passes:.3f}"
+        lines.append(
+            f"| {o} | {table.passes[o]} | {table.loss[o]:.4f} | {dropped} | "
+            f"{table.lookahead_caught[o]} / {table.lookahead_reached} |"
+        )
+    lines += ["", f"- 현 규칙의 lookahead: {table.lookahead_caught['current']} / {table.lookahead_reached}"]
+    lines += ["- 여기서 lookahead '잡음'은 그 규칙에서 미통과라는 뜻이다. 사례 표의 결함 적중은 세트가 정한 표시"]
+    lines += ["  (lookahead: lag 스트레스 사유)로 세므로 두 숫자가 다를 수 있다."]
+    lines += ["", "| 알파 | 심은 배치 | 현 통과 | A | B | A+B | 손실 A | 손실 B |", "|---|---|---|---|---|---|---|---|"]
+    for alpha, c in sorted(table.by_alpha.items()):
+        n = c["batches"]
+        loss_a = "-" if n == 0 else f"{(c['current'] - c['A']) / n:.4f}"
+        loss_b = "-" if n == 0 else f"{(c['current'] - c['B']) / n:.4f}"
+        lines.append(f"| {alpha} | {n} | {c['current']} | {c['A']} | {c['B']} | {c['A+B']} | {loss_a} | {loss_b} |")
+    lines += ["", f"- 등록된 선택 규칙(ADR-076 결정 4)의 결과: **{choice}** ({why})"]
+    lines += ["- 이 표는 계산이다. 안의 선택과 검증기 적용은 result-verifier 재계산 뒤 별도 단계에서 한다."]
+    return "\n".join(lines) + "\n"

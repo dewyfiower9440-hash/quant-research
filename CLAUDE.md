@@ -92,6 +92,14 @@ Stack: Python (uv)
   overwrites). Current table `cost-cal-v1:ecb38effb8f1` (`docs/measurements/2026-12-05-cost-calibration.md`); the
   validator judges with the table pinned in `validator/process.py` `VALIDATOR_CALIBRATION` and `tools/run_validator.py`
   refuses (exit 3) without it; `--check-calibration` loads it only (ADR-077 addendum 2)
+- Harness v2 and the c3 closing rules (t1impl2, ADR-070..077; implementation note at the end of `docs/decisions.md`):
+  nulls `neutral` / `block1` / `blocksign` and `strength_zero` in `validator/null_pipeline.py`; the tool's
+  `--source`, `--cost`, `--strength-zero`, `--switch s1_exposure`, `--budget-probe` (all `--trial` only until the v2
+  settings hash is registered; `tools/m1_settings.py` `settings_v2()` is a frame, `unregistered_v2()` lists what is
+  open); row fields `verdict_detail`, `v2` and the funnel fields; M2 report `m2_report` (ADR-076 options A / B);
+  S1 exposure proxy and `min_s1_exposure`; `CampaignConfig.n_cap` / `family_budget`; `brain` `exhausted` entries,
+  `aggregate_power`, `switch_power`, `area_state`, `direction_change`. Not built yet: the probe / same-market
+  repetition / base-window modes of the tool, the ledger write on a spent budget, the c3 tool options
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

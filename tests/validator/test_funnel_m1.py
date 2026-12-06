@@ -367,6 +367,36 @@ def test_the_registered_m1_settings_still_hash_to_the_adr_value() -> None:
     assert tool["digest"]() == M1_SETTINGS_SHA256
 
 
+def test_the_v2_settings_frame_names_the_adr_numbers_and_what_is_still_to_register() -> None:
+    """t1impl2 step 8: the frame is NOT a registered hash (it has open places); it reads the numbers from the code
+    that will judge, refers to the unchanged v1 hash, and lists every place the registration must still fix."""
+    import runpy
+
+    tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "m1_settings.py"))
+    v2 = tool["settings_v2"]()
+    assert v2["v1"] == M1_SETTINGS_SHA256 and v2["harness"] == 2
+    assert v2["source"]["name"] == "neutral-v1" and v2["source"]["winsor"] == 0.99
+    assert v2["source"]["block_days"] == 5 and v2["source"]["nulls"] == ["bootstrap", "neutral-v1"]
+    assert v2["source"]["strength_zero"] == {
+        "alphas": ["slow_reversion", "cross"],
+        "draws": 200,
+        "limit": 0.2,
+        "se": 2.0,
+    }
+    assert v2["s1_exposure"]["bar"] == 0.05 and v2["closing"]["n_cap"] == 1000
+    assert v2["probe"]["reps"] == 444 and v2["lag_rule"]["tie"] == 0.02
+    assert tool["unregistered_v2"]() == [
+        "cost",
+        "closing.repetition.cell",
+        "closing.repetition.upper_method",
+        "probe.point",
+        "probe.overlap_priority",
+        "lag_rule.no_leaked_candidate",
+        "m2_tolerance",
+    ]
+    assert tool["digest"]() == M1_SETTINGS_SHA256  # adding the frame changed nothing registered
+
+
 def test_the_settings_carry_every_value_the_adrs_register() -> None:
     """Review of step 6: values the ADRs list as registered must be inside the hashed JSON, so changing one of
     them after M1a fails the hash test (invariant 5)."""
