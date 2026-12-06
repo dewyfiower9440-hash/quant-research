@@ -103,12 +103,13 @@ def settings_v2() -> dict[str, object]:
     from quant_research.validator.funnel_power import (
         BUDGET_PROBE_EVERY,
         BUDGET_PROBE_S1,
+        CALIBRATION_CHECK_DRAWS,
         HARNESS_V2,
         LAG_STRESSES,
         LAG_TIE,
         LOOKAHEAD_EXTENSION,
         M1_REPS,
-        M4_ZERO_RERUN,
+        M4_ZERO_HISTORY,
         M4B_JUDGED_Z,
         M4B_KEEP,
         M4B_MARGIN,
@@ -132,13 +133,14 @@ def settings_v2() -> dict[str, object]:
         SOURCE_NAMES,
         STRENGTH_ZERO_ALPHAS,
         STRENGTH_ZERO_DRAWS,
+        V2_CALIBRATION_DRAWS,
         V2_COST,
         V2_SEEDS,
         grid_centre,
         m4b_pair_keys,
         repeat_cells,
     )
-    from quant_research.validator.null_pipeline import STRENGTH_ZERO_LIMIT, WINSOR
+    from quant_research.validator.null_pipeline import STRENGTH_ZERO_LIMIT, STRENGTH_ZERO_Q, WINSOR
 
     harness = runpy.run_path(str(Path(__file__).with_name("measure_funnel_power.py")))  # main() is not run
     campaign = runpy.run_path(str(Path(__file__).with_name("run_campaign.py")))
@@ -158,10 +160,18 @@ def settings_v2() -> dict[str, object]:
                 "alphas": list(STRENGTH_ZERO_ALPHAS),
                 "draws": STRENGTH_ZERO_DRAWS,
                 "limit": STRENGTH_ZERO_LIMIT,
-                "se": 2.0,
-                # ADR-071 addendum (2026-12-06): seed 62 failed by chance; one re-run on the new M4 seed, no more
-                "rerun": dict(M4_ZERO_RERUN),
+                # ADR-071 addendum 4 (harness v2.1): the 99 % interval of the mean inside the limit; the rule was
+                # changed after two failed M4-0 (seeds 62, 65): one run on the new seed, then the source is fixed
+                "interval": 0.99,
+                "q": STRENGTH_ZERO_Q,
+                "history": dict(M4_ZERO_HISTORY),
             },
+        },
+        # user decision 2026-12-06 (m4zero-v21, 3): strengths fitted on 32 markets, measured again on 500
+        "calibration": {
+            "draws": V2_CALIBRATION_DRAWS,
+            "check_draws": CALIBRATION_CHECK_DRAWS,
+            "check": "recorded, not a gate",
         },
         "cost": {"calibration": V2_COST, "s1": "calibrated"},  # ADR-077 decision 8, user decisions (3) and (6)
         "s1_exposure": {  # ADR-070

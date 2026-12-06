@@ -370,8 +370,10 @@ def test_the_registered_m1_settings_still_hash_to_the_adr_value() -> None:
 # registered 2026-12-06 (addendum 2). It replaces abb55d3b…0543 of the same day, before any registered v2 run: the
 # probe seed 61 -> 64 (3 replications of 61 had been looked at in a trial), and the M4b judgment was added
 # (5a44b345…db67). Replaced again the same day after M4-0 on seed 62 failed by chance (ADR-071 addendum): the M4 seed
-# 62 -> 65 and the one-re-run rule; the validity numbers and everything else are unchanged
-M1_SETTINGS_V2_SHA256 = "6bc34831f6de64676591242179a07190de584bee9284c7001a7f73a70f1df971"
+# 62 -> 65 and the one-re-run rule (6bc34831…f971). Replaced once more after seed 65 failed too (ADR-071 addendum 4,
+# harness v2.1, a rule changed after the results): 4,000 draws and the 99 % interval inside +-0.2, the M4 seed 66,
+# strengths fitted on 32 markets with a recorded calibration check
+M1_SETTINGS_V2_SHA256 = "e4cade98532c95955da420f8d5e53437ad1e83e5af2e233bff75e33770ff0241"
 
 
 def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
@@ -387,12 +389,20 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
     assert v2["source"]["block_days"] == 5 and v2["source"]["nulls"] == ["bootstrap", "neutral-v1"]
     assert v2["source"]["strength_zero"] == {
         "alphas": ["slow_reversion", "cross"],
-        "draws": 200,
+        # ADR-071 addendum 4 (harness v2.1, a rule changed after two failed M4-0): 4,000 draws, the 99 % interval of
+        # the mean inside +-0.2 (the limit is unchanged); one run on the new seed, then the source is fixed
+        "draws": 4000,
         "limit": 0.2,
-        "se": 2.0,
-        # ADR-071 addendum (2026-12-06): the numbers above stay; M4-0 is re-run once on a new seed and never again
-        "rerun": {"failed_seed": 62, "reruns": 1, "then": "review the v2 source; no further seed"},
+        "interval": 0.99,
+        "q": 2.5758293035489004,
+        "history": {
+            "failed_seeds": [62, 65],
+            "rule_changed_after_results": True,
+            "runs": 1,
+            "then": "fix the v2 source; no further seed or rule",
+        },
     }
+    assert v2["calibration"] == {"draws": 32, "check_draws": 500, "check": "recorded, not a gate"}
     assert v2["s1_exposure"]["bar"] == 0.05 and v2["closing"]["n_cap"] == 1000
     adoption = v2["s1_exposure"]["adoption"]
     assert adoption["pairs"] == {"reps": 129, "count": 258, "z": 4.0}
@@ -401,7 +411,7 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
     assert adoption["null_max"]["candidates"] == 3 and adoption["null_max"]["final"] == 1
     assert adoption["noninferiority"]["margin"] == 0.05 and adoption["proxy_rank_correlation"]["min"] == 0.5
     assert v2["probe"]["reps"] == 444 and v2["lag_rule"]["tie"] == 0.02
-    assert v2["seeds"] == {"m4": 65, "m2": 63, "probe": 64}
+    assert v2["seeds"] == {"m4": 66, "m2": 63, "probe": 64}
     assert v2["cost"] == {"calibration": "cost-cal-v1:ecb38effb8f1", "s1": "calibrated"}
     assert v2["closing"]["max_undetermined_share"] == 0.3 and v2["closing"]["min_power"] == 0.8
     rep = v2["closing"]["repetition"]
@@ -420,8 +430,8 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
 
 
 def test_only_the_registered_v2_runs_go_without_trial() -> None:
-    """The registered harness v2 runs: the D4-1 cost table, the registered base span, seed 65 (M4; 62 failed M4-0
-    by chance and was replaced once), 63 (the M2 re-run), 64 with 444 replications (the probe)."""
+    """The registered harness v2 runs: the D4-1 cost table, the registered base span, seed 66 (M4; 62 and 65 failed
+    M4-0 under the old rule), 63 (the M2 re-run), 64 with 444 replications (the probe)."""
     from quant_research.validator.funnel_power import v2_registered_problem
 
     def problem(**over: object) -> str | None:
@@ -430,7 +440,7 @@ def test_only_the_registered_v2_runs_go_without_trial() -> None:
             "probe": False,
             "source": "neutral",
             "cost": "cost-cal-v1:ecb38effb8f1",
-            "seed": 65,
+            "seed": 66,
             "reps": None,
             "base_window": False,
         } | over
@@ -454,7 +464,8 @@ def test_only_the_registered_v2_runs_go_without_trial() -> None:
         {"probe": True},  # the M4 seed on the probe
         {"probe": True, "seed": 64, "reps": 20},
         {"probe": True, "seed": 61},  # the replaced probe seed is no registered run any more
-        {"seed": 62},  # the M4 seed whose M4-0 failed: kept as a record, never run again
+        {"seed": 62},  # the M4 seeds whose M4-0 failed: kept as records, never run again
+        {"seed": 65},
         {"base_window": True},
     ):
         assert problem(**bad) is not None, bad

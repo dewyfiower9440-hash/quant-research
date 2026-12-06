@@ -99,10 +99,10 @@ Stack: Python (uv)
   open); row fields `verdict_detail`, `v2` and the funnel fields; M2 report `m2_report` (ADR-076 options A / B);
   S1 exposure proxy and `min_s1_exposure`; `CampaignConfig.n_cap` / `family_budget`; `brain` `exhausted` entries,
   `aggregate_power`, `switch_power`, `area_state`, `direction_change`. Registered 2026-12-06 (settings v2 hash
-  `6bc34831…`, `digest_v2()`; seeds M4 65 (62 failed M4-0 by chance: one re-run only, ADR-071 addendum), M2 re-run 63, probe 64; cost `cost-cal-v1:ecb38effb8f1`): only those runs
+  `e4cade98…`, `digest_v2()`; harness v2.1 (ADR-071 addendum 4: strength-0 validity = 4,000 draws, 99 % interval inside +-0.2; strengths fitted on 32 markets, `calibration_check` recorded); seeds M4 66 (62 and 65 failed the old rule; one run only), M2 re-run 63, probe 64; cost `cost-cal-v1:ecb38effb8f1`): only those runs
   go without `--trial`. Tool modes `--probe`, `--repeat`, `--base-window`, `--lookahead-x2`, `--m2-baseline`,
   `--m4b-pairs` (z 4 rule cells to 129 replications, 258 pairs), `--m4b-report` (`m4b_judgment`); no trial with a registered
-  seed (56..65), trials use seed 9; `tools/run_campaign.py` `--n-cap` / `--family-budget` / `--cost-calibration` / `--harness-recovery` (exhausted
+  seed (56..66), trials use seed 9; `tools/run_campaign.py` `--n-cap` / `--family-budget` / `--cost-calibration` / `--harness-recovery` (exhausted
   areas go to `run/absence-ledger.json`). The rho_rep bound (exact F) is reported, never used for an absence with
   power (`RHO_UPPER_COVERAGE_OK`). Run order and the M4-0 command: `docs/operations.md` §24
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,

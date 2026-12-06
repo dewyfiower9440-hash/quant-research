@@ -14,8 +14,10 @@ import numpy as np
 import pytest
 
 from quant_research.validator.funnel_power import (
+    CALIBRATION_CHECK_DRAWS,
     PROBE_MARGIN,
     PROBE_VARIANTS,
+    V2_CALIBRATION_DRAWS,
     V2_COST,
     V2_SEEDS,
     LagOptionTable,
@@ -23,6 +25,8 @@ from quant_research.validator.funnel_power import (
     MeanTest,
     NullCount,
     budget_probed,
+    calibration_check_record,
+    calibration_draws,
     choose_lag_option,
     funnel_columns,
     grid_centre,
@@ -47,6 +51,7 @@ from quant_research.validator.funnel_power import (
     paired_wald,
     probe_finding,
     probe_summary,
+    render_calibration_check,
     render_m2,
     render_m4b,
     repeat_cells,
@@ -54,9 +59,11 @@ from quant_research.validator.funnel_power import (
     repetition_summary,
     spearman_rho,
     strength_zero_problem,
+    strength_zero_record,
     stricter_null,
     v2_variant_problem,
 )
+from quant_research.validator.null_pipeline import StrengthZero
 
 
 def test_a_v1_run_keeps_its_design_and_a_v2_run_names_source_clip_sign_and_cost() -> None:
@@ -70,11 +77,13 @@ def test_a_v1_run_keeps_its_design_and_a_v2_run_names_source_clip_sign_and_cost(
         "harness": 2,
         "source": "neutral-v1",
         "cost": "prior",
+        "calibration_draws": 32,
         "winsor": 0.99,
         "sign_unit": "day-common",
+        "strength_zero_rule": "interval99-4000",
     }
     boot = design("bootstrap", "cost-cal-v1:ecb38effb8f1")
-    assert boot == {"harness": 2, "source": "bootstrap", "cost": "cost-cal-v1:ecb38effb8f1"}
+    assert boot == {"harness": 2, "source": "bootstrap", "cost": "cost-cal-v1:ecb38effb8f1", "calibration_draws": 32}
     # review of step 4: the switch and the budget probe are not design keys (the off / on pair shares one setup)
     probe = harness_v2_design(
         source="neutral", cost="prior", switch="s1_exposure", budget_probe=True, strength_zero=False
@@ -83,7 +92,7 @@ def test_a_v1_run_keeps_its_design_and_a_v2_run_names_source_clip_sign_and_cost(
     only_switch = harness_v2_design(
         source="bootstrap", cost="prior", switch="s1_exposure", budget_probe=False, strength_zero=False
     )
-    assert only_switch == {"harness": 2, "source": "bootstrap", "cost": "prior"}  # still a v2 run
+    assert only_switch == {"harness": 2, "source": "bootstrap", "cost": "prior", "calibration_draws": 32}  # a v2 run
     with pytest.raises(ValueError):
         design("permute", "prior")
     with pytest.raises(ValueError):
@@ -103,10 +112,24 @@ def _setup(source: str, zero: Mapping[str, object] | None) -> dict[str, object]:
 
 
 def test_a_neutral_v2_measurement_needs_a_passed_strength_zero_check() -> None:
-    """ADR-071 decision 5: both oracles |mean| <= 0.2 and <= 2 se; a failed check refuses even a trial."""
-    ok = {"slow_reversion": {"mean": 0.05, "se": 0.07}, "cross": {"mean": -0.1, "se": 0.07}}
-    bad = {"slow_reversion": {"mean": 0.16, "se": 0.07}, "cross": {"mean": -0.1, "se": 0.07}}  # 0.16 > 2 se
+    """ADR-071 decision 5 as addendum 4 changed it (harness v2.1): both oracles' 99 % interval inside +-0.2, measured
+    with the registered 4,000 draws; a failed check refuses even a trial, and a record of another number of draws
+    (the 200-draw records of the old rule) opens nothing."""
+    ok = {
+        "slow_reversion": {"mean": 0.05, "se": 0.016, "draws": 4000},
+        "cross": {"mean": -0.1, "se": 0.016, "draws": 4000},
+    }
+    bad = ok | {"slow_reversion": {"mean": 0.17, "se": 0.016, "draws": 4000}}  # 0.17 + 2.576 x 0.016 > 0.2
+    old = {"slow_reversion": {"mean": 0.0, "se": 0.07, "draws": 200}, "cross": {"mean": 0.0, "se": 0.07, "draws": 200}}
     assert strength_zero_problem(_setup("neutral-v1", ok), trial=False) is None
+    for stale in (old, {k: {"mean": 0.0, "se": 0.016} for k in ok}):  # 200 draws; no draw count at all
+        refused = strength_zero_problem(_setup("neutral-v1", stale), trial=True)
+        assert refused is not None and "4000 draws" in refused
+    record = strength_zero_record(StrengthZero("cross", "neutral", 4000, -0.1, 0.016))
+    assert record["valid"] is True and record["rule"] == "interval99" and record["draws"] == 4000
+    assert record["lower"] == pytest.approx(-0.1 - 2.5758293 * 0.016) and record["upper"] == pytest.approx(
+        -0.0588, abs=1e-4
+    )
     why = strength_zero_problem(_setup("neutral-v1", bad), trial=True)
     assert why is not None and "slow_reversion" in why
     missing = strength_zero_problem(_setup("neutral-v1", None), trial=False)
@@ -848,3 +871,40 @@ def test_the_m4b_report_tool_refuses_a_wrong_file_and_writes_the_waiting_report(
     out = tmp_path / "m4b.md"
     assert report(off, on, boot, None, out) == 0
     assert "판정: **대기**" in out.read_text(encoding="utf-8")  # 12 replications are not the registered 129
+    assert "목표 z와 실측 z" not in out.read_text(encoding="utf-8")
+    # with the setup: the calibration check (target against measured z) is appended, never judged
+    setup = tmp_path / "m4.setup.json"
+    check = {"cross:4": calibration_check_record(4.0, 3.71, 0.045, 500)}
+    setup.write_bytes(json.dumps({"calibration_check": check}).encode("utf-8"))
+    with_setup = cast(Callable[..., int], tool["m4b_report"])
+    assert with_setup(off, on, boot, None, out, setup) == 0
+    text = out.read_text(encoding="utf-8")
+    assert (
+        "판정: **대기**" in text
+        and "## 목표 z와 실측 z" in text
+        and "| cross | 4 | 3.710 | 0.045 | -0.290 | 500 |" in text
+    )
+
+
+def test_the_calibration_check_records_the_measured_z_beside_its_target() -> None:
+    """User decision 2026-12-06 (m4zero-v21, 3): the strength a calibration found is measured again on 500 fresh
+    markets and written beside its target. It is a record for the reports, not a gate."""
+    assert (V2_CALIBRATION_DRAWS, CALIBRATION_CHECK_DRAWS) == (32, 500)
+    record = calibration_check_record(4.0, 3.71, 0.045, 500)
+    assert record == {"target": 4.0, "mean": 3.71, "se": 0.045, "draws": 500, "gap": pytest.approx(-0.29)}
+    lines = render_calibration_check(
+        {"calibration_check": {"cross:4": record, "slow_reversion:3": calibration_check_record(3.0, 3.1, 0.04, 500)}}
+    )
+    assert lines[0] == "## 목표 z와 실측 z (보정 점검, 판정에 쓰지 않는다)"
+    assert "| cross | 4 | 3.710 | 0.045 | -0.290 | 500 |" in lines
+    assert "| slow_reversion | 3 | 3.100 | 0.040 | +0.100 | 500 |" in lines
+    assert render_calibration_check({}) == [] and render_calibration_check({"calibration_check": "x"}) == []
+
+
+def test_only_a_harness_v2_run_calibrates_with_32_draws() -> None:
+    """The v1 runs (ADR-056..068) keep their 8 calibration draws: their strengths must stay what they were."""
+    v1 = harness_v2_design(source="bootstrap", cost="prior", switch=None, budget_probe=False, strength_zero=False)
+    assert v1 is None and calibration_draws(v1) == 8
+    v2 = harness_v2_design(source="neutral", cost="prior", switch=None, budget_probe=False, strength_zero=True)
+    assert v2 is not None and v2["calibration_draws"] == 32 and v2["strength_zero_rule"] == "interval99-4000"
+    assert calibration_draws(v2) == 32

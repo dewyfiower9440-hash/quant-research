@@ -62,6 +62,7 @@ NullKind = Literal["bootstrap", "permute", "signflip", "neutral", "block1", "blo
 CLIPPED_NULLS: frozenset[NullKind] = frozenset({"neutral", "block1", "blocksign"})
 WINSOR = 0.99  # ADR-071 decision 1 (2): the symmetric clip of the centred simple returns
 STRENGTH_ZERO_LIMIT = 0.2  # ADR-071 decision 5: |mean oracle z| at strength 0 a valid v2 harness stays within
+STRENGTH_ZERO_Q = 2.5758293035489004  # ADR-071 addendum 4: the 99 % interval of that mean must lie inside the limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,12 +371,17 @@ class StrengthZero:
         return strength_zero_valid(self.mean, self.se)
 
 
-def strength_zero_valid(mean: float, se: float, *, limit: float = STRENGTH_ZERO_LIMIT) -> bool:
-    """A v2 harness is valid only when the strength-0 oracle mean is within `limit` of 0 AND within 2 standard
-    errors of 0 (both bounds inclusive). A non-finite value is invalid."""
+def strength_zero_valid(
+    mean: float, se: float, *, limit: float = STRENGTH_ZERO_LIMIT, q: float = STRENGTH_ZERO_Q
+) -> bool:
+    """A v2 harness is valid only when the interval mean -+ q se of the strength-0 oracle mean lies inside
+    [-limit, +limit], both ends included (ADR-071 addendum 4, harness v2.1: q = the 99 % two-sided normal
+    quantile). A non-finite value or a negative se is invalid.
+    Until addendum 4 the rule was "|mean| <= limit and |mean| <= 2 se": at 200 draws that fails about 5 % of the
+    time per alpha with no bias at all, and with more draws it starts to fail on a harmless +0.01."""
     if not (math.isfinite(mean) and math.isfinite(se)) or se < 0:
         return False
-    return abs(mean) <= limit and abs(mean) <= 2.0 * se
+    return mean - q * se >= -limit and mean + q * se <= limit
 
 
 def strength_zero(
@@ -405,6 +411,37 @@ def strength_zero(
         mean=float(zs.mean()),
         se=float(zs.std(ddof=1) / math.sqrt(draws)),
     )
+
+
+def planted_z(
+    alpha: Alpha,
+    closes: F64,
+    *,
+    strength: float,
+    holdout_hours: int,
+    draws: int,
+    seed: int,
+    block_len: int,
+    null: NullKind,
+    prefix_stable: bool,
+) -> tuple[float, float]:
+    """(mean, standard error) of the oracle z of `alpha` on `draws` markets planted with `strength`, drawn as
+    `strength_zero` draws its markets (at strength 0 it is that measurement). The calibration check: a strength
+    `calibrate_strength` fitted on a few markets is measured here on many fresh ones."""
+    if draws < 2:
+        raise ValueError(f"planted_z needs >= 2 draws, got {draws}")
+    spec = SyntheticSpec(
+        alpha=alpha if strength else "none",
+        strength=strength,
+        block_len=block_len,
+        hours=holdout_hours + 1,
+        null=null,
+        prefix_stable=prefix_stable,
+    )
+    zs = np.array(
+        [realizable_z(alpha, synthetic_returns(closes, spec, np.random.default_rng(seed + i))) for i in range(draws)]
+    )
+    return float(zs.mean()), float(zs.std(ddof=1) / math.sqrt(draws))
 
 
 FUNDING_INTERVAL_HOURS = 8

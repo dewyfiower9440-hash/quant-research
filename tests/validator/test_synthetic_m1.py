@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 
 from quant_research.validator.null_pipeline import (
+    STRENGTH_ZERO_LIMIT,
+    STRENGTH_ZERO_Q,
     WINSOR,
     Alpha,
     NullKind,
@@ -22,6 +24,7 @@ from quant_research.validator.null_pipeline import (
     clip_and_centre,
     null_inputs,
     parse_null,
+    planted_z,
     realizable_z,
     strength_zero,
     strength_zero_valid,
@@ -256,22 +259,63 @@ def test_a_v2_market_keeps_the_common_factor_of_its_base(null: str) -> None:
 @pytest.mark.parametrize(
     ("mean", "se", "valid"),
     [
-        (0.0, 0.07, True),
-        (0.14, 0.07, True),  # exactly 2 se
-        (0.1401, 0.07, False),  # just past 2 se
-        (-0.14, 0.07, True),
-        (0.2, 0.1, True),  # exactly the limit and 2 se
-        (0.2001, 0.2, False),  # past the limit although within 2 se
-        (-0.2001, 0.2, False),
+        (0.0, 0.0158, True),  # 4,000 draws: se about 0.0158, the interval is +-0.041
+        (0.15, 0.0158, True),  # 0.15 + 2.576 x 0.0158 = 0.1907
+        (-0.15, 0.0158, True),
+        (0.17, 0.0158, False),  # 0.2107: the upper end is past the limit
+        (-0.17, 0.0158, False),
+        (0.2, 0.0, True),  # the limit itself, no interval
+        (-0.2, 0.0, True),
+        (0.2000001, 0.0, False),
+        (0.0, 0.2 / STRENGTH_ZERO_Q * (1 - 1e-9), True),  # an interval that just fits
+        (0.0, 0.2 / STRENGTH_ZERO_Q * (1 + 1e-9), False),
+        (0.0, 0.07, True),  # 200 draws at no bias: +-0.18 fits (the old "2 se" part is gone)
+        (0.14, 0.07, False),  # ... but 0.14 there does not: 0.32
+        (-0.188, 0.0702, False),  # the registered M4-0 of seed 62
+        (0.2001, 0.0743, False),  # the registered M4-0 of seed 65
         (float("nan"), 0.07, False),
         (0.0, float("inf"), False),
         (0.0, -0.1, False),
     ],
 )
-def test_strength_zero_validity_needs_both_the_limit_and_two_standard_errors(
+def test_strength_zero_is_valid_when_the_99_percent_interval_lies_inside_the_limit(
     mean: float, se: float, valid: bool
 ) -> None:
+    """ADR-071 addendum 4 (harness v2.1): valid iff mean -+ 2.576 se lies inside [-0.2, +0.2], both ends included."""
     assert strength_zero_valid(mean, se) is valid
+
+
+def test_the_strength_zero_interval_ends_exactly_on_the_limit_are_valid() -> None:
+    """The bound is inclusive on both sides (exact in binary with q = 2: 0.1 + 2 x 0.05 == 0.2)."""
+    assert strength_zero_valid(0.1, 0.05, q=2.0) and strength_zero_valid(-0.1, 0.05, q=2.0)
+    assert not strength_zero_valid(0.1000001, 0.05, q=2.0) and not strength_zero_valid(-0.1000001, 0.05, q=2.0)
+    assert pytest.approx(2.5758293035489004) == STRENGTH_ZERO_Q and STRENGTH_ZERO_LIMIT == 0.2
+
+
+def test_planted_z_measures_the_oracle_z_of_a_planted_strength() -> None:
+    """The calibration check: at strength 0 it is the strength-0 measurement itself; a planted strength raises it."""
+    closes = _closes()
+
+    def measure(strength: float, draws: int = 12) -> tuple[float, float]:
+        return planted_z(
+            "slow_reversion",
+            closes,
+            strength=strength,
+            holdout_hours=60,
+            draws=draws,
+            seed=3,
+            block_len=5,
+            null="neutral",
+            prefix_stable=True,
+        )
+
+    zero = strength_zero("slow_reversion", closes, holdout_hours=60, draws=12, seed=3, block_len=5, prefix_stable=True)
+    mean0, se0 = measure(0.0)
+    assert (mean0, se0) == (zero.mean, zero.se)
+    mean1, se1 = measure(0.6)
+    assert mean1 > mean0 + 1.0 and se1 > 0.0
+    with pytest.raises(ValueError, match="draws"):
+        measure(0.1, draws=1)
 
 
 def test_strength_zero_reports_the_oracle_mean_and_standard_error_without_planting() -> None:

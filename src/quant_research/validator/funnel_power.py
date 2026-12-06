@@ -29,7 +29,14 @@ from quant_research.brain.calibration_set import (
 from quant_research.brain.power_statement import NULL_RATES, icc_upper_exact, noninferiority_power, null_gate_pass
 from quant_research.search.multiplicity import psr, sharpe_stats
 from quant_research.strategy.space import Choice, Point, Space
-from quant_research.validator.null_pipeline import Alpha, StrengthZero, oracle_pnl, strength_zero_valid, wilson
+from quant_research.validator.null_pipeline import (
+    STRENGTH_ZERO_Q,
+    Alpha,
+    StrengthZero,
+    oracle_pnl,
+    strength_zero_valid,
+    wilson,
+)
 from quant_research.validator.verdict import DecisionRule, sr_test
 
 Verdict = Literal["sufficient", "low", "null_stop", "incomplete"]
@@ -1553,8 +1560,10 @@ def harness_v2_design(
     if source == "bootstrap" and cost == "prior" and switch is None and not budget_probe and not strength_zero:
         return None
     out: dict[str, object] = {"harness": HARNESS_V2, "source": SOURCE_NAMES[source], "cost": cost}
+    out["calibration_draws"] = V2_CALIBRATION_DRAWS  # v2.1: a setup fixed with 8 draws is another setup
     if source == "neutral":
         out |= {"winsor": 0.99, "sign_unit": "day-common"}
+        out["strength_zero_rule"] = f"{STRENGTH_ZERO_RULE}-{STRENGTH_ZERO_DRAWS}"
     return out
 
 
@@ -1584,17 +1593,65 @@ def v2_variant_problem(rows: Sequence[Mapping[str, object]], variant: Mapping[st
 
 
 STRENGTH_ZERO_ALPHAS = ("slow_reversion", "cross")  # ADR-071 decision 5
-STRENGTH_ZERO_DRAWS = 200
+# ADR-071 addendum 4 (harness v2.1, user decision 2026-12-06): 4,000 draws and the 99 % interval of the mean inside
+# +-0.2. Until then 200 draws and "|mean| <= 0.2 and <= 2 se", which failed two registered M4-0 (seeds 62, 65) on an
+# unbiased source: that rule fails 9.6 % of the time by chance (docs/measurements/2026-12-06-m4zero-review.md).
+STRENGTH_ZERO_DRAWS = 4000
+STRENGTH_ZERO_RULE = "interval99"
+V2_CALIBRATION_DRAWS = 32  # the markets a v2 run fits a strength on (v1 runs: 8, their strengths stay what they were)
+V1_CALIBRATION_DRAWS = 8
+CALIBRATION_CHECK_DRAWS = 500  # fresh markets a fitted strength is measured on (recorded, not a gate)
+
+
+def calibration_draws(v2_design: Mapping[str, object] | None) -> int:
+    """How many markets a run fits its strengths on: 32 for a harness v2 run (8 left the realised z of a target of
+    4 anywhere between 3 and 5), 8 for a v1 run."""
+    return V1_CALIBRATION_DRAWS if v2_design is None else V2_CALIBRATION_DRAWS
+
+
+def calibration_check_record(target: float, mean: float, se: float, draws: int) -> dict[str, object]:
+    """One (alpha, z) line of a setup's `calibration_check`: the target z, the oracle z measured at the fitted
+    strength on fresh markets, and their gap."""
+    return {"target": target, "mean": mean, "se": se, "draws": draws, "gap": mean - target}
+
+
+def render_calibration_check(setup: Mapping[str, object]) -> list[str]:
+    """The report lines of a setup's calibration check (empty without one): target z beside the measured z."""
+    raw = setup.get("calibration_check")
+    if not isinstance(raw, Mapping) or not raw:
+        return []
+    lines = ["## 목표 z와 실측 z (보정 점검, 판정에 쓰지 않는다)", ""]
+    lines += ["| 알파 | 목표 z | 실측 z | se | 차이 | draws |", "|---|---|---|---|---|---|"]
+    for key, line in cast(Mapping[str, object], raw).items():
+        if not isinstance(line, Mapping):
+            continue
+        rec = cast(Mapping[str, object], line)
+        target, mean, se = (float(cast(float, rec[k])) for k in ("target", "mean", "se"))
+        alpha = str(key).rsplit(":", 1)[0]
+        lines.append(f"| {alpha} | {target:g} | {mean:.3f} | {se:.3f} | {mean - target:+.3f} | {rec.get('draws')} |")
+    return lines
 
 
 def strength_zero_record(r: StrengthZero) -> dict[str, object]:
-    """One alpha's M4-0 line of the setup: the oracle z at strength 0 and the validity of decision 5."""
-    return {"mean": r.mean, "se": r.se, "draws": r.draws, "null": r.null, "valid": r.valid}
+    """One alpha's M4-0 line of the setup: the oracle z at strength 0, its 99 % interval and the validity of
+    decision 5 (addendum 4). The measured mean is the record of the source's bias, whatever the verdict."""
+    return {
+        "mean": r.mean,
+        "se": r.se,
+        "draws": r.draws,
+        "null": r.null,
+        "valid": r.valid,
+        "rule": STRENGTH_ZERO_RULE,
+        "lower": r.mean - STRENGTH_ZERO_Q * r.se,
+        "upper": r.mean + STRENGTH_ZERO_Q * r.se,
+    }
 
 
 def strength_zero_problem(setup: Mapping[str, object], *, trial: bool) -> str | None:
-    """ADR-071 decision 5: a v2 measurement on the neutral source starts only after M4-0 found both oracles' strength-0
-    mean within |z| <= 0.2 and 2 se. A failed M4-0 refuses even a trial; a missing one refuses a registered run."""
+    """ADR-071 decision 5 (addendum 4): a v2 measurement on the neutral source starts only after M4-0 found both
+    oracles' strength-0 mean with its 99 % interval inside +-0.2, on the registered 4,000 draws. A failed M4-0
+    refuses even a trial; a missing one refuses a registered run; a record of another number of draws (the old
+    rule's 200) is no record of this rule."""
     design = setup.get("design")
     source = cast(Mapping[str, object], design).get("source") if isinstance(design, Mapping) else None
     if source != SOURCE_NAMES["neutral"]:
@@ -1604,15 +1661,20 @@ def strength_zero_problem(setup: Mapping[str, object], *, trial: bool) -> str | 
         return None if trial else "no strength-0 record (M4-0, ADR-071 decision 5): run --strength-zero first"
     found = cast(Mapping[str, object], raw)
     bad: list[str] = []
+    stale: list[str] = []
     for alpha in STRENGTH_ZERO_ALPHAS:
         line = found.get(alpha)
-        mean = cast(Mapping[str, object], line).get("mean") if isinstance(line, Mapping) else None
-        se = cast(Mapping[str, object], line).get("se") if isinstance(line, Mapping) else None
+        rec: Mapping[str, object] = cast(Mapping[str, object], line) if isinstance(line, Mapping) else {}
+        mean, se = rec.get("mean"), rec.get("se")
+        if rec and rec.get("draws") != STRENGTH_ZERO_DRAWS:
+            stale.append(f"{alpha} {rec.get('draws')}")
         ok = isinstance(mean, float) and isinstance(se, float) and strength_zero_valid(mean, se)
         if not ok:
             bad.append(f"{alpha} {mean}/{se}")
+    if stale:
+        return f"the strength-0 record is not of {STRENGTH_ZERO_DRAWS} draws (ADR-071 addendum 4): " + ", ".join(stale)
     if bad:
-        return "the strength-0 check failed (ADR-071 decision 5: |mean| <= 0.2 and <= 2 se): " + ", ".join(bad)
+        return "the strength-0 check failed (ADR-071 addendum 4: the 99 % interval inside +-0.2): " + ", ".join(bad)
     return None
 
 
@@ -1856,10 +1918,19 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 # The registered harness v2 runs (user decisions 2026-12-06; hashed by tools/m1_settings.py `settings_v2`)
 # M4 seed: 62 until its M4-0 failed the validity rule of ADR-071 decision 5 (slow_reversion -0.188, se 0.070). The
 # diagnosis (docs/measurements/2026-12-06-m4zero-diagnosis.md) found the neutral source unbiased (+0.010 +- 0.004)
-# and the rule failing about 4 % of the time per alpha by the luck of the seed, so M4-0 is re-run ONCE on seed 65
-# (ADR-071 addendum, user decision 2026-12-06). A second failure sends the v2 source back to review.
-V2_SEEDS = {"m4": 65, "m2": 63, "probe": PROBE_SEED}  # M4-0 / M4b / the repetition; the M2 re-run; the probe
-M4_ZERO_RERUN = {"failed_seed": 62, "reruns": 1, "then": "review the v2 source; no further seed"}
+# and the rule failing about 4 % of the time per alpha by the luck of the seed, so M4-0 was re-run ONCE on seed 65
+# (ADR-071 addendum 3). That run failed too (slow_reversion +0.200, se 0.074: the other sign). The review
+# (docs/measurements/2026-12-06-m4zero-review.md) again found the source unbiased and the 200-draw rule failing
+# 9.6 % of the time by chance, so the RULE was changed after the results (addendum 4, harness v2.1: 4,000 draws, the
+# 99 % interval inside +-0.2, stricter than the old rule against a bias of 0.2) and M4-0 runs once on seed 66. If
+# that fails the v2 source is fixed: no further seed, no further rule.
+V2_SEEDS = {"m4": 66, "m2": 63, "probe": PROBE_SEED}  # M4-0 / M4b / the repetition; the M2 re-run; the probe
+M4_ZERO_HISTORY: dict[str, object] = {
+    "failed_seeds": [62, 65],
+    "rule_changed_after_results": True,
+    "runs": 1,
+    "then": "fix the v2 source; no further seed or rule",
+}
 V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every registered v2 run costs with
 
 
@@ -1874,7 +1945,7 @@ def v2_registered_problem(
     base_window: bool,
 ) -> str | None:
     """Why a harness v2 command line is not one of the registered runs (None: it is). Registered: the D4-1 cost
-    table; the registered base span; seed 65 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
+    table; the registered base span; seed 66 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
     the M2 re-run, 64 and the registered 444 replications for the probe; the probe ignores `--source` (it runs its
     four nulls), every other run names its null with `--source`. Anything else needs `--trial`."""
     problems: list[str] = []

@@ -84,13 +84,27 @@ def base_window(text: str | None) -> tuple[tuple[int, int], tuple[int, int]]:
     return (first.year, first.month), (last.year, last.month)
 
 
-def m4b_report(off: Path | None, on: Path | None, on_boot: Path | None, off_boot: Path | None, out: Path | None) -> int:
+def m4b_report(
+    off: Path | None,
+    on: Path | None,
+    on_boot: Path | None,
+    off_boot: Path | None,
+    out: Path | None,
+    setup: Path | None = None,
+) -> int:
     """`--m4b-report`: the M4b judgment (ADR-070 decision 4) from finished state files. Each file must hold one
     harness variant, and the four must be what their names say (neutral without / with the switch, bootstrap with /
     without it): a wrong file would judge another comparison. Every row is checked (`m4b_row_problem`: no trial
     row, m1a, the registered v2 settings hash, seed, cost table and S1 budget, the named source and switch); one
     row that differs, a batch written twice or one outside the design refuses the judgment."""
-    from quant_research.validator.funnel_power import V2_COST, V2_SEEDS, m4b_judgment, m4b_row_problem, render_m4b
+    from quant_research.validator.funnel_power import (
+        V2_COST,
+        V2_SEEDS,
+        m4b_judgment,
+        m4b_row_problem,
+        render_calibration_check,
+        render_m4b,
+    )
 
     if off is None or on is None or on_boot is None:
         raise SystemExit("--m4b-report needs --off-state, --on-state and --on-boot-state (--off-boot-state optional)")
@@ -129,7 +143,14 @@ def m4b_report(off: Path | None, on: Path | None, on_boot: Path | None, off_boot
     except (ValueError, KeyError, TypeError) as e:  # a doubled or foreign batch, or a row without its batch key
         raise SystemExit(f"--m4b-report: {e}") from e
     target = out or on.with_name(on.stem + ".m4b.md")
-    target.write_bytes(render_m4b(result).encode("utf-8"))
+    text = render_m4b(result)
+    if setup is not None:  # the M4 setup's calibration check: target z beside the measured z (not judged)
+        if not setup.exists():
+            raise SystemExit(f"{setup}: no such setup file")
+        check = render_calibration_check(cast(dict[str, object], json.loads(setup.read_text(encoding="utf-8"))))
+        if check:
+            text += "\n" + "\n".join(check) + "\n"
+    target.write_bytes(text.encode("utf-8"))
     print(json.dumps({"m4b": result.verdict, "waiting": list(result.waiting), "report": str(target)}))
     return 0
 
@@ -259,7 +280,7 @@ def main() -> int:
     )
 
     if a.m4b_report:  # ADR-070 decision 4: read the four runs, judge, write; nothing else of this tool runs
-        return m4b_report(a.off_state, a.on_state, a.on_boot_state, a.off_boot_state, a.report)
+        return m4b_report(a.off_state, a.on_state, a.on_boot_state, a.off_boot_state, a.report, a.setup)
 
     v2 = harness_v2_design(
         source=a.source, cost=a.cost, switch=a.switch, budget_probe=a.budget_probe, strength_zero=a.strength_zero
@@ -330,6 +351,7 @@ def main() -> int:
     from quant_research.strategy.space import build_point, space_of
     from quant_research.validator.funnel_power import (
         BUDGET_PROBE_S1,
+        CALIBRATION_CHECK_DRAWS,
         M1_KINDS,
         M1_N_RULE,
         M1_NULL_REPS,
@@ -358,6 +380,8 @@ def main() -> int:
         Key,
         RunKind,
         budget_probed,
+        calibration_check_record,
+        calibration_draws,
         closing_line,
         conditions,
         crash_level_of,
@@ -414,6 +438,7 @@ def main() -> int:
         median_quote_volume,
         parse_alpha,
         parse_null,
+        planted_z,
         probe_z,
         strength_zero,
         synthetic_panel,
@@ -746,12 +771,31 @@ def main() -> int:
                 z,
                 closes,
                 holdout_hours=HOLDOUT_DAYS,
-                draws=8,
+                draws=calibration_draws(v2),  # 8 for a v1 run (unchanged), 32 for a harness v2 run
                 seed=seed_of(a.seed, "calibration", key),
                 block_len=BLOCK_DAYS,
                 null=null_kind,  # ADR-071 decision 5: v2 recalibrates on its own source
             )
     setup["strengths"] = strengths
+    if v2 is not None:  # the calibration check (user decision 2026-12-06): the fitted strengths measured on fresh
+        # markets and written beside their targets. A record for the reports, never a gate.
+        checked = dict(cast(Mapping[str, object], setup.get("calibration_check", {})))
+        for alpha, z in dict.fromkeys((c.alpha, c.z) for c in wanted):
+            key = f"{alpha}:{z:g}"
+            if key not in checked:
+                mean, se = planted_z(
+                    parse_alpha(alpha),
+                    closes,
+                    strength=strengths[key],
+                    holdout_hours=HOLDOUT_DAYS,
+                    draws=CALIBRATION_CHECK_DRAWS,
+                    seed=seed_of(a.seed, "calibration-check", key),
+                    block_len=BLOCK_DAYS,
+                    null=null_kind,
+                    prefix_stable=m1k is not None and m1k.prefix_stable,
+                )
+                checked[key] = calibration_check_record(z, mean, se, CALIBRATION_CHECK_DRAWS)
+        setup["calibration_check"] = checked
     if a.strength_zero and "strength_zero" not in setup:  # M4-0 (ADR-071 decision 5): fixed with the setup
         setup["strength_zero"] = {
             alpha: strength_zero_record(
@@ -777,7 +821,10 @@ def main() -> int:
     except ValueError as e:
         raise SystemExit(f"{setup_path}: {e}") from e
     if a.strength_zero:  # M4-0 measures, prints and stops: no batch runs in this mode
-        print(json.dumps({"strength_zero": setup["strength_zero"], "setup": str(setup_path)}))
+        check = setup.get("calibration_check", {})
+        print(
+            json.dumps({"strength_zero": setup["strength_zero"], "calibration_check": check, "setup": str(setup_path)})
+        )
         return 0
 
     config = CampaignConfig(
