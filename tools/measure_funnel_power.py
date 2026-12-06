@@ -46,6 +46,7 @@ import tempfile
 import time
 import zlib
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -64,6 +65,23 @@ S1_COUNT, TOP_K, PROMOTE_RATE = 60, 5, 0.05  # the budget of campaign c2
 
 def month_ns(y: int, m: int) -> int:
     return int(datetime(y, m, 1, tzinfo=UTC).timestamp()) * 10**9
+
+
+MIN_DIAGNOSTIC_SYMBOLS = 20  # ADR-071 decision 7: another base span may hold fewer symbols, not too few
+
+
+def base_window(text: str | None) -> tuple[tuple[int, int], tuple[int, int]]:
+    """The base span (first month, month after the last): the registered one, or a diagnostic `YYYY-MM:YYYY-MM`
+    (ADR-071 decision 7; the second month is exclusive, as BASE_TO)."""
+    if text is None:
+        return BASE_FROM, BASE_TO
+    try:
+        first, last = (datetime.strptime(part, "%Y-%m") for part in text.split(":"))
+    except ValueError as e:
+        raise ValueError(f"--base-window must be YYYY-MM:YYYY-MM, got {text!r}") from e
+    if not first < last:
+        raise ValueError(f"--base-window: {text!r} is empty (the second month is exclusive)")
+    return (first.year, first.month), (last.year, last.month)
 
 
 def seed_of(*parts: object) -> int:
@@ -136,6 +154,15 @@ def main() -> int:
     ap.add_argument("--strength-zero", action="store_true", help="M4-0: the strength-0 oracle z, then stop")
     ap.add_argument("--switch", choices=("s1_exposure",), default=None, help="ADR-070 decision 1 switch on")
     ap.add_argument("--budget-probe", action="store_true", help="ADR-070 decision 3: S1 at twice the budget")
+    ap.add_argument("--probe", default=None, help="ADR-074: the fixed-spec probe of a family (low_vol), 4 nulls")
+    ap.add_argument("--repeat", action="store_true", help="ADR-072 decision 5: markets x search seeds, z 4")
+    ap.add_argument("--base-window", default=None, help="diagnostic base span YYYY-MM:YYYY-MM (ADR-071 decision 7)")
+    ap.add_argument("--m2-baseline", type=Path, default=None, help="rows of the baseline M2 (calibration feedback)")
+    ap.add_argument(
+        "--m2-tolerance",
+        default=None,
+        help="recovery drop,false-candidate rise,failed share,defect reach share (registered before the baseline M2)",
+    )
     ap.add_argument(
         "--lookahead-x2",
         action="store_true",
@@ -145,6 +172,16 @@ def main() -> int:
     a = ap.parse_args()
     if a.lookahead_x2 and a.m2 is None:
         ap.error("--lookahead-x2 extends an M2 run: add --m2")
+    if a.probe is not None and a.repeat:
+        ap.error("--probe and --repeat are different measurements")
+    if (a.probe is not None or a.repeat) and (a.m2 is not None or a.funnel is not None or a.m1 is None):
+        ap.error("--probe / --repeat run on the M1 harness: add --m1 m1a and drop --m2 / --funnel")
+    if a.base_window is not None and not a.trial:
+        ap.error("--base-window is a diagnostic (ADR-071 decision 7), never a registered run: add --trial")
+    try:
+        base_from, base_to = base_window(a.base_window)
+    except ValueError as e:
+        ap.error(str(e))
     if sum(x is not None for x in (a.m1, a.m2, a.funnel)) > 1:
         ap.error("--m1, --m2 and --funnel are different measurements")
     if a.m2 == "fast" and not a.trial:  # review L7: the fast set is a trial, never the registered M2
@@ -182,11 +219,11 @@ def main() -> int:
     from quant_research.backtest.costs import CostModel
     from quant_research.backtest.panel import Panel, PanelConfig, load_panel, slice_panel
     from quant_research.backtest.run import RunConfig, run_backtest
-    from quant_research.brain.calibration_set import PRECISE_SET, PROPOSED_SET
+    from quant_research.brain.calibration_set import PRECISE_SET, PROPOSED_SET, Tolerance
     from quant_research.catalog.bootstrap import bootstrap
     from quant_research.catalog.store import Catalog
     from quant_research.config import load_settings
-    from quant_research.data.access import PointInTime
+    from quant_research.data.access import PointInTime, SealViolationError
     from quant_research.research.ledger import TrialLedger
     from quant_research.research.store import ResearchStore
     from quant_research.search.bandit import BanditPrior, FamilyBandit
@@ -198,7 +235,7 @@ def main() -> int:
         run_campaign,
     )
     from quant_research.search.multiplicity import expected_max_sr
-    from quant_research.search.pipeline import point_from_json
+    from quant_research.search.pipeline import point_from_json, point_json
     from quant_research.strategy.ops import KLINES, MARK
     from quant_research.strategy.space import build_point, space_of
     from quant_research.validator.funnel_power import (
@@ -212,6 +249,14 @@ def main() -> int:
         NULL_REPS_REMEASURE,
         PAIRED_KINDS,
         PAIRED_NULL_REPS,
+        PROBE_MARGIN,
+        PROBE_REPS,
+        PROBE_SIZING,
+        PROBE_VARIANTS,
+        REPEAT_ALPHAS,
+        REPEAT_MARKETS,
+        REPEAT_SEEDS,
+        REPEAT_Z,
         REPS,
         S1_EXPOSURE_BAR,
         STRENGTH_ZERO_ALPHAS,
@@ -227,6 +272,7 @@ def main() -> int:
         criterion_conditions,
         defect_plan,
         funnel_columns,
+        grid_centre,
         holdout_tail,
         in_sample_sr_of,
         key_of,
@@ -237,6 +283,7 @@ def main() -> int:
         m1_report_problems,
         m1_run_kind,
         m1_variant,
+        m2_regression_lines,
         m2_report,
         m2_reps,
         market_alpha,
@@ -248,11 +295,14 @@ def main() -> int:
         paired_report_problems,
         paired_run_kind,
         paired_variant,
+        probe_summary,
         provenance_problem,
         render,
         render_m1,
         render_paired,
         render_remeasure,
+        repeat_cells,
+        repetition_summary,
         report_problems,
         row_of,
         run_kind,
@@ -272,6 +322,7 @@ def main() -> int:
         median_quote_volume,
         parse_alpha,
         parse_null,
+        probe_z,
         strength_zero,
         synthetic_panel,
     )
@@ -297,6 +348,16 @@ def main() -> int:
     state_path = a.state or root / "run" / "funnel-power.jsonl"
     setup_path = a.setup or state_path.with_suffix(".setup.json")
     rows = read_rows(state_path)
+    # the calibration feedback of an M2 run: both or neither (no default tolerance exists)
+    if (a.m2_baseline is None) != (a.m2_tolerance is None) or (a.m2_baseline is not None and a.m2 is None):
+        raise SystemExit("--m2-baseline and --m2-tolerance go together, with --m2")
+    baseline_rows = None if a.m2_baseline is None else read_rows(a.m2_baseline)
+    m2_tolerance = None
+    if a.m2_tolerance is not None:
+        try:
+            m2_tolerance = Tolerance(*(float(x) for x in str(a.m2_tolerance).split(",")))
+        except (TypeError, ValueError) as e:  # CalibrationError is a ValueError
+            raise SystemExit(f"--m2-tolerance needs four shares in [0, 1] (drop,rise,failed,reach): {e}") from e
     loaded_setup: dict[str, object] | None = None  # what the file held when this run started (None: no file)
     if setup_path.exists():
         loaded_setup = json.loads(setup_path.read_text(encoding="utf-8"))
@@ -410,7 +471,7 @@ def main() -> int:
         "warmup_days": WARMUP_DAYS,
         "holdout_days": HOLDOUT_DAYS,
         "block_days": BLOCK_DAYS,
-        "base": [list(BASE_FROM), list(BASE_TO)],
+        "base": [list(base_from), list(base_to)],
         "budget": [S1_COUNT, TOP_K, PROMOTE_RATE],
     }
     if a.funnel is not None:  # one setup for V0' and V1: the budget above is V0''s, V1 differs by its kind only
@@ -434,6 +495,8 @@ def main() -> int:
         }
     if v2 is not None:  # ADR-071 decision 6 / ADR-077 decision 8: a v2 setup names its source, clip, sign and cost
         design |= v2
+    if a.base_window is not None:  # ADR-071 decision 7: never read as a verdict
+        design["diagnostic"] = "base-window"
     if setup and setup.get("design") != design:
         raise SystemExit(
             f"{setup_path} was fixed with another design or seed: {setup.get('design')} != {design}; "
@@ -509,8 +572,8 @@ def main() -> int:
         return 0
 
     # ---- the base: daily bars of the symbols that have every month of the span (returns to resample)
-    months = [f"{y}-{m:02d}" for y in range(BASE_FROM[0], BASE_TO[0] + 1) for m in range(1, 13)]
-    months = [m for m in months if f"{BASE_FROM[0]}-{BASE_FROM[1]:02d}" <= m < f"{BASE_TO[0]}-{BASE_TO[1]:02d}"]
+    months = [f"{y}-{m:02d}" for y in range(base_from[0], base_to[0] + 1) for m in range(1, 13)]
+    months = [m for m in months if f"{base_from[0]}-{base_from[1]:02d}" <= m < f"{base_to[0]}-{base_to[1]:02d}"]
     uri = f"file:{(root / 'meta' / 'catalog.db').as_posix()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         pairs = conn.execute(
@@ -522,19 +585,22 @@ def main() -> int:
         per_symbol.setdefault(str(s), set()).add(str(m))
     complete = sorted(s for s, held in per_symbol.items() if held >= set(months))
     symbols = cast(list[str], setup.get("symbols")) or complete[:SYMBOLS]
-    if len(symbols) < SYMBOLS:
-        raise SystemExit(f"only {len(symbols)} symbols have every month of the base span; {SYMBOLS} are needed")
+    needed = SYMBOLS if a.base_window is None else MIN_DIAGNOSTIC_SYMBOLS  # a diagnostic span may hold fewer
+    if len(symbols) < needed:
+        raise SystemExit(f"only {len(symbols)} symbols have every month of the base span; {needed} are needed")
     catalog = Catalog.open(root / "meta" / "catalog.db")
     try:
         base = load_panel(
             PointInTime(catalog),
             root,
             symbols,
-            first_bar_ns=month_ns(*BASE_FROM),
-            last_bar_ns=month_ns(*BASE_TO) - DAY_NS,
+            first_bar_ns=month_ns(*base_from),
+            last_bar_ns=month_ns(*base_to) - DAY_NS,
             config=PanelConfig(DAY_NS),
             datasets=(KLINES, MARK),
         )
+    except SealViolationError as e:  # a --base-window outside the research windows: refused, nothing was read
+        raise SystemExit(f"the base span is not inside one research window (the holdout stays sealed): {e}") from e
     finally:
         catalog.close()
     closes = hourly_closes(base)[2]
@@ -642,6 +708,77 @@ def main() -> int:
         grid = sorted(set(panel.frame["decision_ns"].to_list()))
         return slice_panel(panel, int(grid[0]) + warm, int(grid[-1]) - DAY_NS, warmup_ns=warm)
 
+    if a.probe is not None:  # ADR-074: one fixed spec on four nulls, paired by replication; no search, no verdict
+        probe_reps = a.reps or PROBE_REPS
+        point = grid_centre(space_of(f"{a.probe}@1d/v5"), sizing=PROBE_SIZING)
+        probe_spec = build_point(space_of(point.family), point)
+        have = {(str(r.get("null")), int(cast(int, r["rep"]))) for r in rows if r.get("mode") == "probe"}
+        if len(have) != len(rows):
+            raise SystemExit(f"{state_path} holds rows of another run: the probe needs a --state of its own")
+        mine = (a.probe, point_json(point), a.seed)  # a resumed probe continues the same family, point and seed
+        if any((r.get("family"), r.get("point"), r.get("seed")) != mine for r in rows):
+            raise SystemExit(f"{state_path} holds a probe of another family, point or seed: use another --state")
+        probe_dir = Path(tempfile.mkdtemp(prefix="qr-funnel-probe-"))
+        probed = 0
+        took: list[float] = []
+        try:
+            for rep in range(probe_reps):
+                for probe_null in PROBE_VARIANTS:
+                    out_of_budget = a.max_batches is not None and probed >= a.max_batches
+                    if (probe_null, rep) in have or out_of_budget or time.monotonic() > deadline:
+                        continue
+                    t0 = time.perf_counter()
+                    probe_seed = seed_of(a.seed, "probe", rep)  # the same for the four variants: a pair
+                    hold = holdout(
+                        SyntheticSpec(
+                            block_len=BLOCK_DAYS,
+                            hours=WARMUP_DAYS + HOLDOUT_DAYS + 1,
+                            null=parse_null(probe_null),
+                            prefix_stable=True,
+                        ),
+                        probe_seed,
+                    )
+                    run_dir = probe_dir / f"{probe_null}-{rep}"
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    cat = Catalog.open(run_dir / "c.db")
+                    bootstrap(cat)
+                    store = ResearchStore.open(run_dir / "r.db")
+                    try:
+                        ledger = TrialLedger(store, env_id=ENV_ID, code_sha="funnel-power")
+                        res = probe_z(probe_spec, hold, cat, ledger, seed=probe_seed, calibration=cost_table)
+                    finally:
+                        store.close()
+                        cat.close()
+                        shutil.rmtree(run_dir, ignore_errors=True)
+                    seconds = round(time.perf_counter() - t0, 2)
+                    row: dict[str, object] = {
+                        "mode": "probe",
+                        "alpha": "none",
+                        "z": 0.0,
+                        "family": a.probe,
+                        "rep": rep,
+                        "null": probe_null,
+                        "seed": a.seed,
+                        "status": res.status,
+                        "probe_z": res.z,
+                        "days": res.days,
+                        "point": point_json(point),
+                        "seconds": seconds,
+                    }
+                    row = row | (variant or {}) | (v2_variant or {}) | provenance
+                    with state_path.open("a", encoding="utf-8", newline="\n") as f:
+                        f.write(json.dumps(row) + "\n")
+                    rows.append(row)
+                    have.add((probe_null, rep))
+                    took.append(seconds)
+                    probed += 1
+        finally:
+            shutil.rmtree(probe_dir, ignore_errors=True)
+        summary_line = probe_summary(rows, reps=probe_reps, margin=PROBE_MARGIN)
+        pace = round(sum(took) / len(took), 2) if took else None
+        print(json.dumps({"probe": summary_line, "ran": probed, "seconds_per_run": pace, "trial": a.trial}))
+        return 0
+
     groups: list[tuple[str, float, list[Condition]]] = []
     if a.null:
         nulls = null_conditions() if a.funnel is None else paired_null_conditions(cast(RunKind, a.funnel))
@@ -656,7 +793,13 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="qr-funnel-power-"))
 
     def replicate(
-        alpha: str, z: float, strength: float, rep: int, todo: list[Condition], defect: str | None = None
+        alpha: str,
+        z: float,
+        strength: float,
+        rep: int,
+        todo: list[Condition],
+        defect: str | None = None,
+        search: int | None = None,
     ) -> list[dict[str, object]]:
         """One replication of an (alpha, z) pair: its three markets, one batch per cell, the holdout verdict.
         `defect` (M2, T1 design §F.2-5): the planted defect's market plan (leak, research-only alpha, short
@@ -709,7 +852,8 @@ def main() -> int:
                 bar=expected_max_sr(n_bar, 1.0 / joined.shape[0]),
                 rule=rule,
             )
-        rep_dir = work / (f"{alpha}-{z:g}-{rep}" + ("" if defect is None else f"-{defect}"))
+        tail = ("" if defect is None else f"-{defect}") + ("" if search is None else f"-s{search}")
+        rep_dir = work / f"{alpha}-{z:g}-{rep}{tail}"
         rep_dir.mkdir(parents=True, exist_ok=True)
         cat = Catalog.open(rep_dir / "c.db")
         bootstrap(cat)
@@ -727,7 +871,8 @@ def main() -> int:
                     ledger=ledger,
                     catalog=cat,
                     panels=lambda c: markets[c.window],
-                    config=config,
+                    # ADR-072 decision 5: the same markets, another search seed
+                    config=config if search is None else replace(config, seed=seed_of(a.seed, "search", search)),
                     gate=lambda: (True, ""),
                     stop=lambda: False,
                     persist=lambda _s, _b: None,
@@ -838,6 +983,8 @@ def main() -> int:
                         [(status, m) for st, status, _tid, m in loaded if st == "S2"],
                         s3_point,
                     )
+                if search is not None:  # the same-market repetition: which search seed this row is
+                    funnel_cols = funnel_cols | {"search_seed": search}
                 sizing: str | None = None
                 if kind != "first" and summary.get("s3_trial_id") is not None:  # ADR-059: which sizing was judged
                     found = store.conn.execute(
@@ -903,6 +1050,40 @@ def main() -> int:
                     ran += len(new_rows)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+    if a.repeat:  # ADR-072 decision 5: the same markets under several search seeds, the representative cells, z 4
+        markets_n = a.reps or REPEAT_MARKETS
+        cells_of = repeat_cells()
+        repeated = {
+            (str(r["alpha"]), int(cast(int, r["rep"])), int(cast(int, r["search_seed"])))
+            for r in rows
+            if r.get("search_seed") is not None
+        }
+        if len(repeated) != len(rows):
+            raise SystemExit(f"{state_path} holds rows of another run: the repetition needs a --state of its own")
+        try:
+            for alpha in REPEAT_ALPHAS:
+                key = f"{alpha}:{REPEAT_Z:g}"
+                if key not in strengths:
+                    raise SystemExit(f"--repeat runs at z {REPEAT_Z:g}: add --z {REPEAT_Z:g}")
+                cond = Condition(alpha, REPEAT_Z, cells_of[alpha], "expressible")
+                for rep in range(markets_n):
+                    for k in range(REPEAT_SEEDS):
+                        out_of_budget = a.max_batches is not None and ran >= a.max_batches
+                        if (alpha, rep, k) in repeated or out_of_budget or time.monotonic() > deadline:
+                            continue
+                        new_rows = replicate(alpha, REPEAT_Z, strengths[key], rep, [cond], search=k)
+                        with state_path.open("a", encoding="utf-8", newline="\n") as f:
+                            for r in new_rows:
+                                f.write(json.dumps(r) + "\n")
+                        rows.extend(new_rows)
+                        spent.extend(float(cast(float, r["seconds"])) for r in new_rows)
+                        ran += len(new_rows)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        report_line = repetition_summary(rows, markets=markets_n, seeds=REPEAT_SEEDS)
+        pace = round(sum(spent) / len(spent), 2) if spent else None
+        print(json.dumps({"repeat": report_line, "ran": ran, "seconds_per_batch": pace, "trial": a.trial}))
+        return 0
     try:
         for alpha, z, cells in groups:
             strength = 0.0 if alpha == "none" else strengths[f"{alpha}:{z:g}"]
@@ -987,6 +1168,8 @@ def main() -> int:
             except ValueError as e:  # rows validated before ADR-076 decision 2 hold no stress numbers
                 line["report_waits_for"] = [f"M2 report: {e}"]
             else:
+                if baseline_rows is not None and m2_tolerance is not None:  # the calibration feedback
+                    text += "\n".join(m2_regression_lines(baseline_rows, rows, m2set.cases, m2_tolerance)) + "\n"
                 report.write_bytes(text.encode("utf-8"))
                 line["report"] = str(report)
     print(json.dumps(line))

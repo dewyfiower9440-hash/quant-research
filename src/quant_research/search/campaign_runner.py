@@ -387,6 +387,39 @@ def blocked_cells(state: CampaignState, prior: Mapping[str, int], config: Campai
     return frozenset(c.key for c in cells if area_of(c) in full)
 
 
+@dataclass(frozen=True, slots=True)
+class AreaUse:
+    """ADR-072 decision 3: what one closing area spent, for the exhausted / absent judgment (`brain.decisions`)."""
+
+    area: str
+    batches: int  # batches that judged something
+    budget: float | None  # B_f now (None: no measured N growth yet, or the budget is off)
+    r0_candidates: int
+    undetermined_share: float  # share of its batches that ended as `error` (the funnel could not judge them)
+
+
+def area_use(state: CampaignState, prior: Mapping[str, int], config: CampaignConfig) -> list[AreaUse]:
+    """Every area of the campaign's cells with what it spent so far, by area name."""
+    areas = sorted({area_of(c) for c in state.all_cells()})
+    budget = None
+    if config.family_budget is not None and config.n_cap is not None:
+        budget = area_budget(state.history, prior, n_cap=config.n_cap, factor=config.family_budget, areas=len(areas))
+    out: list[AreaUse] = []
+    for area in areas:
+        mine = [h for h in state.history if str(h["cause"]) not in NO_N and area_of(Cell.parse(str(h["cell"]))) == area]
+        errors = sum(1 for h in mine if str(h["cause"]) == "error")
+        out.append(
+            AreaUse(
+                area,
+                len(mine),
+                budget,
+                sum(1 for h in mine if str(h["cause"]) == "candidate"),
+                errors / len(mine) if mine else 0.0,
+            )
+        )
+    return out
+
+
 def pair_key(version: int, cell: Cell, window: str) -> str:
     """ADR-058 re-examination, decision 1: what the cell rule counts once, however often it is judged."""
     return f"v{version}|{cell.space}|top{cell.top_m}|{window}"

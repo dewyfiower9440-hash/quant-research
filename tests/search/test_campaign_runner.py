@@ -703,6 +703,27 @@ def test_an_area_budget_is_its_share_of_the_batches_the_cap_allows() -> None:
     assert area_budget(flat, prior, n_cap=1000, factor=1.5, areas=2) is None  # N has not grown
 
 
+def test_the_use_of_each_area_counts_its_batches_candidates_and_unjudged_share() -> None:
+    """ADR-072 decision 3 input: per area the batches that judged something, the R0 candidates, the share that
+    ended as `error`, and the budget (None while the budget is off)."""
+    from quant_research.search.campaign_runner import area_use
+
+    state = CampaignState.new("use", CELLS)
+    state.history = [
+        _judged_batch("momentum@1h|top30|w2"),
+        _judged_batch("momentum@1h|top30|w2") | {"cause": "error"},
+        _judged_batch("momentum@1h|top30|w2") | {"cause": "candidate"},
+        _judged_batch("momentum@1h|top30|w2"),
+        {"cell": "funding_carry@1h|top30|w2", "cause": "data_missing", "reward": 0.0, "summary": {}},
+    ]
+    off = {u.area: u for u in area_use(state, {"w2": 90}, CONFIG)}
+    assert (off["momentum"].batches, off["momentum"].r0_candidates, off["momentum"].undetermined_share) == (4, 1, 0.25)
+    assert off["momentum"].budget is None
+    assert (off["funding_carry"].batches, off["funding_carry"].undetermined_share) == (0, 0.0)
+    on = {u.area: u for u in area_use(state, {"w2": 90}, replace(CONFIG, n_cap=1000, family_budget=1.5))}
+    assert on["momentum"].budget == on["funding_carry"].budget == pytest.approx(1.5 * (4 + 904) / 2)
+
+
 def test_an_area_at_its_budget_is_not_picked_but_one_below_it_is() -> None:
     """ADR-072 decision 2 boundary: B - 1 batches keep the area, B batches block every cell of it (queued ones too);
     off by default."""

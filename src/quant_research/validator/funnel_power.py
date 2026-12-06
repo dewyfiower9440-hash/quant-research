@@ -18,9 +18,17 @@ from typing import Literal, cast
 import numpy as np
 import numpy.typing as npt
 
-from quant_research.brain.calibration_set import CalibrationCase, outcome_of, summarize
+from quant_research.brain.calibration_set import (
+    CalibrationCase,
+    CaseSummary,
+    Tolerance,
+    detect_regression,
+    outcome_of,
+    summarize,
+)
 from quant_research.brain.power_statement import icc_upper_exact
 from quant_research.search.multiplicity import psr, sharpe_stats
+from quant_research.strategy.space import Choice, Point, Space
 from quant_research.validator.null_pipeline import Alpha, StrengthZero, oracle_pnl, strength_zero_valid, wilson
 from quant_research.validator.verdict import DecisionRule, sr_test
 
@@ -1819,6 +1827,113 @@ def repetition_correlation(recovered: Sequence[Sequence[bool]]) -> RepetitionCor
     )
 
 
+# ---- the probe and the same-market repetition modes (t1impl2 step 13; ADR-074, ADR-072 decision 5)
+
+PROBE_SEED = 61  # ADR-074 decision 3
+PROBE_REPS = 444
+PROBE_MARGIN = 0.2  # ADR-074 decision 4: the equivalence margin in z
+PROBE_VARIANTS = ("bootstrap", "neutral", "block1", "blocksign")  # (i), (ii), (iii), (iv)
+PROBE_SIZING = "equal_capped"  # ADR-074 decision 2
+REPEAT_MARKETS = 43  # ADR-072 decision 5
+REPEAT_SEEDS = 5
+REPEAT_Z = 4.0
+REPEAT_ALPHAS = ("slow_reversion", "cross")
+RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is out of reach
+
+
+def grid_centre(space: Space, *, sizing: str | None = None) -> Point:
+    """The centre of a space's grid (user decision 2026-12-06, 6): on every axis the middle value, the LOWER of the
+    two middle ones when the count is even; `sizing` replaces the centre of the sizing axis (the probe's
+    `equal_capped`, ADR-074 decision 2). A point the space's constraint refuses is an error."""
+
+    def mid(values: Sequence[object]) -> object:
+        return values[(len(values) - 1) // 2]
+
+    params = {a.name: float(cast(float, mid(a.values()))) for a in space.params}
+    struct = {a.name: cast(Choice, mid(a.choices)) for a in space.struct}
+    if sizing is not None:
+        if sizing not in {str(c) for a in space.struct if a.name == "sizing" for c in a.choices}:
+            raise ValueError(f"{space.family} has no sizing {sizing!r}")
+        struct["sizing"] = sizing
+    if (why := space.violation(params)) is not None:
+        raise ValueError(f"the grid centre of {space.family} violates its constraint: {why}")
+    return Point.of(space.family, params, struct)
+
+
+def repeat_cells() -> dict[str, str]:
+    """ADR-072 decision 5: the representative cell of each repeated alpha = the family that expresses it."""
+    return {c.alpha: c.family for c in conditions((REPEAT_Z,)) if c.role == "expressible" and c.alpha in REPEAT_ALPHAS}
+
+
+def probe_summary(rows: Sequence[Mapping[str, object]], *, reps: int, margin: float) -> dict[str, object]:
+    """The probe's report (ADR-074 decision 4) once every variant has every replication: per variant the mean z,
+    its standard error and the two readings, and the registered finding. A failed or flat probe run (z None)
+    leaves the whole replication out of every variant (pairs stay pairs) and is counted."""
+    by: dict[str, dict[int, float | None]] = {v: {} for v in PROBE_VARIANTS}
+    for r in rows:
+        if r.get("mode") == "probe" and str(r.get("null")) in by:
+            z = r.get("probe_z")  # the row's "z" is the planted strength (0: a null market), as on every row
+            by[str(r.get("null"))][int(cast(int, r["rep"]))] = float(z) if isinstance(z, int | float) else None
+    missing = sum(1 for v in PROBE_VARIANTS for rep in range(reps) if rep not in by[v])
+    if missing:
+        return {"complete": False, "missing": missing}
+    kept = [rep for rep in range(reps) if all(by[v][rep] is not None for v in PROBE_VARIANTS)]
+    if len(kept) < 2:  # nothing to test (a smoke run, or every probe failed): say how many were dropped
+        return {
+            "complete": True,
+            "reps": reps,
+            "paired": len(kept),
+            "dropped": reps - len(kept),
+            "finding": None,
+            "why": "fewer than 2 complete pairs: no mean test",
+        }
+    tests = {v: mean_test([cast(float, by[v][rep]) for rep in kept], margin=margin) for v in PROBE_VARIANTS}
+    finding, why = probe_finding(*(tests[v] for v in PROBE_VARIANTS))
+    return {
+        "complete": True,
+        "reps": reps,
+        "paired": len(kept),
+        "dropped": reps - len(kept),
+        "variants": {
+            v: {"mean": t.mean, "se": t.se, "above_zero": t.above_zero, "equivalent_zero": t.equivalent_zero}
+            for v, t in tests.items()
+        },
+        "finding": finding,
+        "why": why,
+    }
+
+
+def repetition_summary(rows: Sequence[Mapping[str, object]], *, markets: int, seeds: int) -> dict[str, object]:
+    """The same-market repetition's report per alpha (ADR-072 decision 5): recovery = the validator passed the
+    batch; rho, the exact F upper bound, whether the bound is above the stop level (then an absence with power is
+    out of reach) and whether the bound may be used for that verdict at all (`RHO_UPPER_COVERAGE_OK`)."""
+    out: dict[str, object] = {}
+    for alpha in REPEAT_ALPHAS:
+        got = {
+            (int(cast(int, r["rep"])), int(cast(int, r["search_seed"]))): r.get("validated") is True
+            for r in rows
+            if r.get("alpha") == alpha and r.get("search_seed") is not None
+        }
+        missing = sum(1 for m in range(markets) for k in range(seeds) if (m, k) not in got)
+        if missing:
+            out[alpha] = {"complete": False, "missing": missing}
+            continue
+        r = repetition_correlation([[got[(m, k)] for k in range(seeds)] for m in range(markets)])
+        if r is None:
+            out[alpha] = {"complete": True, "rho": None, "note": "no recovery or all recovered: no estimate"}
+            continue
+        out[alpha] = {
+            "complete": True,
+            "rate": r.rate,
+            "rho": r.rho,
+            "upper": r.upper,
+            "method": r.method,
+            "above_stop": r.upper is not None and r.upper > RHO_UPPER_STOP,
+            "usable_for_absence": r.usable_for_absence,
+        }
+    return out
+
+
 # ---- M2 report (t1impl2 step 6): the calibration set's summary and ADR-076's two options from the recorded rows
 
 LagOption = Literal["A", "B", "A+B"]
@@ -2002,6 +2117,34 @@ def m2_report(
     planted = {c.id: (c.alpha, c.reps) for c in cases if c.kind == "planted"}
     table = lag_option_table(rows, planted, alpha_per_query=alpha_per_query)
     return render_m2(title, lines, table, alpha_per_query=alpha_per_query, lookahead_doubled=lookahead_doubled)
+
+
+def m2_regression_lines(
+    baseline_rows: Sequence[Mapping[str, object]],
+    rows: Sequence[Mapping[str, object]],
+    cases: Sequence[CalibrationCase],
+    tol: Tolerance,
+) -> list[str]:
+    """The calibration feedback (ADR-076's connection): this M2 run against a baseline run, case by case, with
+    `brain.calibration_set.detect_regression`. The tolerance and the baseline are the caller's (registered before
+    the baseline M2, user decision 2026-12-06, 6); the lines go under the M2 report."""
+    by_id = {c.id for c in cases}
+
+    def summary(some: Sequence[Mapping[str, object]]) -> dict[str, CaseSummary]:
+        return summarize(
+            cases,
+            [outcome_of(str(r.get("case")), int(cast(int, r["rep"])), r) for r in some if str(r.get("case")) in by_id],
+        )
+
+    report = detect_regression(summary(baseline_rows), summary(rows), tol)
+    detection = "-" if report.defect_detection is None else f"{report.defect_detection:.3f}"
+    lines = ["", "## 기준선 대비 (보정 환류)", ""]
+    lines += [f"- 판정: **{report.verdict}**, 결함 탐지율 {detection}, 판정 불가 비율 {report.undetermined_share:.3f}"]
+    lines += [f"- 거짓 후보 증가 경보: {'예' if report.false_candidates_rising else '아니오'}", ""]
+    lines += ["| 사례 | 판정 | 근거 |", "|---|---|---|"]
+    lines += [f"| {f.case_id} | {f.verdict} | {f.detail} |" for f in report.findings]
+    lines += [f"- {note}" for note in report.notes]
+    return lines
 
 
 def render_m2(

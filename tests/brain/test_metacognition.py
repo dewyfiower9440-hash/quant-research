@@ -1,5 +1,6 @@
 import dataclasses
 import inspect
+import math
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
@@ -382,6 +383,55 @@ def test_an_exhausted_entry_shows_in_the_ledger_diff_and_the_report_as_what_it_i
     assert "| A-0100 | 소진 | mean_reversion |" in text and "검정력 [8%, 90%], 27배치 (없음 결론 아님)" in text
     assert "추가" in "\n".join(rr.absence_lines(al.diff([], [entry()])))  # an absence with power: as before
     assert "new N budget" in "\n".join(rr.absence_lines(d))
+
+
+def test_a_campaign_tick_records_each_spent_area_once_with_its_power_interval() -> None:
+    """ADR-072 decision 3: budget spent, no R0 candidate, few undetermined batches -> one `exhausted` entry; an open
+    area, an undetermined one and one without a harness power are not recorded; a second tick adds nothing."""
+    from quant_research.brain.decisions import AreaEvidence, ExhaustRule
+
+    rule = ExhaustRule(max_undetermined_share=0.3, min_power=0.8, rho_bound_usable=False)
+    areas = {
+        "momentum": AreaEvidence(27, 27, 0, 0.1, 0.083, None),  # spent
+        "low_vol": AreaEvidence(20, 27, 0, 0.0, 0.083, None),  # budget left
+        "xs_reversal": AreaEvidence(27, 27, 0, 0.5, 0.083, None),  # too many undetermined batches
+        "models": AreaEvidence(27, 27, 0, 0.0, None, None),  # no harness power: not recorded
+        "breakout": AreaEvidence(27, 27, 1, 0.0, 0.083, None),  # it found a candidate
+    }
+
+    def tick(ledger: list[al.Entry]) -> list[al.Entry]:
+        return al.record_exhausted(
+            ledger, areas, rule, strength_z=4.0, holdout_days=700, tested="c3", recorded=date(2026, 12, 6), versions=V1
+        )
+
+    first = tick([entry()])
+    added = [e for e in first if e.status == "exhausted"]
+    assert [(e.scope, e.id, e.k_batches, e.power_lower) for e in added] == [("momentum", "X-0002", 27, 0.083)]
+    assert added[0].power_upper == pytest.approx(1 - (1 - 0.083) ** 27) and first[0] == entry()
+    assert tick(first) == first  # the entry stands: nothing is added twice
+    reopened = al.reopen_for_new_budget(first, "ADR-0xx N 1500")
+    assert [e.scope for e in tick(reopened) if e.status == "exhausted"] == ["momentum"]  # reopened, spent again
+
+    # review of step 14: the budget grows with the measured N growth, so a recorded area can open again (or find a
+    # candidate); its entry is then reopened with the reason, never left saying "exhausted"
+    areas["momentum"] = AreaEvidence(27, 40, 0, 0.1, 0.083, None)
+    grown = tick(first)
+    was = next(e for e in grown if e.scope == "momentum")
+    assert was.status == "reopened" and was.reopen_reason.startswith("open: 27 of 40")
+    areas["momentum"] = AreaEvidence(40, 40, 1, 0.1, 0.083, None)
+    assert next(e for e in tick(first) if e.scope == "momentum").reopen_reason.startswith("open: 1 R0 candidates")
+
+    # re-review: the ledger file is shared by every campaign. Another campaign's first tick (nothing spent yet)
+    # must leave this campaign's standing entry alone, and later records its own exhaustion next to it
+    def other(evidence: AreaEvidence) -> list[al.Entry]:
+        return al.record_exhausted(
+            first, {"momentum": evidence}, rule, strength_z=4.0, holdout_days=700, tested="c4",
+            recorded=date(2026, 12, 20), versions=V1,
+        )  # fmt: skip
+
+    assert other(AreaEvidence(0, math.inf, 0, 0.0, 0.083, None)) == first
+    both = [e for e in other(AreaEvidence(30, 30, 0, 0.0, 0.083, None)) if e.scope == "momentum"]
+    assert [(e.tested, e.status) for e in both] == [("c3", "exhausted"), ("c4", "exhausted")]
 
 
 def test_bad_ledger_files_are_refused() -> None:

@@ -11,25 +11,32 @@ import numpy as np
 import pytest
 
 from quant_research.validator.funnel_power import (
+    PROBE_MARGIN,
+    PROBE_VARIANTS,
     LagOptionTable,
     MeanTest,
     NullCount,
     budget_probed,
     choose_lag_option,
     funnel_columns,
+    grid_centre,
     harness_v2_design,
     harness_v2_variant,
     lag_option_pass,
     lag_option_table,
     lookahead_doubled_in,
     lookahead_x2_problem,
+    m2_regression_lines,
     m2_report,
     m2_reps,
     mean_test,
     null_count,
     probe_finding,
+    probe_summary,
     render_m2,
+    repeat_cells,
     repetition_correlation,
+    repetition_summary,
     spearman_rho,
     strength_zero_problem,
     stricter_null,
@@ -442,3 +449,109 @@ def test_the_m2_report_of_a_run_parses_its_rows_with_the_calibration_sets_own_su
     assert lookahead_x2_problem(extended, cases, alpha_per_query=ALPHA_K) is None  # a doubled run may continue
     again = m2_report(extended, cases, title="M2", alpha_per_query=ALPHA_K)  # no flag: the rows say it was doubled
     assert "**B**" in again and "extend_lookahead" not in again
+
+
+def test_the_grid_centre_takes_the_lower_middle_of_every_axis_and_the_probes_sizing() -> None:
+    """User decision 2026-12-06 (6): the probe point is the centre of the low_vol v5 grid with equal_capped."""
+    from quant_research.strategy.space import space_of
+
+    space = space_of("low_vol@1d/v5")
+    point = grid_centre(space, sizing="equal_capped")
+    assert point.family == "low_vol@1d/v5"
+    assert point.params_dict() == {"quantile": 0.75, "window": 48.0}  # 8 quantiles: the lower middle; 3 windows
+    assert point.struct_dict() == {
+        "band": 200,
+        "rebalance": 3,
+        "side": "long_short",
+        "sizing": "equal_capped",
+        "smooth": 3,
+        "time_stop": 5,
+        "universe_n": 50,
+    }
+    assert grid_centre(space).struct_dict()["sizing"] == "portfolio_vol_target:40"  # the axis's own centre
+    with pytest.raises(ValueError, match="no sizing"):
+        grid_centre(space, sizing="kelly")
+    assert repeat_cells() == {"slow_reversion": "mean_reversion", "cross": "low_vol"}
+
+
+def _probe_rows(z_of: Mapping[str, list[float | None]]) -> list[dict[str, object]]:
+    return [
+        {"mode": "probe", "null": v, "rep": rep, "probe_z": z, "z": 0.0}
+        for v, zs in z_of.items()
+        for rep, z in enumerate(zs)
+    ]
+
+
+def test_the_probe_summary_waits_for_every_pair_and_drops_a_replication_with_a_failed_variant() -> None:
+    """ADR-074 decision 3: the four variants are paired by replication; a failed run takes its whole replication
+    out, so the means compare the same markets."""
+    full = {v: [0.5, 0.7, None if v == "block1" else 0.6, 0.4] for v in PROBE_VARIANTS}
+    s = probe_summary(_probe_rows(full), reps=4, margin=PROBE_MARGIN)
+    assert s["complete"] is True and (s["paired"], s["dropped"]) == (3, 1)
+    variants = cast(dict[str, dict[str, object]], s["variants"])
+    assert variants["bootstrap"]["mean"] == pytest.approx((0.5 + 0.7 + 0.4) / 3)
+    assert s["finding"] in ("H5", "between_blocks", "directionless", "not_reproduced", "unexplained")
+    short: dict[str, list[float | None]] = {v: [0.5, 0.7] for v in PROBE_VARIANTS}
+    assert probe_summary(_probe_rows(short), reps=4, margin=PROBE_MARGIN) == {"complete": False, "missing": 8}
+    # review of step 13: fewer than 2 complete pairs (a smoke run, or every probe failed) is reported, not a crash
+    smoke = probe_summary(_probe_rows({v: [0.5] for v in PROBE_VARIANTS}), reps=1, margin=PROBE_MARGIN)
+    assert (smoke["paired"], smoke["dropped"], smoke["finding"]) == (1, 0, None)
+    failed: dict[str, list[float | None]] = {v: [None, None, None] for v in PROBE_VARIANTS}
+    dead = probe_summary(_probe_rows(failed), reps=3, margin=PROBE_MARGIN)
+    assert (dead["complete"], dead["paired"], dead["dropped"], dead["finding"]) == (True, 0, 3, None)
+
+
+def test_a_probe_row_can_be_resumed_under_the_runs_own_variant_checks() -> None:
+    """Review of step 13: a probe row carries the run's variant keys (so a restarted run's `variant_problem` accepts
+    it) and names its null under `null`, not under the key the run variant uses."""
+    from quant_research.validator.funnel_power import variant_problem
+
+    run_variant: dict[str, object] = {"space_version": 5, "n_rule": "raw", "trial": True}
+    row: dict[str, object] = {"mode": "probe", "alpha": "none", "z": 0.0, "family": "low_vol", "rep": 0}
+    row |= {"null": "neutral", "probe_z": 0.3, "seed": 61} | run_variant
+    assert variant_problem([row], "trial", run_variant) is None
+    assert variant_problem([{k: v for k, v in row.items() if k not in run_variant}], "trial", run_variant) is not None
+
+
+def test_the_repetition_summary_reads_recoveries_per_market_and_search_seed() -> None:
+    """ADR-072 decision 5: recovery = the validator passed; the bound is reported with the stop level 0.15 and with
+    whether it may be used for an absence with power (it may not: its coverage is unconfirmed)."""
+
+    def rows(alpha: str, table: list[list[bool]]) -> list[dict[str, object]]:
+        return [
+            {"alpha": alpha, "rep": m, "search_seed": k, "validated": hit}
+            for m, row in enumerate(table)
+            for k, hit in enumerate(row)
+        ]
+
+    stuck = [[m % 3 == 0] * 5 for m in range(43)]  # a market recovers under every seed or under none
+    quiet = [[False] * 5 for _ in range(43)]
+    s = repetition_summary([*rows("slow_reversion", stuck), *rows("cross", quiet)], markets=43, seeds=5)
+    slow = cast(dict[str, object], s["slow_reversion"])
+    assert slow["rho"] == pytest.approx(1.0) and slow["upper"] == 1.0 and slow["above_stop"] is True
+    assert slow["usable_for_absence"] is False and slow["method"] == "icc1-exact-F"
+    assert cast(dict[str, object], s["cross"])["rho"] is None  # no recovery at all: no estimate
+    partial = repetition_summary(rows("slow_reversion", stuck[:40]), markets=43, seeds=5)
+    assert partial["slow_reversion"] == {"complete": False, "missing": 15}
+    assert partial["cross"] == {"complete": False, "missing": 215}
+
+
+def test_the_calibration_feedback_compares_an_m2_run_with_its_baseline_case_by_case() -> None:
+    """ADR-076's connection: M2 rows -> summarize -> detect_regression. A planted case whose recovery fell from
+    20/20 to 5/20 is a regression under a tolerance of 0.2; the same rows against themselves pass."""
+    from quant_research.brain.calibration_set import CalibrationCase, ChangeKind, Tolerance
+
+    on: frozenset[ChangeKind] = frozenset({"code"})
+    cases = [CalibrationCase("slow", "slow_reversion", 4.0, "mean_reversion", "expressible", 20, on)]
+
+    def run(hits: int) -> list[dict[str, object]]:
+        return [
+            _m2("slow", rep < hits, (0.09, 0.09), (0.001, 0.001)) | {"rep": rep, "stages": {"candidate": True}}
+            for rep in range(20)
+        ]
+
+    tol = Tolerance(0.2, 0.1, 0.25, 0.5)
+    same = "\n".join(m2_regression_lines(run(20), run(20), cases, tol))
+    worse = "\n".join(m2_regression_lines(run(20), run(5), cases, tol))
+    assert "판정: **pass**" in same and "| slow | pass |" in same
+    assert "판정: **regression**" in worse and "| slow | regression |" in worse

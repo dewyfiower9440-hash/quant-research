@@ -17,7 +17,8 @@ from datetime import date
 from pathlib import Path
 from typing import Literal, cast
 
-from quant_research.brain.power_statement import AggregatePower, PowerStatement, z_to_daily_sr
+from quant_research.brain.decisions import AreaEvidence, ExhaustRule, area_state
+from quant_research.brain.power_statement import AggregatePower, PowerStatement, aggregate_power, z_to_daily_sr
 
 ScopeKind = Literal["hypothesis", "family", "dataset", "cell"]
 # ADR-072 decision 3: `exhausted` = the area's budget is spent with no R0 candidate; NOT an absence conclusion (its
@@ -171,6 +172,55 @@ def reopen_for_new_budget(ledger: Sequence[Entry], budget: str) -> list[Entry]:
 def exhausted(ledger: Sequence[Entry], scope: str) -> list[Entry]:
     """Exhausted entries that still stand for a scope (not absences: see `standing`)."""
     return [e for e in ledger if e.scope == scope and e.status == "exhausted"]
+
+
+def record_exhausted(
+    ledger: Sequence[Entry],
+    areas: Mapping[str, AreaEvidence],
+    rule: ExhaustRule,
+    *,
+    strength_z: float,
+    holdout_days: int,
+    tested: str,
+    recorded: date,
+    versions: Versions,
+) -> list[Entry]:
+    """ADR-072 decision 3 at the end of a campaign tick: every area that `area_state` calls `exhausted` gets one
+    entry (id `X-nnnn`), unless one already stands for it. An area without a per-batch power (`p_lower` None) is
+    not recorded: an exhausted entry always carries its power interval. Nothing else is written (an absence with
+    power needs a usable rho bound, `ExhaustRule.rho_bound_usable`).
+    An entry that stands for an area which is no longer exhausted (its budget grew with the measured N growth, or
+    it produced an R0 candidate) is marked `reopened` with the reason first: the ledger never says "exhausted" of
+    an area the campaign still runs."""
+    out: list[Entry] = []
+    for e in ledger:
+        mine = e.status == "exhausted" and e.tested == tested and e.versions == versions  # this campaign's own
+        evidence = areas.get(e.scope) if mine else None
+        state, why = ("exhausted", "") if evidence is None else area_state(evidence, rule)
+        out.append(e if state == "exhausted" else replace(e, status="reopened", reopen_reason=f"{state}: {why}"))
+    taken = {e.id for e in out}
+    for name, evidence in sorted(areas.items()):
+        standing_here = any(e.tested == tested and e.versions == versions for e in exhausted(out, name))
+        if evidence.p_lower is None or standing_here or area_state(evidence, rule)[0] != "exhausted":
+            continue
+        n = len(out) + 1
+        while f"X-{n:04d}" in taken:
+            n += 1
+        entry = exhausted_entry(
+            f"X-{n:04d}",
+            name,
+            scope_kind="family",
+            tested=tested,
+            k_batches=evidence.batches,
+            strength_z=strength_z,
+            holdout_days=holdout_days,
+            power=aggregate_power(evidence.p_lower, evidence.batches, evidence.rho_upper),
+            recorded=recorded,
+            versions=versions,
+        )
+        out.append(entry)
+        taken.add(entry.id)
+    return out
 
 
 def standing(ledger: Sequence[Entry], scope: str) -> list[Entry]:

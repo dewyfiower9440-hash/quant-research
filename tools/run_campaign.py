@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import math
 import os
 import re
 import sys
@@ -64,6 +65,24 @@ def run_id(text: str) -> str:
     return text
 
 
+HOLDOUT_DAYS = 700  # H_hist, the holdout the harness's z refers to (tools/measure_funnel_power.py)
+MAX_UNDETERMINED_SHARE = 0.3  # ADR-072 decision 3
+MIN_ABSENCE_POWER = 0.8  # ADR-072 decision 3
+
+
+def parse_recovery(text: str | None) -> tuple[int, int] | None:
+    """`found/planted` of the harness's z 4 recovery (ADR-072 decision 3), e.g. `30/258`."""
+    if text is None:
+        return None
+    try:
+        found, planted = (int(part) for part in text.split("/"))
+    except ValueError as e:
+        raise ValueError(f"--harness-recovery must be found/planted, got {text!r}") from e
+    if not 0 < found <= planted:  # 0 found: a Wilson lower bound of 0, no power to state
+        raise ValueError(f"--harness-recovery: 0 < found <= planted, got {text!r}")
+    return found, planted
+
+
 def md(value: object) -> str:
     """A Markdown table cell: cell keys contain '|'."""
     return str(value).replace("|", "\\|")
@@ -73,7 +92,7 @@ def resumable(saved: Mapping[str, object], given: Mapping[str, object], first_gr
     """A resume must keep what defines the batches (max_pulls, config) and the grid mode. A preregistered campaign
     may resume after families were added (they enter through the groups, ADR-049), so its saved grid only has to lie
     inside the current group G1; a state saved before grid modes existed (c1) counts as a cli grid that equals G1."""
-    if any(saved.get(k) != given[k] for k in ("max_pulls", "config")):
+    if any(saved.get(k) != given.get(k) for k in ("max_pulls", "config", "cost")):  # cost: absent = the priors
         return False
     mode = saved.get("grid_mode", "cli")
     keys = set(first_group)
@@ -109,7 +128,25 @@ def main() -> int:
     # 4 threads ran c1 into the 2 GB gate (B9); without the flag an inherited POLARS_MAX_THREADS wins, else 2
     ap.add_argument("--polars-threads", type=int, default=None)
     ap.add_argument("--log-file", type=Path, default=None, help="append stdout and stderr here (pythonw has none)")
+    # ADR-072 / ADR-070 / ADR-077 (t1impl2): all off by default, so c1 / c2 resume and run as before
+    ap.add_argument("--n-cap", type=int, default=None, help="ADR-072: no batch whose pooled N would pass this")
+    ap.add_argument("--family-budget", type=float, default=None, help="ADR-072: the area budget factor (1.5)")
+    ap.add_argument("--min-s1-exposure", type=float, default=0.0, help="ADR-070: the S1 exposure bar (0.05; 0 off)")
+    ap.add_argument("--cost-calibration", default=None, help="ADR-077: the cost table id for S2 / S3 / cross")
+    ap.add_argument("--s1-calibrated", action="store_true", help="ADR-077 decision 9: S1 round trips from the table")
+    ap.add_argument(
+        "--harness-recovery",
+        default=None,
+        help="ADR-072 decision 3: found/planted at z 4 of the harness at this N (e.g. 30/258); with it, an area "
+        "whose budget is spent is written to the absence ledger as exhausted",
+    )
     a = ap.parse_args()
+    if a.s1_calibrated and a.cost_calibration is None:
+        ap.error("--s1-calibrated reads the table of --cost-calibration")
+    try:
+        recovery = parse_recovery(a.harness_recovery)
+    except ValueError as e:
+        ap.error(str(e))
     if a.polars_threads is not None:  # before Polars is imported
         os.environ["POLARS_MAX_THREADS"] = str(a.polars_threads)
     else:
@@ -123,6 +160,11 @@ def main() -> int:
     from quant_research.adapters.jobhost import write_json
     from quant_research.backtest.panel import Panel, PanelConfig
     from quant_research.backtest.panel_store import DEFAULT_DATASETS, PanelStore, Window, load_universe_panel
+    from quant_research.brain.absence_ledger import Versions, record_exhausted
+    from quant_research.brain.absence_ledger import load as load_ledger
+    from quant_research.brain.absence_ledger import save as save_ledger
+    from quant_research.brain.decisions import AreaEvidence, ExhaustRule
+    from quant_research.brain.power_statement import wilson_interval
     from quant_research.bulk.tiers import parse_state, unready_datasets, usable_datasets, visible_coverage
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
     from quant_research.capture.run import git_sha, repo_root
@@ -146,6 +188,7 @@ def main() -> int:
         CampaignConfig,
         Rounds,
         SplitRule,
+        area_use,
         earlier_histories,
         judged_s3_counts,
         pooled_power,
@@ -155,7 +198,12 @@ def main() -> int:
     )
     from quant_research.search.pipeline import panel_datasets
     from quant_research.strategy.templates import ALL_FAMILIES, base_family
-    from quant_research.validator.process import submit_campaign_candidates
+    from quant_research.validator.funnel_power import HARNESS_V2, REPEAT_Z, RHO_UPPER_COVERAGE_OK
+    from quant_research.validator.process import (
+        ValidatorError,
+        load_validator_calibration,
+        submit_campaign_candidates,
+    )
     from quant_research.validator.verdict import DecisionRule
 
     root = load_settings().data_root
@@ -173,9 +221,33 @@ def main() -> int:
     else:
         grid = [Cell(f, tf, m, w) for w in a.windows for tf in a.timeframes for m in a.top_m for f in families]
         groups = [grid]
-    config = CampaignConfig(
-        seed=a.seed, s1_count=a.s1_count, top_k=a.top_k, max_batches=a.max_batches, space_version=a.space_version
-    )
+    try:
+        config = CampaignConfig(
+            seed=a.seed,
+            s1_count=a.s1_count,
+            top_k=a.top_k,
+            max_batches=a.max_batches,
+            space_version=a.space_version,
+            n_cap=a.n_cap,
+            family_budget=a.family_budget,
+            min_s1_exposure=a.min_s1_exposure,
+        )
+    except ValueError as e:
+        ap.error(str(e))
+    cost_table = None
+    if a.cost_calibration is not None:  # before the lock and any database: a missing table is a refusal
+        try:
+            cost_table = load_validator_calibration(root, a.cost_calibration)
+        except ValidatorError as e:
+            print(json.dumps({"refused": str(e)}))
+            return 3
+    ledger_path = root / "run" / "absence-ledger.json"
+    if recovery is not None and config.family_budget is not None:  # an unreadable ledger: refused before any batch
+        try:
+            load_ledger(ledger_path)
+        except (ValueError, OSError) as e:
+            print(json.dumps({"refused": f"absence ledger {ledger_path.name}: {type(e).__name__}: {e}"}))
+            return 3
     split_rule = SplitRule.of(a.space_version)
     settings: dict[str, object] = {
         "grid": [c.key for c in grid],
@@ -183,6 +255,8 @@ def main() -> int:
         "max_pulls": a.max_pulls,
         "config": config.identity(),
     }
+    if cost_table is not None:  # the costs define the evaluations: a resume must keep them (absent = the priors)
+        settings["cost"] = {"calibration": cost_table.version_id, "s1_calibrated": bool(a.s1_calibrated)}
     if state_path.exists():
         saved = json.loads(state_path.read_text(encoding="utf-8"))
         state = CampaignState.from_json(saved["state"])
@@ -330,10 +404,61 @@ def main() -> int:
             out_of_time=out_of_time,
             rounds=rounds,
             prior_s3=prior_s3,
+            calibration=cost_table,
+            s1_calibrated=bool(a.s1_calibrated),
         )
+        # ADR-072 decision 3: an area whose budget is spent with no R0 candidate goes to the absence ledger as
+        # `exhausted` (with its power interval; needs the harness recovery at this N). Never an absence: the rho
+        # bound's coverage is not confirmed (RHO_UPPER_COVERAGE_OK), so `rho_bound_usable` is that constant.
         # v2.3 step 9 (B10): new candidates go to the validator outbox at the end of every tick (research.lock held)
         sent = submit_campaign_candidates(research, state.history, rule=DecisionRule(), now_ns=time.time_ns())
         print(json.dumps({"validator_submitted": sent.submitted, "validator_skipped": sent.skipped}))
+        # After the submission, and never fatal (review): a ledger problem must not cost the tick its report.
+        if recovery is not None and config.family_budget is not None:
+            found_z4, planted_z4 = recovery
+            lower = wilson_interval(found_z4, planted_z4)
+            evidence = {
+                u.area: AreaEvidence(
+                    u.batches,
+                    u.budget if u.budget is not None else math.inf,
+                    u.r0_candidates,
+                    u.undetermined_share,
+                    None if lower is None else lower[0],
+                    None,
+                )
+                for u in area_use(state, prior_s3, config)
+            }
+            try:
+                before = load_ledger(ledger_path)
+                after = record_exhausted(
+                    before,
+                    evidence,
+                    ExhaustRule(
+                        max_undetermined_share=MAX_UNDETERMINED_SHARE,
+                        min_power=MIN_ABSENCE_POWER,
+                        rho_bound_usable=RHO_UPPER_COVERAGE_OK,
+                    ),
+                    strength_z=REPEAT_Z,
+                    holdout_days=HOLDOUT_DAYS,
+                    tested=f"campaign {a.run_id}, space v{a.space_version}, pooled N cap {config.n_cap}",
+                    recorded=datetime.now(UTC).date(),
+                    # no data versions: an entry written here reopens on a harness or space change, a new N budget
+                    # or its area opening again, NOT on a data change (open item, ADR-072 decision 6)
+                    versions=Versions({}, f"harness-v{HARNESS_V2}", f"v{a.space_version}"),
+                )
+                if after != before:
+                    save_ledger(after, ledger_path)
+                changed = [e for e, b in zip(after, before, strict=False) if e != b]
+                print(
+                    json.dumps(
+                        {
+                            "exhausted_recorded": [e.scope for e in after[len(before) :]],
+                            "exhausted_reopened": [e.scope for e in changed],
+                        }
+                    )
+                )
+            except (ValueError, OSError) as e:  # LedgerError and a JSON error are ValueErrors
+                print(json.dumps({"exhausted_error": f"{type(e).__name__}: {e}"}))
     finally:
         research.close()
         catalog.close()
