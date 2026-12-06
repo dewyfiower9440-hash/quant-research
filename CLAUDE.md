@@ -99,9 +99,10 @@ Stack: Python (uv)
   open); row fields `verdict_detail`, `v2` and the funnel fields; M2 report `m2_report` (ADR-076 options A / B);
   S1 exposure proxy and `min_s1_exposure`; `CampaignConfig.n_cap` / `family_budget`; `brain` `exhausted` entries,
   `aggregate_power`, `switch_power`, `area_state`, `direction_change`. Registered 2026-12-06 (settings v2 hash
-  `abb55d3b…`, `digest_v2()`; seeds M4 62, M2 re-run 63, probe 61; cost `cost-cal-v1:ecb38effb8f1`): only those runs
-  go without `--trial`. Tool modes `--probe`, `--repeat`, `--base-window`, `--lookahead-x2`, `--m2-baseline`;
-  `tools/run_campaign.py` `--n-cap` / `--family-budget` / `--cost-calibration` / `--harness-recovery` (exhausted
+  `5a44b345…`, `digest_v2()`; seeds M4 62, M2 re-run 63, probe 64; cost `cost-cal-v1:ecb38effb8f1`): only those runs
+  go without `--trial`. Tool modes `--probe`, `--repeat`, `--base-window`, `--lookahead-x2`, `--m2-baseline`,
+  `--m4b-pairs` (z 4 rule cells to 129 replications, 258 pairs), `--m4b-report` (`m4b_judgment`); no trial with a registered
+  seed (56..64), trials use seed 9; `tools/run_campaign.py` `--n-cap` / `--family-budget` / `--cost-calibration` / `--harness-recovery` (exhausted
   areas go to `run/absence-ledger.json`). The rho_rep bound (exact F) is reported, never used for an absence with
   power (`RHO_UPPER_COVERAGE_OK`). Run order and the M4-0 command: `docs/operations.md` §24
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,

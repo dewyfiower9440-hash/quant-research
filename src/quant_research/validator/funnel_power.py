@@ -26,7 +26,7 @@ from quant_research.brain.calibration_set import (
     outcome_of,
     summarize,
 )
-from quant_research.brain.power_statement import icc_upper_exact
+from quant_research.brain.power_statement import NULL_RATES, icc_upper_exact, noninferiority_power, null_gate_pass
 from quant_research.search.multiplicity import psr, sharpe_stats
 from quant_research.strategy.space import Choice, Point, Space
 from quant_research.validator.null_pipeline import Alpha, StrengthZero, oracle_pnl, strength_zero_valid, wilson
@@ -1658,9 +1658,17 @@ def funnel_columns(
     points: list[dict[str, object]] = []
     for status, m in s2:
         gross = _finite_of(m, "gross_exposure")
-        points.append({"point": m.get("point"), "sr": _finite_of(m, "sr_daily"), "gross": gross, "status": status})
         sid = m.get("s1_trial_id")
         proxy = proxy_of.get(sid) if isinstance(sid, int) else None
+        points.append(  # `proxy`: the point's S1 exposure proxy, for ADR-070 condition (d) over all points (M4b)
+            {
+                "point": m.get("point"),
+                "sr": _finite_of(m, "sr_daily"),
+                "gross": gross,
+                "status": status,
+                "proxy": proxy,
+            }
+        )
         if proxy is not None and gross is not None:
             pairs.append((proxy, gross))
     q = None
@@ -1830,7 +1838,10 @@ def repetition_correlation(recovered: Sequence[Sequence[bool]]) -> RepetitionCor
 
 # ---- the probe and the same-market repetition modes (t1impl2 step 13; ADR-074, ADR-072 decision 5)
 
-PROBE_SEED = 61  # ADR-074 decision 3
+# ADR-074 decision 3 registered seed 61. Replaced by 64 (user decision 2026-12-06, addendum 2): the first 3
+# replications of seed 61 were looked at in a trial run before the registration, so a seed never used anywhere
+# (registered seeds 56..63, trials 9) takes its place, whatever those 3 values were.
+PROBE_SEED = 64
 PROBE_REPS = 444
 PROBE_MARGIN = 0.2  # ADR-074 decision 4: the equivalence margin in z
 PROBE_VARIANTS = ("bootstrap", "neutral", "block1", "blocksign")  # (i), (ii), (iii), (iv)
@@ -1859,7 +1870,7 @@ def v2_registered_problem(
 ) -> str | None:
     """Why a harness v2 command line is not one of the registered runs (None: it is). Registered: the D4-1 cost
     table; the registered base span; seed 62 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
-    the M2 re-run, 61 and the registered 444 replications for the probe; the probe ignores `--source` (it runs its
+    the M2 re-run, 64 and the registered 444 replications for the probe; the probe ignores `--source` (it runs its
     four nulls), every other run names its null with `--source`. Anything else needs `--trial`."""
     problems: list[str] = []
     if cost != V2_COST:
@@ -2220,4 +2231,302 @@ def render_m2(
         lines.append(f"| {alpha} | {n} | {c['current']} | {c['A']} | {c['B']} | {c['A+B']} | {loss_a} | {loss_b} |")
     lines += ["", f"- 등록된 선택 규칙(ADR-076 결정 4)의 결과: **{choice}** ({why})"]
     lines += ["- 이 표는 계산이다. 안의 선택과 검증기 적용은 result-verifier 재계산 뒤 별도 단계에서 한다."]
+    return "\n".join(lines) + "\n"
+
+
+# ---- M4b: the S1 exposure switch, off against on (ADR-070 decision 4; registered before the measurement)
+
+M4B_JUDGED_Z = 4.0  # (c) is judged at z 4; z 3 is reported only
+M4B_REPORT_Z = 3.0
+# user decision 2026-12-06 (ADR-075): the z 4 rule cells run 3 x 43 replications in both runs, 2 cells x 129 = 258
+# pairs (the pair count of ADR-070's power table); only the replication count grows, no judged number changes
+M4B_REPS = 3 * M1_REPS
+M4B_SPARSE_FAMILY = "mean_reversion"
+M4B_SPARSE_MAX = 3  # (a): at most 3 of the first 43 mean_reversion batches are unexposed (ADR-070's 3 / 43)
+M4B_NULL_MAX = (3, 1)  # (b): false candidates, false final passes of the 888 null batches (ADR-068 decision 2)
+M4B_MARGIN = 0.05  # (c): the one-sided 95 % lower bound of the paired recovery difference >= -margin
+M4B_PROXY_RHO = 0.5  # (d): rank correlation of the S1 proxy with S2's gross exposure
+M4B_KEEP = (0.6, 0.8)  # the KEEP assumptions of the power table (ADR-070)
+M4B_DIFFS = (-0.05, -0.02, 0.0, 0.05)  # the true differences of the report's power table
+
+M4bVerdict = Literal["adopt", "reject", "waiting"]
+
+
+def is_model_row(row: Mapping[str, object]) -> bool:
+    """A model cell (combo, ridge): the switch never applies there (user decision 2026-12-06, 5)."""
+    return str(row.get("family")) in MODEL_CELLS
+
+
+def m4b_unexposed(row: Mapping[str, object]) -> bool:
+    """Condition (a) (user decision 2026-12-06, an addendum to ADR-070's wording): the batch never reached an
+    exposure that can be judged. It ended `sparse`, or no point finished S2 at all: with the switch on, a batch
+    whose S1 points all miss the bar sends nothing to S2 and is labelled `no_signal` (`campaign.classify` checks
+    that first), which would meet a count of the `sparse` label without any improvement."""
+    points = cast(Sequence[Mapping[str, object]], row.get("s2_points") or [])
+    return row.get("cause") == "sparse" or not any(p.get("status") == "done" for p in points)
+
+
+def paired_wald(off: Sequence[bool], on: Sequence[bool]) -> tuple[float, float, float]:
+    """(mean difference on - off, its standard error, the one-sided 95 % lower bound) of paired outcomes."""
+    if len(off) != len(on) or len(off) < 2:
+        raise ValueError("a paired comparison needs the same >= 2 pairs on both sides")
+    d = np.asarray(on, dtype=np.float64) - np.asarray(off, dtype=np.float64)
+    mean = float(d.mean())
+    se = float(d.std(ddof=1)) / math.sqrt(d.shape[0])
+    return mean, se, mean - Z90 * se
+
+
+def m4b_pair_keys(reps: int = M4B_REPS) -> list[Key]:
+    """The judged pairs: the rule cells of the criterion alphas at z 4, every replication (2 x 129 = 258)."""
+    cells = [c for c in paired_conditions("v0p", (M4B_JUDGED_Z,)) if c.family not in MODEL_CELLS]
+    return [(c.alpha, c.z, c.family, rep) for c in cells for rep in range(reps)]
+
+
+def m4b_null_keys(null_reps: int = M1_NULL_REPS) -> list[Key]:
+    """The null gate's batches: the four V0' null families x 222 = 888."""
+    return [(c.alpha, c.z, c.family, rep) for c in paired_null_conditions("v0p") for rep in range(null_reps)]
+
+
+def m4b_allowed_keys(*, reps: int, base_reps: int, null_reps: int) -> set[Key]:
+    """Every batch an M4b state file may hold: the judged pairs, the nulls, and the m1a signal cells at the base
+    replication count (z 3 and the model cells are reported, never judged)."""
+    signal = paired_conditions("v0p", M1_KINDS["m1a"].zs)
+    base = {(c.alpha, c.z, c.family, rep) for c in signal for rep in range(base_reps)}
+    return base | set(m4b_pair_keys(reps)) | set(m4b_null_keys(null_reps))
+
+
+def m4b_row_problem(
+    row: Mapping[str, object], *, source: str, switch: str | None, digest: str, seed: int, cost: str
+) -> str | None:
+    """Why a row is not of the registered M4b run its file is given as (None: it is): a registered (non-trial) m1a
+    row under the registered v2 settings hash, on the registered seed and cost table, of the named null source and
+    switch state, at the registered S1 budget (a budget-probe row is a diagnostic)."""
+    if row.get("trial") is True:
+        return "a trial row"
+    if row.get("m1") != "m1a":
+        return f"m1 {row.get('m1')!r}, not 'm1a'"
+    if row.get("settings_digest") != digest:
+        return f"settings hash {row.get('settings_digest')!r}, not the registered {digest}"
+    if row.get("seed") != seed:
+        return f"seed {row.get('seed')!r}, not the registered {seed}"
+    v2 = row.get("v2")
+    if not isinstance(v2, Mapping):
+        return "no harness v2 variant"
+    variant = cast(Mapping[str, object], v2)
+    want = {"source": SOURCE_NAMES[source], "switch": switch, "cost": cost, "s1_count": None}
+    for name, value in want.items():
+        if variant.get(name) != value:
+            return f"v2.{name} {variant.get(name)!r}, not {value!r}"
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class M4bResult:
+    verdict: M4bVerdict
+    waiting: tuple[str, ...]  # what the registered design still lacks (then nothing is judged)
+    conditions: Mapping[str, Mapping[str, object]]  # "a".."d": {"ok": bool, ...numbers}
+    report_only: Mapping[str, object]  # z 3, the off run's nulls, the model cells, the causes behind (a)
+
+
+def _keyed(name: str, rows: Sequence[Mapping[str, object]], allowed: set[Key]) -> dict[Key, Mapping[str, object]]:
+    """The rows of one state file by batch. A batch written twice or one outside the design is an error, never a
+    silent overwrite: the file is not the run it is given as (CLAUDE.md Gotcha 2026-11-26)."""
+    out: dict[Key, Mapping[str, object]] = {}
+    doubled = 0
+    for r in rows:
+        k = key_of(r)
+        doubled += k in out
+        out[k] = r
+    extra = sorted(set(out) - allowed)
+    if doubled or extra:
+        first = f" (first: {extra[0]})" if extra else ""
+        raise ValueError(f"{name}: {doubled} batches are there more than once, {len(extra)} outside the design{first}")
+    return out
+
+
+def _m4b_hits(rows: Mapping[Key, Mapping[str, object]], keys: Sequence[Key]) -> list[bool]:
+    return [rows[k].get("validated") is True for k in keys]
+
+
+def _both(a: Mapping[Key, object], b: Mapping[Key, object], z: float, *, model: bool) -> list[Key]:
+    """The signal batches both runs hold at strength z, rule or model cells (for the reported counts)."""
+    return sorted(k for k in set(a) & set(b) if k[0] != "none" and k[1] == z and (k[2] in MODEL_CELLS) is model)
+
+
+def m4b_judgment(
+    off: Sequence[Mapping[str, object]],
+    on: Sequence[Mapping[str, object]],
+    on_boot: Sequence[Mapping[str, object]],
+    off_boot: Sequence[Mapping[str, object]] | None = None,
+    *,
+    reps: int = M4B_REPS,
+    base_reps: int = M1_REPS,
+    null_reps: int = M1_NULL_REPS,
+) -> M4bResult:
+    """ADR-070 decision 4, as registered before M4b. `off` / `on`: the neutral runs without / with the switch (the
+    same seed and setup, so the same markets); `on_boot`: the switched run's bootstrap null (ADR-071 decision 4:
+    both nulls, the stricter side); `off_boot` is reported only. The switch acts on rule cells only, so (a), (c)
+    and (d) read rule cells; the model cells are reported apart. The null gate (b) keeps its registered 888 batches
+    (4 families x 222), model families included.
+    (a) of the switched run's first 43 mean_reversion batches at z 4, those that never reached a judgeable
+        exposure (`m4b_unexposed`) <= 3;
+    (b) the switched run's false candidates <= 3 and false final passes <= 1 under BOTH nulls;
+    (c) z 4 recovery over the 258 pairs (2 rule cells x 129 replications): the one-sided 95 % lower bound of
+        (on - off) >= -0.05 (paired Wald); z 3 is reported;
+    (d) over the S2 points of the off run's 258 judged batches, rank correlation of the S1 proxy with S2's gross
+        exposure >= 0.5.
+    All four -> adopt; any miss -> reject; a judged batch missing -> waiting (nothing judged). A batch written twice
+    or outside the design raises ValueError."""
+    allowed = m4b_allowed_keys(reps=reps, base_reps=base_reps, null_reps=null_reps)
+    off_by, on_by = _keyed("off", off, allowed), _keyed("on", on, allowed)
+    boot_by = _keyed("on-boot", on_boot, allowed)
+    off_boot_by = None if off_boot is None else _keyed("off-boot", off_boot, allowed)
+    pairs, nulls = m4b_pair_keys(reps), m4b_null_keys(null_reps)
+    waiting: list[str] = []
+    for name, have, wanted, what in (
+        ("off", off_by, pairs, f"z {M4B_JUDGED_Z:g} rule-cell batches"),
+        ("on", on_by, pairs, f"z {M4B_JUDGED_Z:g} rule-cell batches"),
+        ("on", on_by, nulls, "neutral null batches"),
+        ("on-boot", boot_by, nulls, "bootstrap null batches"),
+    ):
+        if missing := len(set(wanted) - set(have)):
+            waiting.append(f"{name}: {missing} of {len(wanted)} {what} are missing")
+    sparse_keys = [k for k in pairs if k[2] == M4B_SPARSE_FAMILY and k[3] < base_reps]
+    model, z3 = _both(off_by, on_by, M4B_JUDGED_Z, model=True), _both(off_by, on_by, M4B_REPORT_Z, model=False)
+
+    def gate(rows: Mapping[Key, Mapping[str, object]] | None, name: str) -> list[int] | None:
+        if rows is None:
+            return None
+        count = null_count(name, list(rows.values()))
+        return [count.candidates, count.passes]
+
+    def causes(rows: Mapping[Key, Mapping[str, object]]) -> dict[str, int]:
+        found = [str(rows[k].get("cause")) for k in sparse_keys if k in rows]
+        return {c: found.count(c) for c in sorted(set(found))}
+
+    report: dict[str, object] = {
+        "model_cells_z4": {
+            "pairs": len(model),
+            "off": sum(_m4b_hits(off_by, model)),
+            "on": sum(_m4b_hits(on_by, model)),
+        },
+        "z3": {"pairs": len(z3), "off": sum(_m4b_hits(off_by, z3)), "on": sum(_m4b_hits(on_by, z3))},
+        "off_nulls": {"neutral": gate(off_by, "neutral"), "bootstrap": gate(off_boot_by, "bootstrap")},
+        # the causes of the (a) batches in both runs: a switched batch whose points all miss the bar sends nothing
+        # to S2 and ends `no_signal`, not `sparse`
+        "sparse_family_causes": {"off": causes(off_by), "on": causes(on_by)},
+    }
+    if waiting:
+        return M4bResult("waiting", tuple(waiting), {}, report)
+    points = [
+        (float(cast(float, p["proxy"])), float(cast(float, p["gross"])))
+        for k in pairs
+        for p in cast(Sequence[Mapping[str, object]], off_by[k].get("s2_points") or [])
+        if isinstance(p.get("proxy"), int | float) and isinstance(p.get("gross"), int | float)
+    ]
+    sparse = sum(1 for k in sparse_keys if m4b_unexposed(on_by[k]))
+    neutral, boot = null_count("neutral", list(on_by.values())), null_count("bootstrap", list(boot_by.values()))
+    strict = stricter_null([boot, neutral])
+    off_hits, on_hits = _m4b_hits(off_by, pairs), _m4b_hits(on_by, pairs)
+    mean, se, lower = paired_wald(off_hits, on_hits)
+    rho = spearman_rho([p for p, _ in points], [g for _, g in points])
+    conditions: dict[str, Mapping[str, object]] = {
+        "a": {"ok": sparse <= M4B_SPARSE_MAX, "sparse": sparse, "of": len(sparse_keys)},
+        "b": {
+            "ok": strict.candidates <= M4B_NULL_MAX[0] and strict.passes <= M4B_NULL_MAX[1],
+            "candidates": strict.candidates,
+            "passes": strict.passes,
+            "neutral": [neutral.candidates, neutral.passes],
+            "bootstrap": [boot.candidates, boot.passes],
+        },
+        "c": {
+            "ok": lower >= -M4B_MARGIN,
+            "pairs": len(pairs),
+            "off": sum(off_hits),
+            "on": sum(on_hits),
+            "difference": mean,
+            "se": se,
+            "lower": lower,
+        },
+        "d": {"ok": rho is not None and rho >= M4B_PROXY_RHO, "rho": rho, "points": len(points)},
+    }
+    adopt = all(bool(c["ok"]) for c in conditions.values())
+    return M4bResult("adopt" if adopt else "reject", (), conditions, report | {"s2_points": len(points)})
+
+
+def keep_feasible(base: float, new: float, keep: float) -> bool:
+    """Whether the paired model of ADR-070 / ADR-075 can hold the new arm's rate `new` with KEEP: with a high base
+    rate the baseline failures are too few to supply the new arm's other successes, and a simulated "difference"
+    would be another one than asked for."""
+    if not (0.0 <= base < 1.0 and 0.0 <= new <= 1.0):
+        return False
+    if base == 0.0:  # nothing to keep: every success of the new arm comes from the baseline failures
+        return True
+    return (new - base * min(keep, new / base)) / (1.0 - base) <= 1.0
+
+
+def m4b_power_table(*, pairs: int, base: float, sims: int = 2000, seed: int = 0) -> list[list[float | None]]:
+    """P((c) passes | true difference) per KEEP assumption (rows) and true difference of `M4B_DIFFS` (columns);
+    None where the KEEP assumption cannot hold that difference at this base rate."""
+    return [
+        [
+            noninferiority_power(n=pairs, base=base, diff=d, keep=keep, margin=M4B_MARGIN, sims=sims, seed=seed)
+            if keep_feasible(base, base + d, keep)
+            else None
+            for d in M4B_DIFFS
+        ]
+        for keep in M4B_KEEP
+    ]
+
+
+def render_m4b(result: M4bResult, *, sims: int = 2000, seed: int = 0) -> str:
+    """The M4b report: the verdict, the four conditions with their numbers, what is reported only, and the power
+    of the judgment (ADR-075 decision 1: the non-inferiority pass probability by true difference under both KEEP
+    assumptions, and the null gate's pass probability by true false-candidate rate)."""
+    words = {"adopt": "채택", "reject": "기각", "waiting": "대기"}
+    lines = ["# M4b: S1 노출 스위치 끔/켬 짝 비교 (ADR-070 결정 4)", "", f"- 판정: **{words[result.verdict]}**"]
+    if result.waiting:
+        lines += ["- 등록 설계가 다 차지 않아 판정하지 않는다:", *(f"  - {w}" for w in result.waiting)]
+    else:
+        a, b, c, d = (result.conditions[k] for k in "abcd")
+
+        def mark(cond: Mapping[str, object]) -> str:
+            return "충족" if cond["ok"] else "미달"
+
+        rho = d["rho"]
+        lines += [
+            "",
+            "| 조건 | 값 | 기준 | 결과 |",
+            "|---|---|---|---|",
+            f"| (a) mean_reversion sparse(켬, z 4, 앞 {a['of']}배치) | {a['sparse']} / {a['of']} "
+            f"| ≤ {M4B_SPARSE_MAX} | {mark(a)} |",
+            f"| (b) 귀무 거짓 후보 / 최종 통과(켬, 두 귀무 중 큰 값) | {b['candidates']} / {b['passes']} "
+            f"| ≤ {M4B_NULL_MAX[0]} / ≤ {M4B_NULL_MAX[1]} | {mark(b)} |",
+            f"| (c) z 4 회수 차이(켬 - 끔)의 단측 95% 하한 | {cast(float, c['lower']):+.4f} "
+            f"(차이 {cast(float, c['difference']):+.4f}, 켬 {c['on']} / 끔 {c['off']} / 짝 {c['pairs']}) "
+            f"| ≥ -{M4B_MARGIN} | {mark(c)} |",
+            f"| (d) S1 대리값과 S2 총노출의 순위 상관(끔, z 4 규칙 셀의 점 {d['points']}개) "
+            f"| {'-' if rho is None else f'{cast(float, rho):.3f}'} | ≥ {M4B_PROXY_RHO} | {mark(d)} |",
+            "",
+            f"- (b)의 귀무별 값(거짓 후보, 최종 통과): neutral {b['neutral']}, bootstrap {b['bootstrap']}",
+        ]
+        pairs = int(cast(int, c["pairs"]))
+        base = int(cast(int, c["off"])) / pairs
+        lines += ["", "## 이 판정의 검정력 (ADR-075, 짝 이진 모의)", ""]
+        lines += [f"- (c) 짝 {pairs}개, 끔 회수율 {base:.3f}에서 진짜 차이별 통과 확률:"]
+        lines += ["", "| 진짜 차이 | " + " | ".join(f"{x:+g}" for x in M4B_DIFFS) + " |", "|---|---|---|---|---|"]
+        table = m4b_power_table(pairs=pairs, base=base, sims=sims, seed=seed)
+        for keep, row in zip(M4B_KEEP, table, strict=True):
+            lines.append(f"| KEEP {keep} | " + " | ".join("-" if p is None else f"{p:.2f}" for p in row) + " |")
+        lines += ["", "- `-`: 그 끔 회수율에서는 KEEP 가정으로 그 차이를 만들 수 없다(가정 불가, 계산하지 않음)."]
+        lines += ["- 통과 확률이 0.8 미만인 칸에서는 기각이 스위치의 유해를 뜻하지 않는다(검정력 부족)."]
+        gate = [null_gate_pass(r, allowed=M4B_NULL_MAX[0], batches=888) for r in NULL_RATES]
+        lines += ["- (b) 거짓 후보 관문(888 중 ≤ 3)의 통과 확률, 진짜 율 " + " / ".join(f"{r:g}" for r in NULL_RATES)]
+        lines += ["  : " + " / ".join(f"{p:.3f}" for p in gate) + " (귀무 하나 기준, 두 귀무를 모두 넘어야 한다)"]
+    r = result.report_only
+    lines += ["", "## 보고만 하는 값 (판정에 쓰지 않는다)", ""]
+    lines += [f"- z 3 회수(규칙 셀): {r['z3']}", f"- 모델 셀 z 4 회수(스위치 미적용): {r['model_cells_z4']}"]
+    lines += [f"- 끔 실행의 귀무(거짓 후보, 최종 통과): {r['off_nulls']}"]
+    lines += [f"- (a) 배치의 원인 분포(끔 / 켬): {r['sparse_family_causes']}"]
+    lines += ["", "- 이 표는 계산이다. 채택 여부는 result-verifier 재계산 뒤 ADR로 기록한다."]
     return "\n".join(lines) + "\n"

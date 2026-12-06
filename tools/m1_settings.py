@@ -107,6 +107,16 @@ def settings_v2() -> dict[str, object]:
         LAG_STRESSES,
         LAG_TIE,
         LOOKAHEAD_EXTENSION,
+        M1_REPS,
+        M4B_JUDGED_Z,
+        M4B_KEEP,
+        M4B_MARGIN,
+        M4B_NULL_MAX,
+        M4B_PROXY_RHO,
+        M4B_REPORT_Z,
+        M4B_REPS,
+        M4B_SPARSE_FAMILY,
+        M4B_SPARSE_MAX,
         PROBE_MARGIN,
         PROBE_REPS,
         PROBE_SIZING,
@@ -124,6 +134,7 @@ def settings_v2() -> dict[str, object]:
         V2_COST,
         V2_SEEDS,
         grid_centre,
+        m4b_pair_keys,
         repeat_cells,
     )
     from quant_research.validator.null_pipeline import STRENGTH_ZERO_LIMIT, WINSOR
@@ -133,7 +144,7 @@ def settings_v2() -> dict[str, object]:
     return {
         "v1": digest(),  # the M1 / M2 settings the v2 runs still read (cells, the calibration set)
         "harness": HARNESS_V2,
-        "seeds": dict(V2_SEEDS),  # user decision 2026-12-06: M4 62, the M2 re-run 63; the probe 61 (ADR-074)
+        "seeds": dict(V2_SEEDS),  # user decision 2026-12-06: M4 62, the M2 re-run 63; the probe 64 (it replaced 61)
         "source": {  # ADR-071
             "name": SOURCE_NAMES["neutral"],
             "winsor": WINSOR,
@@ -151,11 +162,27 @@ def settings_v2() -> dict[str, object]:
         "s1_exposure": {  # ADR-070
             "bar": S1_EXPOSURE_BAR,
             "budget_probe": {"s1_count": BUDGET_PROBE_S1, "every": BUDGET_PROBE_EVERY},
+            # ADR-070 decision 4 as `m4b_judgment` computes it (user decision 2026-12-06: rule cells only; the model
+            # cells are reported apart; the null gate keeps its 888 batches under both nulls, the larger of each)
             "adoption": {
-                "sparse_max": [3, 43],
-                "noninferiority_margin": 0.05,
-                "z": 4.0,
-                "proxy_rank_correlation_min": 0.5,
+                # (c) and (d) read the 258 judged batches: the z 4 rule cells x 129 replications (ADR-075)
+                "pairs": {"reps": M4B_REPS, "count": len(m4b_pair_keys()), "z": M4B_JUDGED_Z},
+                "sparse": {
+                    "family": M4B_SPARSE_FAMILY,
+                    "max": M4B_SPARSE_MAX,
+                    "of": M1_REPS,  # the first 43 replications
+                    "z": M4B_JUDGED_Z,
+                    "counted": "cause sparse, or no point finished S2",
+                },
+                "null_max": {"candidates": M4B_NULL_MAX[0], "final": M4B_NULL_MAX[1], "nulls": "both, the larger"},
+                "noninferiority": {"margin": M4B_MARGIN, "z": M4B_JUDGED_Z, "bound": "paired Wald, one-sided 95 %"},
+                "reported_z": M4B_REPORT_Z,
+                "proxy_rank_correlation": {
+                    "min": M4B_PROXY_RHO,
+                    "over": "the S2 points of the off run's judged batches",
+                },
+                "cells": "rule cells only; model cells reported apart",
+                "keep_assumptions": list(M4B_KEEP),
             },
         },
         "closing": {  # ADR-072

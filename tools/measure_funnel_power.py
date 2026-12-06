@@ -84,6 +84,52 @@ def base_window(text: str | None) -> tuple[tuple[int, int], tuple[int, int]]:
     return (first.year, first.month), (last.year, last.month)
 
 
+def m4b_report(off: Path | None, on: Path | None, on_boot: Path | None, off_boot: Path | None, out: Path | None) -> int:
+    """`--m4b-report`: the M4b judgment (ADR-070 decision 4) from finished state files. Each file must hold one
+    harness variant, and the four must be what their names say (neutral without / with the switch, bootstrap with /
+    without it): a wrong file would judge another comparison. Every row is checked (`m4b_row_problem`: no trial
+    row, m1a, the registered v2 settings hash, seed, cost table and S1 budget, the named source and switch); one
+    row that differs, a batch written twice or one outside the design refuses the judgment."""
+    from quant_research.validator.funnel_power import V2_COST, V2_SEEDS, m4b_judgment, m4b_row_problem, render_m4b
+
+    if off is None or on is None or on_boot is None:
+        raise SystemExit("--m4b-report needs --off-state, --on-state and --on-boot-state (--off-boot-state optional)")
+    digest = settings_digest(v2=True)
+
+    def rows_of(path: Path, source: str, switch: str | None) -> list[dict[str, object]]:
+        if not path.exists():
+            raise SystemExit(f"{path}: no such state file")
+        text = path.read_text(encoding="utf-8")
+        rows = [cast(dict[str, object], json.loads(line)) for line in text.splitlines() if line.strip()]
+        problems = [
+            why
+            for r in rows
+            if (
+                why := m4b_row_problem(
+                    r, source=source, switch=switch, digest=digest, seed=V2_SEEDS["m4"], cost=V2_COST
+                )
+            )
+            is not None
+        ]
+        if problems:
+            raise SystemExit(f"{path}: {len(problems)} of {len(rows)} rows are not of that run (first: {problems[0]})")
+        return rows
+
+    try:
+        result = m4b_judgment(
+            rows_of(off, "neutral", None),
+            rows_of(on, "neutral", "s1_exposure"),
+            rows_of(on_boot, "bootstrap", "s1_exposure"),
+            None if off_boot is None else rows_of(off_boot, "bootstrap", None),
+        )
+    except (ValueError, KeyError, TypeError) as e:  # a doubled or foreign batch, or a row without its batch key
+        raise SystemExit(f"--m4b-report: {e}") from e
+    target = out or on.with_name(on.stem + ".m4b.md")
+    target.write_bytes(render_m4b(result).encode("utf-8"))
+    print(json.dumps({"m4b": result.verdict, "waiting": list(result.waiting), "report": str(target)}))
+    return 0
+
+
 def seed_of(*parts: object) -> int:
     return zlib.crc32("|".join(str(p) for p in parts).encode("utf-8")) % (2**31)
 
@@ -158,6 +204,13 @@ def main() -> int:
     ap.add_argument("--probe", default=None, help="ADR-074: the fixed-spec probe of a family (low_vol), 4 nulls")
     ap.add_argument("--repeat", action="store_true", help="ADR-072 decision 5: markets x search seeds, z 4")
     ap.add_argument("--base-window", default=None, help="diagnostic base span YYYY-MM:YYYY-MM (ADR-071 decision 7)")
+    # M4b (ADR-070 decision 4): a report from four finished state files, nothing is run
+    ap.add_argument("--m4b-report", action="store_true", help="judge the S1 exposure switch off against on")
+    ap.add_argument("--m4b-pairs", action="store_true", help="M4b: the z 4 rule cells up to 129 replications")
+    ap.add_argument("--off-state", type=Path, default=None, help="M4b: the neutral run without the switch")
+    ap.add_argument("--on-state", type=Path, default=None, help="M4b: the neutral run with the switch")
+    ap.add_argument("--on-boot-state", type=Path, default=None, help="M4b: the switched run's bootstrap null")
+    ap.add_argument("--off-boot-state", type=Path, default=None, help="M4b: the bootstrap null without the switch")
     ap.add_argument("--m2-baseline", type=Path, default=None, help="rows of the baseline M2 (calibration feedback)")
     ap.add_argument(
         "--m2-tolerance",
@@ -201,6 +254,9 @@ def main() -> int:
         v2_variant_problem,
     )
 
+    if a.m4b_report:  # ADR-070 decision 4: read the four runs, judge, write; nothing else of this tool runs
+        return m4b_report(a.off_state, a.on_state, a.on_boot_state, a.off_boot_state, a.report)
+
     v2 = harness_v2_design(
         source=a.source, cost=a.cost, switch=a.switch, budget_probe=a.budget_probe, strength_zero=a.strength_zero
     )
@@ -220,6 +276,16 @@ def main() -> int:
     v2_seed = V2_SEEDS["probe" if a.probe is not None else "m2" if a.m2 is not None else "m4"]
     if v2 is not None and (a.funnel is not None or a.report_only):
         ap.error("the harness v2 options go with an M1 / M2 run, not with --funnel or --report-only")
+    if a.m4b_pairs:  # user decision 2026-12-06: 258 pairs for (c), by more replications of the judged batches only
+        alone = a.m1 == "m1a" and a.source == "neutral" and not (a.null or a.budget_probe or a.strength_zero)
+        if (
+            not alone
+            or a.reps is not None
+            or a.probe is not None
+            or a.repeat
+            or [x.strip() for x in a.z.split(",")] != ["4"]
+        ):
+            ap.error("--m4b-pairs goes with --m1 m1a --source neutral --z 4 only (no --null, --reps or another mode)")
     if a.budget_probe and (a.null or a.m2 is not None):  # ADR-070 decision 3: M1-style signal replications only
         ap.error("--budget-probe re-runs signal replications only: drop --null / --m2")
     if a.strength_zero and a.source != "neutral":  # ADR-071 decision 5: the check of the neutral source
@@ -266,6 +332,8 @@ def main() -> int:
         M1_REPS,
         M1_SPACE_VERSION,
         M2_SEED,
+        M4B_REPS,
+        MODEL_CELLS,
         NULL_REPS_REMEASURE,
         PAIRED_KINDS,
         PAIRED_NULL_REPS,
@@ -471,6 +539,8 @@ def main() -> int:
     if (m1k is not None or m2set is not None) and not a.report_only:
         digest = settings_digest(v2=is_v2)
         provenance = {"code_sha": code_sha(Path(__file__).resolve().parents[1]), "settings_digest": digest}
+        if is_v2:  # a v2 row names its seed: the M4b report pairs two files only when both ran the same markets
+            provenance["seed"] = seed
         if (why := provenance_problem(rows, str(provenance["settings_digest"]))) is not None:
             raise SystemExit(f"{state_path}: {why}; use another --state")
     mixed = None if a.report_only else v2_variant_problem(rows, v2_variant)  # one harness variant per state file
@@ -482,6 +552,8 @@ def main() -> int:
         null_reps = PAIRED_NULL_REPS
     if m1k is not None:  # T1 design §F.1 / §B.3: 43 signal and 222 null replications (a trial may give its own)
         reps, null_reps = a.reps or M1_REPS, a.null_reps or M1_NULL_REPS
+    if a.m4b_pairs:  # the z 4 rule cells up to 129 replications (the first 43 are the run's own, already there)
+        reps = M4B_REPS
     # ADR-062 decision 1: V1 sends every S0-passing candidate to S2 (as a model cell always does)
     top_k, promote_rate = (S1_COUNT, 1.0) if a.funnel == "v1" else (TOP_K, PROMOTE_RATE)
     # outside the repository while the measurement runs: a rewritten tracked file would void the gate evidence.
@@ -658,6 +730,8 @@ def main() -> int:
         wanted = paired_conditions(cast(RunKind, a.funnel), zs)
     if m1k is not None:  # the V0' cells of ADR-062 (model cells included, improvement 3)
         wanted = paired_conditions("v0p", zs)
+    if a.m4b_pairs:  # the judged pairs only: the switch never acts on a model cell
+        wanted = [c for c in wanted if c.family not in MODEL_CELLS]
     if m2set is not None:  # every planted (alpha, z) of the set (slow_reversion z 6 also serves the overfit)
         wanted = [Condition(c.alpha, c.z, c.family, c.role) for c in m2set.cases if c.alpha != "none"]
     for alpha, z in dict.fromkeys((c.alpha, c.z) for c in wanted):

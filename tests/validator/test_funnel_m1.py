@@ -367,7 +367,9 @@ def test_the_registered_m1_settings_still_hash_to_the_adr_value() -> None:
     assert tool["digest"]() == M1_SETTINGS_SHA256
 
 
-M1_SETTINGS_V2_SHA256 = "abb55d3bf24352f1dab4e03d2a5704ceff888a3c242b378f4ed3580a4d20f543"  # registered 2026-12-06
+# registered 2026-12-06 (addendum 2). It replaces abb55d3b…0543 of the same day, before any registered v2 run: the
+# probe seed 61 -> 64 (3 replications of 61 had been looked at in a trial), and the M4b judgment was added
+M1_SETTINGS_V2_SHA256 = "5a44b345eafee0f6570c638aea48da7627bb6ccf2c7a069d8f9014027a73db67"
 
 
 def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
@@ -388,8 +390,14 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
         "se": 2.0,
     }
     assert v2["s1_exposure"]["bar"] == 0.05 and v2["closing"]["n_cap"] == 1000
+    adoption = v2["s1_exposure"]["adoption"]
+    assert adoption["pairs"] == {"reps": 129, "count": 258, "z": 4.0}
+    assert adoption["sparse"]["max"] == 3 and adoption["sparse"]["of"] == 43
+    assert adoption["sparse"]["counted"] == "cause sparse, or no point finished S2"
+    assert adoption["null_max"]["candidates"] == 3 and adoption["null_max"]["final"] == 1
+    assert adoption["noninferiority"]["margin"] == 0.05 and adoption["proxy_rank_correlation"]["min"] == 0.5
     assert v2["probe"]["reps"] == 444 and v2["lag_rule"]["tie"] == 0.02
-    assert v2["seeds"] == {"m4": 62, "m2": 63, "probe": 61}
+    assert v2["seeds"] == {"m4": 62, "m2": 63, "probe": 64}
     assert v2["cost"] == {"calibration": "cost-cal-v1:ecb38effb8f1", "s1": "calibrated"}
     assert v2["closing"]["max_undetermined_share"] == 0.3 and v2["closing"]["min_power"] == 0.8
     rep = v2["closing"]["repetition"]
@@ -409,7 +417,7 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
 
 def test_only_the_registered_v2_runs_go_without_trial() -> None:
     """The registered harness v2 runs: the D4-1 cost table, the registered base span, seed 62 (M4), 63 (the M2
-    re-run), 61 with 444 replications (the probe)."""
+    re-run), 64 with 444 replications (the probe)."""
     from quant_research.validator.funnel_power import v2_registered_problem
 
     def problem(**over: object) -> str | None:
@@ -433,14 +441,15 @@ def test_only_the_registered_v2_runs_go_without_trial() -> None:
         )
 
     assert problem() is None and problem(source="bootstrap") is None
-    assert problem(m2=True, seed=63) is None and problem(probe=True, seed=61) is None
-    assert problem(probe=True, seed=61, reps=444) is None
+    assert problem(m2=True, seed=63) is None and problem(probe=True, seed=64) is None
+    assert problem(probe=True, seed=64, reps=444) is None
     for bad in (
         {"cost": "prior"},
         {"seed": 61},
         {"m2": True},  # seed 62 on the M2 re-run
         {"probe": True},  # seed 62 on the probe
-        {"probe": True, "seed": 61, "reps": 20},
+        {"probe": True, "seed": 64, "reps": 20},
+        {"probe": True, "seed": 61},  # the replaced probe seed is no registered run any more
         {"base_window": True},
     ):
         assert problem(**bad) is not None, bad

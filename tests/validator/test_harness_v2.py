@@ -3,8 +3,11 @@ decision 4) and the same-market repetition correlation (ADR-072 decision 5)."""
 
 from __future__ import annotations
 
+import json
 import math
-from collections.abc import Mapping
+import runpy
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import cast
 
 import numpy as np
@@ -13,7 +16,10 @@ import pytest
 from quant_research.validator.funnel_power import (
     PROBE_MARGIN,
     PROBE_VARIANTS,
+    V2_COST,
+    V2_SEEDS,
     LagOptionTable,
+    M4bResult,
     MeanTest,
     NullCount,
     budget_probed,
@@ -22,6 +28,7 @@ from quant_research.validator.funnel_power import (
     grid_centre,
     harness_v2_design,
     harness_v2_variant,
+    keep_feasible,
     lag_option_pass,
     lag_option_table,
     lookahead_doubled_in,
@@ -29,11 +36,19 @@ from quant_research.validator.funnel_power import (
     m2_regression_lines,
     m2_report,
     m2_reps,
+    m4b_judgment,
+    m4b_null_keys,
+    m4b_pair_keys,
+    m4b_power_table,
+    m4b_row_problem,
+    m4b_unexposed,
     mean_test,
     null_count,
+    paired_wald,
     probe_finding,
     probe_summary,
     render_m2,
+    render_m4b,
     repeat_cells,
     repetition_correlation,
     repetition_summary,
@@ -122,10 +137,10 @@ def test_a_v2_row_keeps_its_batchs_funnel_and_the_proxy_to_exposure_rank_correla
     assert cols["s3_point"] == {"p": 1} and cols["s1_finite"] == 4 and cols["s1_best_score"] == 2.0
     assert cols["s1_exposure_q"] == pytest.approx([0.044, 0.15, 0.27])  # quantiles 0.1 / 0.5 / 0.9 of 4 proxies
     assert cols["s2_points"] == [
-        {"point": {"p": 1}, "sr": 0.11, "gross": 0.25, "status": "done"},
-        {"point": {"p": 2}, "sr": -0.02, "gross": 0.05, "status": "done"},
-        {"point": {"p": 4}, "sr": 0.03, "gross": 0.12, "status": "done"},
-        {"point": {"p": 5}, "sr": None, "gross": None, "status": "rejected"},
+        {"point": {"p": 1}, "sr": 0.11, "gross": 0.25, "status": "done", "proxy": 0.3},
+        {"point": {"p": 2}, "sr": -0.02, "gross": 0.05, "status": "done", "proxy": 0.1},
+        {"point": {"p": 4}, "sr": 0.03, "gross": 0.12, "status": "done", "proxy": 0.2},
+        {"point": {"p": 5}, "sr": None, "gross": None, "status": "rejected", "proxy": None},
     ]
     assert cols["s1_exposure_proxy_vs_s2"] == pytest.approx(1.0)  # 0.30 > 0.20 > 0.10 and 0.25 > 0.12 > 0.05
     assert cols["oracle_distance"] is None  # not registered yet
@@ -555,3 +570,260 @@ def test_the_calibration_feedback_compares_an_m2_run_with_its_baseline_case_by_c
     worse = "\n".join(m2_regression_lines(run(20), run(5), cases, tol))
     assert "판정: **pass**" in same and "| slow | pass |" in same
     assert "판정: **regression**" in worse and "| slow | regression |" in worse
+
+
+# ---- M4b: the S1 exposure switch off against on (ADR-070 decision 4)
+
+# a small design: 2 rule cells x 12 replications judged, 10 base replications (z 3, model cells), 4 null families x 3
+M4B_N, M4B_BASE, M4B_NULL_N = 12, 10, 3
+RULE = (("slow_reversion", "mean_reversion"), ("cross", "low_vol"))
+Row = dict[str, object]
+
+
+def _points(rep: int, *, sign: float = 1.0) -> list[Row]:
+    """Three finished S2 points whose S1 proxy orders them as (sign > 0) or against (sign < 0) their exposure."""
+    return [{"proxy": 0.01 * (rep + k), "gross": 0.5 + sign * 0.02 * (rep + k), "status": "done"} for k in range(3)]
+
+
+def _signal(hits: int, *, sparse: int = 0, empty: int = 0, model_hits: int = 0, z3_hits: int = 0) -> list[Row]:
+    """One run's signal rows. Rule cells at z 4: `M4B_N` replications, the first `hits` recovered; of the base
+    mean_reversion batches the last `sparse` ended sparse and the `empty` before them sent nothing to S2
+    (`no_signal`). Model cells at z 4 and every cell at z 3: the base replications."""
+    rows: list[Row] = []
+    for alpha, family in RULE:
+        for rep in range(M4B_N):
+            mr = family == "mean_reversion" and rep < M4B_BASE
+            is_sparse = mr and rep >= M4B_BASE - sparse
+            is_empty = mr and not is_sparse and rep >= M4B_BASE - sparse - empty
+            row: Row = {"alpha": alpha, "z": 4.0, "family": family, "rep": rep}
+            row |= {"cause": "sparse" if is_sparse else "no_signal" if is_empty else "candidate"}
+            row |= {"validated": rep < hits and not (is_sparse or is_empty)}
+            rows.append(row | {"s2_points": [] if is_empty else _points(rep)})
+        for rep in range(M4B_BASE):
+            for model in ("combo", "ridge"):
+                cell: Row = {"alpha": alpha, "z": 4.0, "family": model, "rep": rep, "cause": "candidate"}
+                rows.append(cell | {"validated": rep < model_hits, "s2_points": _points(rep)})
+            for family3 in (family, "combo", "ridge"):
+                low: Row = {"alpha": alpha, "z": 3.0, "family": family3, "rep": rep, "cause": "candidate"}
+                rows.append(low | {"validated": rep < z3_hits, "s2_points": _points(rep, sign=-1.0)})
+    return rows
+
+
+def _nulls(candidates: int, passes: int) -> list[Row]:
+    rows: list[Row] = []
+    for f in ("mean_reversion", "low_vol", "combo", "ridge"):
+        for rep in range(M4B_NULL_N):
+            row: Row = {"alpha": "none", "z": 0.0, "family": f, "rep": rep, "cause": "no_signal", "validated": None}
+            rows.append(row | {"s2_points": _points(rep, sign=-1.0)})
+    for i in range(candidates):
+        rows[i] |= {"cause": "candidate", "validated": i < passes}
+    return rows
+
+
+def _m4b(off: list[Row], on: list[Row], boot: list[Row]) -> M4bResult:
+    return m4b_judgment(off, on, boot, reps=M4B_N, base_reps=M4B_BASE, null_reps=M4B_NULL_N)
+
+
+def _judge(
+    off_hits: int = 6,
+    on_hits: int = 6,
+    *,
+    sparse: int = 2,
+    empty: int = 1,
+    neutral: tuple[int, int] = (3, 1),
+    boot: tuple[int, int] = (2, 0),
+    model_on: int = 0,
+) -> M4bResult:
+    off = [*_signal(off_hits, model_hits=5, z3_hits=1), *_nulls(0, 0)]
+    on = [*_signal(on_hits, sparse=sparse, empty=empty, model_hits=model_on), *_nulls(*neutral)]
+    return _m4b(off, on, _nulls(*boot))
+
+
+def test_m4b_adopts_only_when_all_four_registered_conditions_hold() -> None:
+    """ADR-070 decision 4 at its bounds: 3 unexposed batches, 3 false candidates and 1 false pass, a recovery
+    difference of 0, a proxy that orders the judged batches' S2 points as their exposure does."""
+    r = _judge()
+    assert r.verdict == "adopt" and r.waiting == ()
+    assert [bool(r.conditions[k]["ok"]) for k in "abcd"] == [True, True, True, True]
+    assert r.conditions["a"] == {"ok": True, "sparse": 3, "of": M4B_BASE}
+    assert (r.conditions["b"]["candidates"], r.conditions["b"]["passes"]) == (3, 1)
+    assert r.conditions["c"]["pairs"] == 2 * M4B_N and r.conditions["c"]["difference"] == 0.0
+    assert r.conditions["d"]["rho"] == pytest.approx(1.0)
+
+
+def test_m4b_condition_a_counts_a_batch_the_switch_only_relabelled() -> None:
+    """With the switch on, a batch whose S1 points all miss the bar sends nothing to S2 and is `no_signal`, not
+    `sparse` (`campaign.classify`): (a) counts it all the same, so the label alone cannot meet the condition."""
+    assert m4b_unexposed({"cause": "sparse", "s2_points": _points(0)})
+    assert m4b_unexposed({"cause": "no_signal", "s2_points": []})
+    assert m4b_unexposed({"cause": "no_signal", "s2_points": [{"status": "rejected"}]})
+    assert not m4b_unexposed({"cause": "no_signal", "s2_points": _points(0)})  # judged, and found nothing
+    relabelled = _judge(sparse=0, empty=4)
+    assert relabelled.verdict == "reject" and relabelled.conditions["a"] == {"ok": False, "sparse": 4, "of": M4B_BASE}
+    assert relabelled.report_only["sparse_family_causes"] == {
+        "off": {"candidate": M4B_BASE},
+        "on": {"candidate": M4B_BASE - 4, "no_signal": 4},
+    }
+
+
+def test_m4b_judges_only_the_rule_cells_and_reports_the_rest_apart() -> None:
+    """User decisions 2026-12-06: the switch never touches a model cell, so the model cells' recoveries do not move
+    (c); z 3 is reported; (d) reads the S2 points of the judged batches only (the z 3, model and null rows of the
+    off run order their points against the proxy here and change nothing)."""
+    r = _judge(model_on=0)
+    assert r.conditions["c"]["pairs"] == 2 * M4B_N
+    assert r.report_only["model_cells_z4"] == {"pairs": 4 * M4B_BASE, "off": 20, "on": 0}
+    assert r.report_only["z3"] == {"pairs": 2 * M4B_BASE, "off": 2, "on": 0}
+    assert r.conditions["d"] == {"ok": True, "rho": pytest.approx(1.0), "points": 2 * M4B_N * 3}
+
+
+def test_m4b_rejects_when_one_condition_misses() -> None:
+    cases = [
+        (_judge(sparse=4, empty=0), "a"),
+        (_judge(neutral=(4, 0)), "b"),
+        (_judge(neutral=(3, 0), boot=(2, 2)), "b"),  # the other null's passes: the larger of each number
+        (_judge(on_hits=2), "c"),
+    ]
+    for r, failed in cases:
+        assert r.verdict == "reject"
+        assert [k for k in "abcd" if not r.conditions[k]["ok"]] == [failed]
+    off = [*_signal(6), *_nulls(0, 0)]
+    for row in off:  # no S2 point with a proxy: no estimate is not a pass
+        row["s2_points"] = [{"status": "done", "gross": 0.2, "proxy": None}]
+    blind = _m4b(off, [*_signal(6), *_nulls(0, 0)], _nulls(0, 0))
+    assert blind.verdict == "reject" and blind.conditions["d"] == {"ok": False, "rho": None, "points": 0}
+
+
+def test_m4b_waits_for_every_judged_batch_and_judges_nothing_before() -> None:
+    """The design is read as a set of batches: a missing one is `waiting`, whatever the row count."""
+    off, on = [*_signal(6), *_nulls(0, 0)], [*_signal(6), *_nulls(0, 0)]
+    short = [r for r in off if not (r["family"] == "low_vol" and r["z"] == 4.0 and cast(int, r["rep"]) >= M4B_BASE)]
+    r = _m4b(short, on, _nulls(0, 0)[:-1])
+    assert r.verdict == "waiting" and r.conditions == {}
+    assert r.waiting == (
+        f"off: {M4B_N - M4B_BASE} of {2 * M4B_N} z 4 rule-cell batches are missing",
+        f"on-boot: 1 of {4 * M4B_NULL_N} bootstrap null batches are missing",
+    )
+    assert "판정하지 않는다" in render_m4b(r)
+    only_z4 = [x for x in off if x["z"] == 4.0 and x["family"] not in ("combo", "ridge")]
+    assert _m4b(only_z4, on, _nulls(0, 0)).verdict == "adopt"  # the reported rows are not part of the judgment
+
+
+def test_m4b_refuses_a_batch_written_twice_or_outside_the_design() -> None:
+    """A doubled batch is never overwritten silently and a batch of another design is never counted: both mean the
+    file is not the run it is given as (two processes on one state file, another family, more replications)."""
+    off, on, boot = [*_signal(6), *_nulls(0, 0)], [*_signal(6), *_nulls(0, 0)], _nulls(0, 0)
+    twice = [*off, off[0] | {"validated": False}]
+    with pytest.raises(ValueError, match="off: 1 batches are there more than once"):
+        _m4b(twice, on, boot)
+    padded = [*boot[:-1], boot[0]]  # 12 rows again, one batch doubled and one missing
+    with pytest.raises(ValueError, match="on-boot: 1 batches are there more than once"):
+        _m4b(off, on, padded)
+    other: list[Row] = [*on, {"alpha": "none", "z": 0.0, "family": "breakout", "rep": 0, "cause": "no_signal"}]
+    with pytest.raises(ValueError, match="on: 0 batches are there more than once, 1 outside the design"):
+        _m4b(off, other, boot)
+    beyond: list[Row] = [*off, {"alpha": "cross", "z": 4.0, "family": "low_vol", "rep": M4B_N, "cause": "candidate"}]
+    with pytest.raises(ValueError, match="outside the design"):
+        _m4b(beyond, on, boot)
+
+
+def test_the_registered_m4b_design_is_258_pairs_and_888_null_batches() -> None:
+    pairs = m4b_pair_keys()
+    assert len(pairs) == len(set(pairs)) == 258 and {k[2] for k in pairs} == {"mean_reversion", "low_vol"}
+    assert {k[1] for k in pairs} == {4.0} and max(k[3] for k in pairs) == 128
+    assert len(set(m4b_null_keys())) == 888
+
+
+def test_an_m4b_row_must_be_of_the_registered_run_its_file_is_given_as() -> None:
+    """Review finding 1: source and switch are not enough. A trial row, another M1 kind, other settings, seed or
+    cost table, or a budget-probe row would judge another comparison."""
+    v2 = {"source": "neutral-v1", "switch": "s1_exposure", "cost": "cost-cal-v1:x", "s1_count": None}
+    row: Row = {"m1": "m1a", "settings_digest": "d1", "seed": 62, "v2": v2}
+
+    def problem(r: Row, *, switch: str | None = "s1_exposure", source: str = "neutral") -> str | None:
+        return m4b_row_problem(r, source=source, switch=switch, digest="d1", seed=62, cost="cost-cal-v1:x")
+
+    assert problem(row) is None
+    bad: list[Row] = [
+        row | {"trial": True},
+        row | {"m1": "m1b"},
+        row | {"settings_digest": "d0"},
+        row | {"seed": 9},
+        {k: v for k, v in row.items() if k != "seed"},
+        {k: v for k, v in row.items() if k != "v2"},
+        row | {"v2": v2 | {"cost": "prior"}},
+        row | {"v2": v2 | {"s1_count": 120}},
+        row | {"v2": v2 | {"source": "bootstrap"}},
+    ]
+    for r in bad:
+        assert problem(r) is not None, r
+    assert problem(row, switch=None) == "v2.switch 's1_exposure', not None"
+    assert problem(row, source="bootstrap") == "v2.source 'neutral-v1', not 'bootstrap'"
+
+
+def test_the_paired_bound_and_the_m4b_report() -> None:
+    mean, se, lower = paired_wald([True, True, False, False], [True, False, False, False])
+    assert mean == pytest.approx(-0.25) and se == pytest.approx(0.25)
+    assert lower == pytest.approx(-0.25 - 1.6448536 * 0.25)
+    assert paired_wald([True, False], [True, False]) == (0.0, 0.0, 0.0)
+    with pytest.raises(ValueError):
+        paired_wald([True], [True])
+    text = render_m4b(_judge(), sims=200, seed=1)
+    assert "판정: **채택**" in text and "(a) mean_reversion" in text and "| KEEP 0.6 |" in text
+    assert "모델 셀 z 4 회수" in text and "원인 분포" in text and "계산이다" in text
+    assert "판정: **기각**" in render_m4b(_judge(sparse=4, empty=0), sims=200, seed=1)
+
+
+def test_the_m4b_power_table_leaves_out_what_the_keep_assumption_cannot_hold() -> None:
+    """Review finding 4: at a high base rate the paired model cannot give the new arm the asked rate, and the
+    simulated difference would be another one. Those cells are None ("-"), never a number."""
+    assert keep_feasible(0.5, 0.5, 0.6) and keep_feasible(0.5, 0.55, 0.8)
+    assert not keep_feasible(0.9, 0.9, 0.6)  # 0.9 - 0.54 = 0.36 from the 0.1 baseline failures
+    assert keep_feasible(0.0, 0.0, 0.6) and keep_feasible(0.0, 0.05, 0.8)  # base 0: nothing to keep, any rate holds
+    assert not keep_feasible(1.0, 1.0, 0.6) and not keep_feasible(0.98, 1.03, 0.8)
+    table = m4b_power_table(pairs=40, base=0.9, sims=50, seed=1)
+    assert len(table) == 2 and all(len(r) == 4 for r in table) and table[0][2] is None
+    mid = m4b_power_table(pairs=40, base=0.5, sims=200, seed=1)
+    assert all(p is not None and 0.0 <= p <= 1.0 for r in mid for p in r)
+    assert cast(float, mid[1][3]) >= cast(float, mid[1][0])  # more pass at +0.05 than at -0.05
+
+
+def test_the_m4b_report_tool_refuses_a_wrong_file_and_writes_the_waiting_report(tmp_path: Path) -> None:
+    """`--m4b-report` reads finished state files: every row must be of the registered run its option names, and an
+    incomplete design is written as waiting, never judged."""
+    tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"))
+    report = cast(Callable[[Path | None, Path | None, Path | None, Path | None, Path | None], int], tool["m4b_report"])
+    digest = cast(Callable[..., str], tool["settings_digest"])(v2=True)
+
+    def state(name: str, source: str, switch: str | None, rows: list[Row], **extra: object) -> Path:
+        path = tmp_path / name
+        v2 = {"source": source, "switch": switch, "cost": V2_COST, "s1_count": None}
+        base: Row = {"m1": "m1a", "settings_digest": digest, "seed": V2_SEEDS["m4"], "v2": v2}
+        lines = [json.dumps(r | base | extra) for r in rows]
+        path.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+        return path
+
+    off = state("off.jsonl", "neutral-v1", None, [*_signal(6), *_nulls(0, 0)])
+    on = state("on.jsonl", "neutral-v1", "s1_exposure", [*_signal(6), *_nulls(0, 0)])
+    boot = state("boot.jsonl", "bootstrap", "s1_exposure", _nulls(0, 0))
+    with pytest.raises(SystemExit, match="needs --off-state"):
+        report(off, on, None, None, None)
+    with pytest.raises(SystemExit, match="no such state file"):
+        report(off, on, tmp_path / "missing.jsonl", None, None)
+    with pytest.raises(SystemExit, match="switch None, not 's1_exposure'"):
+        report(off, off, boot, None, None)  # the unswitched run given as the switched one
+    trial = state("trial.jsonl", "neutral-v1", "s1_exposure", _signal(6), trial=True)
+    with pytest.raises(SystemExit, match="a trial row"):
+        report(off, trial, boot, None, None)
+    old = state("old.jsonl", "bootstrap", "s1_exposure", _nulls(0, 0), settings_digest="abb55d3b")
+    with pytest.raises(SystemExit, match="settings hash"):
+        report(off, on, old, None, None)
+    doubled = state("doubled.jsonl", "bootstrap", "s1_exposure", [*_nulls(0, 0), _nulls(0, 0)[0]])
+    with pytest.raises(SystemExit, match="more than once"):
+        report(off, on, doubled, None, None)
+    keyless = state("keyless.jsonl", "bootstrap", "s1_exposure", [{"alpha": "none", "z": 0.0, "family": "combo"}])
+    with pytest.raises(SystemExit, match="--m4b-report: 'rep'"):  # a row without its batch key: refused, no traceback
+        report(off, on, keyless, None, None)
+    out = tmp_path / "m4b.md"
+    assert report(off, on, boot, None, out) == 0
+    assert "판정: **대기**" in out.read_text(encoding="utf-8")  # 12 replications are not the registered 129
