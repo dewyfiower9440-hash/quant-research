@@ -163,6 +163,33 @@ def row_of(
     return out
 
 
+VERDICT_FIELDS = ("sr_holdout", "p_one_sided", "c_floor", "in_sample_sr")
+
+
+def _finite(value: object) -> float | None:
+    return float(value) if isinstance(value, int | float) and math.isfinite(value) else None
+
+
+def verdict_columns(detail: Mapping[str, object] | None) -> dict[str, object]:
+    """ADR-076 decision 2: what a row keeps of a validator verdict's detail, so the strengthened lag rule (options A
+    and B) can be computed from the rows later: the holdout SR and its one-sided p, the shrink floor and the
+    in-sample SR, and per stress {sr, p}. None when the batch had no verdict; an insufficient verdict (no SR test
+    ran) keeps None values. Non-finite numbers become None (a JSON line holds no NaN)."""
+    if detail is None:
+        return {"verdict_detail": None}
+    srs = detail.get("stressed_sr")
+    ps = detail.get("stressed_p")
+    empty: Mapping[str, object] = {}
+    sr_map = cast(Mapping[str, object], srs) if isinstance(srs, Mapping) else empty
+    p_map = cast(Mapping[str, object], ps) if isinstance(ps, Mapping) else empty
+    out: dict[str, object] = {key: _finite(detail.get(key)) for key in VERDICT_FIELDS}
+    out["stress"] = {
+        name: {"sr": _finite(sr_map.get(name)), "p": _finite(p_map.get(name))}
+        for name in sorted(set(sr_map) | set(p_map))
+    }
+    return {"verdict_detail": out}
+
+
 def _key(row: Mapping[str, object]) -> tuple[str, float, str, str]:
     return str(row["alpha"]), float(cast(float, row["z"])), str(row["role"]), str(row["family"])
 

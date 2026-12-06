@@ -5,12 +5,14 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import polars as pl
 import pytest
 
 from quant_research.backtest.panel import Panel, PanelConfig, assemble, decision_grid, settlements
+from quant_research.backtest.run import unblob
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
@@ -39,7 +41,7 @@ from quant_research.validator.null_pipeline import (
     synthetic_splits,
 )
 from quant_research.validator.store import ValidatorStore
-from quant_research.validator.verdict import DecisionRule, Verdict
+from quant_research.validator.verdict import DecisionRule, Verdict, sharpe, sr_test
 
 M = 60 * 10**9
 H = 60 * M
@@ -193,6 +195,41 @@ def test_lag_stress_reruns_use_a_holdout_assembled_at_the_stressed_latency(
     base_sr = float(str(v.detail["sr_holdout"]))
     lag1, lag2 = float(str(stressed["lag+1"])), float(str(stressed["lagx2"]))  # pyright: ignore[reportUnknownArgumentType]
     assert lag1 != base_sr and lag2 != base_sr
+
+
+def test_every_stress_re_run_records_its_one_sided_p_next_to_its_sr(
+    env: tuple[Catalog, TrialLedger], base: Panel
+) -> None:
+    """ADR-076 decision 2: the detail keeps each stress's `sr_test` p (computed on that re-run's own daily pnl,
+    with the verdict's rule), so options A and B of the strengthened lag rule can be computed from recorded rows."""
+    catalog, ledger = env
+    sp = synthetic_splits(base, SyntheticSpec(), seed=4, warmup_days=5, sel_days=14, conf_days=8)
+    body = templates()["mean_reversion"].model_dump(mode="json")
+    body["universe"] = {"selector": "pit_top_liquidity", "n": 3, "rebalance": "1d"}
+    from quant_research.strategy.spec import StrategySpec
+
+    rule = DecisionRule(bootstrap_reps=200, min_holdout_days=3, min_active_days=0, min_entries=0, min_mean_exposure=0.0)
+    v = holdout_evaluation(
+        StrategySpec.model_validate(body),
+        sp.holdout,
+        catalog,
+        ledger,
+        rule,
+        in_sample_sr=0.0,
+        seed=1,
+        panel_at_latency=sp.holdout_at_latency,
+    )
+    stressed_sr = cast(dict[str, float | None], v.detail["stressed_sr"])
+    stressed_p = cast(dict[str, float | None], v.detail["stressed_p"])
+    assert set(stressed_p) == set(stressed_sr) == {"cost x2", "cost x3", "lag+1", "lagx2"}
+    folds = {"cost x2": "holdout-cost2", "cost x3": "holdout-cost3", "lag+1": "holdout-lag+1", "lagx2": "holdout-lagx2"}
+    for name, fold in folds.items():
+        row = ledger.store.conn.execute(
+            "select b.pnl_daily from backtest_run b join trial t using (trial_id) where t.fold = ?", (fold,)
+        ).fetchone()
+        pnl = unblob(bytes(row[0]))
+        assert stressed_p[name] == sr_test(pnl, rule).p_value
+        assert stressed_sr[name] == pytest.approx(sharpe(pnl), nan_ok=True)
 
 
 def test_holdout_evaluation_refuses_a_lag_stress_without_a_rebuilt_panel(

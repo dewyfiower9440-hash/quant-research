@@ -12,7 +12,38 @@ from quant_research.validator.funnel_power import (
     render,
     row_of,
     stages,
+    verdict_columns,
 )
+from quant_research.validator.verdict import DecisionRule, decide
+
+
+def test_a_row_keeps_the_verdict_numbers_the_lag_rule_options_need() -> None:
+    """ADR-076 decision 2: holdout SR and p, the shrink floor, the in-sample SR and {sr, p} per stress; no verdict
+    gives None, a missing or non-finite number gives None (JSON lines hold no NaN)."""
+    import numpy as np
+
+    pnl = 0.01 + 0.01 * np.random.default_rng(5).standard_normal(700)
+    srs: dict[str, float | None] = {"cost x2": 0.5, "cost x3": float("nan"), "lag+1": None, "lagx2": 0.4}
+    ps: dict[str, float | None] = {"cost x2": 0.001, "cost x3": None, "lag+1": None, "lagx2": 0.2}
+    v = decide(
+        pnl, 0.3, DecisionRule(bootstrap_reps=200), stressed_sr=srs, stressed_p=ps, entries=200, mean_exposure=0.5
+    )
+    cols = verdict_columns(v.detail)["verdict_detail"]
+    assert isinstance(cols, dict)
+    assert cols["sr_holdout"] == v.detail["sr_holdout"] and cols["p_one_sided"] == v.detail["p_one_sided"]
+    assert cols["c_floor"] == v.detail["c_floor"] and cols["in_sample_sr"] == 0.3
+    assert cols["stress"] == {
+        "cost x2": {"sr": 0.5, "p": 0.001},
+        "cost x3": {"sr": None, "p": None},
+        "lag+1": {"sr": None, "p": None},
+        "lagx2": {"sr": 0.4, "p": 0.2},
+    }
+    assert verdict_columns(None) == {"verdict_detail": None}
+    short = decide(pnl[:5], 0.3, DecisionRule(bootstrap_reps=200), entries=200, mean_exposure=0.5)
+    assert short.insufficient
+    assert verdict_columns(short.detail) == {
+        "verdict_detail": {"sr_holdout": None, "p_one_sided": None, "c_floor": None, "in_sample_sr": None, "stress": {}}
+    }
 
 
 def test_the_required_conditions_are_three_alphas_by_two_z_by_four_cells() -> None:

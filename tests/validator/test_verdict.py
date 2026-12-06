@@ -4,6 +4,7 @@ break-even cost multiple; null rejection rate ~ alpha; deterministic for a seed.
 from __future__ import annotations
 
 import math
+from typing import TypedDict
 
 import numpy as np
 import pytest
@@ -18,7 +19,13 @@ from quant_research.validator.verdict import (
     stationary_bootstrap_indices,
 )
 
-ACTIVE: dict[str, float] = {"entries": 200, "mean_exposure": 0.5}  # a holdout run that clearly traded
+
+class _Active(TypedDict):
+    entries: float
+    mean_exposure: float
+
+
+ACTIVE: _Active = {"entries": 200, "mean_exposure": 0.5}  # a holdout run that clearly traded
 
 
 def test_rule_is_hashed_and_validated() -> None:
@@ -56,6 +63,22 @@ def test_hand_cases_strong_signal_passes_and_noise_fails() -> None:
     assert v.detail["rule_hash"] == rule.hash() and v.detail["days"] == 700
     bad = decide(noise, in_sample_sr=0.8, rule=rule, stressed_sr=stresses, **ACTIVE)
     assert not bad.passed and any(r.startswith("H0") for r in bad.reasons)
+
+
+def test_stressed_p_is_recorded_as_given_and_decides_nothing() -> None:
+    """ADR-076 decision 2: the stress p-values go into the detail for later calculation; the verdict, its reasons
+    and the rule hash are the same with and without them, and a caller that gives none keeps the old detail."""
+    rng = np.random.default_rng(5)
+    strong = 0.01 + 0.01 * rng.standard_normal(700)
+    rule = DecisionRule(bootstrap_reps=400)
+    ok = {"cost x2": 0.5, "cost x3": 0.3, "lag+1": 0.6, "lagx2": 0.4}
+    ps: dict[str, float | None] = {"cost x2": 0.001, "cost x3": 0.9, "lag+1": None, "lagx2": 0.5}
+    plain = decide(strong, in_sample_sr=0.1, rule=rule, stressed_sr=ok, **ACTIVE)
+    with_p = decide(strong, in_sample_sr=0.1, rule=rule, stressed_sr=ok, stressed_p=ps, **ACTIVE)
+    assert "stressed_p" not in plain.detail
+    assert with_p.detail["stressed_p"] == ps and with_p.detail["stressed_p"] is not ps  # a copy
+    assert (with_p.passed, with_p.reasons) == (plain.passed, plain.reasons) and with_p.passed
+    assert {k: v for k, v in with_p.detail.items() if k != "stressed_p"} == plain.detail
 
 
 def test_shrinkage_floor_and_stress_gates_are_each_sufficient_to_fail() -> None:

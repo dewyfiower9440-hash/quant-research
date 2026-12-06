@@ -468,18 +468,18 @@ def test_the_tool_wires_the_provenance_and_the_m1_report_only_path() -> None:
     tool = Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"
     source = tool.read_text(encoding="utf-8")
     tree = ast.parse(source)
-    rows = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.BinOp)
-        and isinstance(node.left, ast.BinOp)
-        and isinstance(node.left.left, ast.Call)
-        and ast.unparse(node.left.left.func) == "row_of"
-    ]
+
+    def terms(node: ast.expr) -> list[ast.expr]:  # the operands of a | b | c, left to right
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return [*terms(node.left), node.right]
+        return [node]
+
+    chains = [terms(node) for node in ast.walk(tree) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)]
+    rows = [c for c in chains if isinstance(c[0], ast.Call) and ast.unparse(c[0].func) == "row_of" and len(c) > 2]
+    rows = [c for c in rows if not any(c != d and d[: len(c)] == c for d in rows)]  # the whole chain only
     assert len(rows) == 1
-    inner = rows[0].left
-    assert isinstance(inner, ast.BinOp) and ast.unparse(inner.right) == "loose_columns"
-    assert ast.unparse(rows[0].right) == "provenance"
+    # every row: the M1 columns, ADR-076 decision 2's verdict numbers, and the provenance last
+    assert [ast.unparse(t) for t in rows[0][1:]] == ["loose_columns", "verdict_columns(verdict_detail)", "provenance"]
     guards = [
         node
         for node in ast.walk(tree)

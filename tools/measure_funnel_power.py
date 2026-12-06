@@ -213,6 +213,7 @@ def main() -> int:
         save_setup,
         v1_setup_problem,
         variant_problem,
+        verdict_columns,
     )
     from quant_research.validator.null_pipeline import (
         SyntheticSpec,
@@ -650,6 +651,7 @@ def main() -> int:
                 summary = cast(Mapping[str, object], h["summary"])
                 cause = str(h["cause"])
                 validated: bool | None = None
+                verdict_detail: Mapping[str, object] | None = None  # ADR-076 decision 2: kept on the row
                 reasons: tuple[str, ...] = ()
                 insufficient = False
                 # T1 design §F.2-1: under M1 the validator also judges every batch a relaxed rule passes
@@ -673,6 +675,7 @@ def main() -> int:
                         panel_at_latency=lambda lat: hold_at(hold_spec, seed + 7, lat),
                     )
                     validated, reasons, insufficient = verdict.passed, verdict.reasons, verdict.insufficient
+                    verdict_detail = verdict.detail
                 loose_columns: dict[str, object] = {}
                 if m1k is not None:
                     # the loose columns are this one verdict, so an R0 candidate's equal its R0 verdict
@@ -737,6 +740,7 @@ def main() -> int:
                         oracle=oracle,
                     )
                     | loose_columns
+                    | verdict_columns(verdict_detail)
                     | provenance
                 )
         finally:

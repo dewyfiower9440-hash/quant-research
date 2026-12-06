@@ -41,7 +41,14 @@ from quant_research.search.s1 import S1Config
 from quant_research.strategy.space import build_point, space_of
 from quant_research.strategy.spec import StrategySpec
 from quant_research.validator.store import ValidatorStore
-from quant_research.validator.verdict import DecisionRule, Verdict, decide, sharpe, stationary_bootstrap_indices
+from quant_research.validator.verdict import (
+    DecisionRule,
+    Verdict,
+    decide,
+    sharpe,
+    sr_test,
+    stationary_bootstrap_indices,
+)
 
 F64 = NDArray[np.float64]
 HOUR_NS = 3_600 * 10**9
@@ -49,7 +56,12 @@ DAY_NS = 24 * HOUR_NS
 Alpha = Literal["none", "random", "mechanism", "cross", "slow_reversion"]
 SLOW_BARS = 5  # ADR-056 addendum 2: the bars the slow mean-reversion alpha leans against
 CROSS_VOL_BARS = 20  # ADR-056 decision 3 (c): the realised-volatility window of the cross-sectional alpha
-NullKind = Literal["bootstrap", "permute", "signflip"]
+NullKind = Literal["bootstrap", "permute", "signflip", "neutral", "block1", "blocksign"]
+# ADR-071 decision 1: the modes that clip the centred simple returns symmetrically and centre them again, so a sign
+# flip maps the base onto itself (the -0.99 floor of the log conversion alone cut only one tail)
+CLIPPED_NULLS: frozenset[NullKind] = frozenset({"neutral", "block1", "blocksign"})
+WINSOR = 0.99  # ADR-071 decision 1 (2): the symmetric clip of the centred simple returns
+STRENGTH_ZERO_LIMIT = 0.2  # ADR-071 decision 5: |mean oracle z| at strength 0 a valid v2 harness stays within
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +70,11 @@ class SyntheticSpec:
     `permute` = whole blocks of the base in a random order (structure inside a block kept, its time position
     lost); `signflip` = bootstrap path with each block's returns multiplied by a random sign (all symbols together:
     volatility and co-movement kept, any direction removed). Every null starts from per-symbol demeaned returns.
+    Harness v2 (ADR-071, ADR-074) clips those at +-WINSOR and centres them again, then: `neutral` = bootstrap path
+    with one random sign per row (bar) common to all symbols (direction removed every bar, clustering and the common
+    factor kept); `block1` = rows drawn one at a time (`block_len` ignored: every dependence inside a block removed),
+    no sign; `blocksign` = bootstrap path with one common sign per path block (dependence inside a block kept, the
+    direction between blocks removed).
     `hours` = length of the output market (None: the base length), so holdouts longer than the base are possible.
     Alphas: `random` adds `strength` to ALL symbols in a random fifth of the hours; `mechanism` makes every symbol
     lean against its previous hour; `cross` (ADR-056) adds `strength x (0.5 - rank)` to each symbol's next bar,
@@ -90,26 +107,38 @@ class SyntheticSpec:
             raise ValueError(f"hours must be >= 2, got {self.hours}")
 
 
-def _bootstrap_path(source: int, length: int, block_len: int, rng: np.random.Generator) -> NDArray[np.int64]:
-    """Stationary bootstrap indices of `length` into a source of `source` rows (geometric blocks, circular)."""
-    starts = rng.integers(0, source, size=length)
-    new_block = rng.random(length) < 1.0 / block_len
-    new_block[0] = True
+def bootstrap_blocks(
+    source: int, length: int, block_len: int, rng: np.random.Generator, *, stable: bool
+) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
+    """Stationary bootstrap indices of `length` into a source of `source` rows (geometric blocks, circular) and the
+    rows where a block starts (row 0 always). `stable`: drawn step by step (a start and a block test per step), so
+    the first k rows do not depend on `length`; otherwise all starts, then all block tests (the pre-M1 order)."""
     idx = np.empty(length, dtype=np.int64)
+    new_block = np.empty(length, dtype=np.bool_)
+    if stable:
+        for t in range(length):
+            start = int(rng.integers(0, source))
+            new = t == 0 or float(rng.random()) < 1.0 / block_len
+            new_block[t] = new
+            idx[t] = start if new else (idx[t - 1] + 1) % source
+        return idx, new_block
+    starts = rng.integers(0, source, size=length)
+    new_block[:] = rng.random(length) < 1.0 / block_len
+    new_block[0] = True
     for t in range(length):
         idx[t] = starts[t] if new_block[t] else (idx[t - 1] + 1) % source
-    return idx
+    return idx, new_block
+
+
+def _bootstrap_path(source: int, length: int, block_len: int, rng: np.random.Generator) -> NDArray[np.int64]:
+    """Stationary bootstrap indices of `length` into a source of `source` rows (geometric blocks, circular)."""
+    return bootstrap_blocks(source, length, block_len, rng, stable=False)[0]
 
 
 def _stable_bootstrap_path(source: int, length: int, block_len: int, rng: np.random.Generator) -> NDArray[np.int64]:
     """`_bootstrap_path` drawn step by step (a start and a block test per step), so the first k indices do not
     depend on `length`."""
-    idx = np.empty(length, dtype=np.int64)
-    for t in range(length):
-        start = int(rng.integers(0, source))
-        new = t == 0 or float(rng.random()) < 1.0 / block_len
-        idx[t] = start if new else (idx[t - 1] + 1) % source
-    return idx
+    return bootstrap_blocks(source, length, block_len, rng, stable=True)[0]
 
 
 def _streams(rng: np.random.Generator, n: int) -> list[np.random.Generator]:
@@ -261,18 +290,21 @@ def synthetic_returns(closes: F64, spec: SyntheticSpec, rng: np.random.Generator
     source = rets.shape[0]
     t = source if spec.hours is None else spec.hours - 1
     path_rng, sign_rng, pick_rng = _streams(rng, 3) if spec.prefix_stable else (rng, rng, rng)
-    if spec.null == "permute":
-        idx = _permutation_path(source, t, spec.block_len, rng)
-    elif spec.prefix_stable:
-        idx = _stable_bootstrap_path(source, t, spec.block_len, path_rng)
-    elif spec.hours is None and spec.null == "bootstrap":
-        idx = stationary_bootstrap_indices(source, spec.block_len, 1, rng)[0]  # the v2.1 path, unchanged
+    if spec.null in CLIPPED_NULLS:
+        out = clipped_null_rows(rets, t, spec, path_rng, sign_rng)
     else:
-        idx = _bootstrap_path(source, t, spec.block_len, rng)
-    out = rets[idx].copy()
-    if spec.null == "signflip":
-        signs = np.where(sign_rng.random(t // spec.block_len + 1) < 0.5, -1.0, 1.0)
-        out *= np.repeat(signs, spec.block_len)[:t, None]
+        if spec.null == "permute":
+            idx = _permutation_path(source, t, spec.block_len, rng)
+        elif spec.prefix_stable:
+            idx = _stable_bootstrap_path(source, t, spec.block_len, path_rng)
+        elif spec.hours is None and spec.null == "bootstrap":
+            idx = stationary_bootstrap_indices(source, spec.block_len, 1, rng)[0]  # the v2.1 path, unchanged
+        else:
+            idx = _bootstrap_path(source, t, spec.block_len, rng)
+        out = rets[idx].copy()
+        if spec.null == "signflip":
+            signs = np.where(sign_rng.random(t // spec.block_len + 1) < 0.5, -1.0, 1.0)
+            out *= np.repeat(signs, spec.block_len)[:t, None]
     out = np.log1p(np.maximum(out, -0.99))  # back to log returns (a -100 % hour cannot exist)
     if spec.alpha == "random" and spec.strength:
         picks = pick_rng.integers(0, 5, size=t)  # a random fifth of the hours carries a drift
@@ -288,6 +320,91 @@ def synthetic_returns(closes: F64, spec: SyntheticSpec, rng: np.random.Generator
         # the tilt is read from the null returns (not from the returns it changes), so its size does not feed back
         out += spec.strength * _calm_tilt(out)
     return out
+
+
+def clip_and_centre(rets: F64, *, winsor: float = WINSOR, rounds: int = 100) -> F64:
+    """Per column: clip at +-`winsor`, centre, and repeat while the centring moved a value past the clip (one
+    +448 % cell clipped to 0.99 shifts its column's mean, and the shift moves the clipped value out again). The
+    result has mean 0 and every |value| <= `winsor` (up to 1e-12). Not reaching both within `rounds` is refused."""
+    base = rets
+    for _ in range(rounds):
+        base = np.clip(base, -winsor, winsor)
+        base = base - base.mean(axis=0)
+        if float(np.max(np.abs(base), initial=0.0)) <= winsor + 1e-12:
+            return np.clip(base, -winsor, winsor)
+    raise ValueError(f"clip at +-{winsor} and centring did not converge in {rounds} rounds")
+
+
+def clipped_null_rows(
+    rets: F64, t: int, spec: SyntheticSpec, path_rng: np.random.Generator, sign_rng: np.random.Generator
+) -> F64:
+    """The `t` simple-return rows of a harness v2 null (ADR-071 decision 1, ADR-074 decision 3) from the CENTRED
+    simple returns `rets`: clip at +-WINSOR, centre again, draw the path, apply the sign. Every value stays inside
+    +-WINSOR after any sign, so the log conversion's -0.99 floor never acts and a sign flip is exact. With
+    `prefix_stable` the path and the signs come from their own streams and are drawn in order (row by row, block by
+    block), so a longer market starts with the shorter one."""
+    base = clip_and_centre(rets)
+    block_len = 1 if spec.null == "block1" else spec.block_len
+    idx, starts = bootstrap_blocks(base.shape[0], t, block_len, path_rng, stable=spec.prefix_stable)
+    out = base[idx].copy()
+    if spec.null == "neutral":  # one sign per row, common to all symbols
+        out *= np.where(sign_rng.random(t) < 0.5, -1.0, 1.0)[:, None]
+    elif spec.null == "blocksign":  # one sign per path block, common to all symbols
+        signs = np.where(sign_rng.random(int(starts.sum())) < 0.5, -1.0, 1.0)
+        out *= signs[np.cumsum(starts) - 1][:, None]
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class StrengthZero:
+    """ADR-071 decision 5: the oracle z of `alpha` on `draws` null holdouts with nothing planted."""
+
+    alpha: Alpha
+    null: NullKind
+    draws: int
+    mean: float
+    se: float
+
+    @property
+    def valid(self) -> bool:
+        return strength_zero_valid(self.mean, self.se)
+
+
+def strength_zero_valid(mean: float, se: float, *, limit: float = STRENGTH_ZERO_LIMIT) -> bool:
+    """A v2 harness is valid only when the strength-0 oracle mean is within `limit` of 0 AND within 2 standard
+    errors of 0 (both bounds inclusive). A non-finite value is invalid."""
+    if not (math.isfinite(mean) and math.isfinite(se)) or se < 0:
+        return False
+    return abs(mean) <= limit and abs(mean) <= 2.0 * se
+
+
+def strength_zero(
+    alpha: Alpha,
+    closes: F64,
+    *,
+    holdout_hours: int,
+    draws: int = 200,
+    seed: int = 0,
+    block_len: int = 24,
+    null: NullKind = "neutral",
+    prefix_stable: bool = False,
+) -> StrengthZero:
+    """The `realizable_z` of `alpha`'s tradable strategy on `draws` null markets of `holdout_hours` without any
+    planted alpha (seeds `seed`..`seed + draws - 1`, as `calibrate_strength` draws its markets): its mean and
+    standard error."""
+    if draws < 2:
+        raise ValueError(f"strength_zero needs >= 2 draws, got {draws}")
+    spec = SyntheticSpec(block_len=block_len, hours=holdout_hours + 1, null=null, prefix_stable=prefix_stable)
+    zs = np.array(
+        [realizable_z(alpha, synthetic_returns(closes, spec, np.random.default_rng(seed + i))) for i in range(draws)]
+    )
+    return StrengthZero(
+        alpha=alpha,
+        null=null,
+        draws=draws,
+        mean=float(zs.mean()),
+        se=float(zs.std(ddof=1) / math.sqrt(draws)),
+    )
 
 
 FUNDING_INTERVAL_HOURS = 8
@@ -528,16 +645,27 @@ def holdout_evaluation(
     base = run_backtest(spec, holdout, catalog, ledger, base_cfg, stage="reference", fold="holdout")
     pnl = _pnl(ledger, base) if base.status == "done" else np.zeros(0)
     stressed: dict[str, float | None] = {}
+    stressed_p: dict[str, float | None] = {}  # ADR-076 decision 2: recorded, not judged
+
+    def book(name: str, out: RunOutcome) -> None:
+        if out.status != "done":
+            stressed[name], stressed_p[name] = None, None
+            return
+        stress_pnl = _pnl(ledger, out)
+        stressed[name] = sharpe(stress_pnl)
+        stressed_p[name] = sr_test(stress_pnl, rule).p_value
+
     for m in rule.cost_multipliers:
         cfg = replace(base_cfg, cost=replace(base_cfg.cost, stress=m))  # = CostModel(stress=m) without a table
-        out = run_backtest(spec, holdout, catalog, ledger, cfg, stage="reference", fold=f"holdout-cost{m:g}")
-        stressed[f"cost x{m:g}"] = sharpe(_pnl(ledger, out)) if out.status == "done" else None
+        book(
+            f"cost x{m:g}",
+            run_backtest(spec, holdout, catalog, ledger, cfg, stage="reference", fold=f"holdout-cost{m:g}"),
+        )
     for name, lat in stress_latencies(holdout.config.latency_ns, holdout.config.timeframe_ns).items():
         if panel_at_latency is None:  # refused before the base run already; kept for the type checker
             raise ValueError("the lag stress needs the holdout rebuilt at the stressed latency (panel_at_latency)")
         panel_l = panel_at_latency(lat)
-        out = run_backtest(spec, panel_l, catalog, ledger, base_cfg, stage="reference", fold=f"holdout-{name}")
-        stressed[name] = sharpe(_pnl(ledger, out)) if out.status == "done" else None
+        book(name, run_backtest(spec, panel_l, catalog, ledger, base_cfg, stage="reference", fold=f"holdout-{name}"))
     if pnl.shape[0] < 3:
         return incomplete_verdict(rule, status=base.status, reason=base.reason)
     entries = base.metrics.get("entries")
@@ -547,6 +675,7 @@ def holdout_evaluation(
         in_sample_sr,
         rule,
         stressed_sr=stressed,
+        stressed_p=stressed_p,
         entries=float(entries) if isinstance(entries, int | float) else None,
         mean_exposure=float(exposure) if isinstance(exposure, int | float) else None,
     )

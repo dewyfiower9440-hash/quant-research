@@ -186,12 +186,15 @@ def decide(
     rule: DecisionRule,
     *,
     stressed_sr: Mapping[str, float | None] | None = None,
+    stressed_p: Mapping[str, float | None] | None = None,
     breakeven: float | None = None,
     entries: float | None,
     mean_exposure: float | None,
 ) -> Verdict:
     """The one-bit decision. `stressed_sr` maps a stress name (cost x2.0, cost x3.0, lag+1, lagx2) to the SR of the
-    re-evaluated strategy on the holdout (None: the re-evaluation was impossible -> counts as not maintained)."""
+    re-evaluated strategy on the holdout (None: the re-evaluation was impossible -> counts as not maintained).
+    `stressed_p` (ADR-076 decision 2): the same stresses' one-sided `sr_test` p-values, RECORDED in the detail for
+    the strengthened lag rule's calculation; they decide nothing here (the rule and its hash are unchanged)."""
     pnl = np.asarray(holdout_pnl, dtype=np.float64)
     missing = preconditions(pnl, rule, entries=entries, mean_exposure=mean_exposure)
     if missing:
@@ -241,4 +244,6 @@ def decide(
         "kurtosis": stats.kurt,
         "insufficient": False,
     }
+    if stressed_p is not None:  # absent when not given: the detail of earlier callers keeps its shape
+        detail["stressed_p"] = dict(stressed_p)
     return Verdict(not reasons, tuple(reasons), detail)
