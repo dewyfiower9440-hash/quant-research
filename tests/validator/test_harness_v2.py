@@ -1,0 +1,240 @@
+"""Harness v2 (t1impl2): the stricter of two nulls (ADR-071 decision 4), the probe's registered verdict (ADR-074
+decision 4) and the same-market repetition correlation (ADR-072 decision 5)."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+
+import numpy as np
+import pytest
+
+from quant_research.validator.funnel_power import (
+    MeanTest,
+    NullCount,
+    budget_probed,
+    funnel_columns,
+    harness_v2_design,
+    harness_v2_variant,
+    mean_test,
+    null_count,
+    probe_finding,
+    repetition_correlation,
+    spearman_rho,
+    strength_zero_problem,
+    stricter_null,
+    v2_variant_problem,
+)
+
+
+def test_a_v1_run_keeps_its_design_and_a_v2_run_names_source_clip_sign_and_cost() -> None:
+    """ADR-071 decision 6, ADR-077 decision 8: no v2 option -> None (v1 setups unchanged)."""
+
+    def design(source: str, cost: str) -> dict[str, object] | None:
+        return harness_v2_design(source=source, cost=cost, switch=None, budget_probe=False, strength_zero=False)
+
+    assert design("bootstrap", "prior") is None
+    assert design("neutral", "prior") == {
+        "harness": 2,
+        "source": "neutral-v1",
+        "cost": "prior",
+        "winsor": 0.99,
+        "sign_unit": "day-common",
+    }
+    boot = design("bootstrap", "cost-cal-v1:ecb38effb8f1")
+    assert boot == {"harness": 2, "source": "bootstrap", "cost": "cost-cal-v1:ecb38effb8f1"}
+    # review of step 4: the switch and the budget probe are not design keys (the off / on pair shares one setup)
+    probe = harness_v2_design(
+        source="neutral", cost="prior", switch="s1_exposure", budget_probe=True, strength_zero=False
+    )
+    assert probe == design("neutral", "prior")
+    only_switch = harness_v2_design(
+        source="bootstrap", cost="prior", switch="s1_exposure", budget_probe=False, strength_zero=False
+    )
+    assert only_switch == {"harness": 2, "source": "bootstrap", "cost": "prior"}  # still a v2 run
+    with pytest.raises(ValueError):
+        design("permute", "prior")
+    with pytest.raises(ValueError):
+        design("neutral", " ")
+
+
+def test_the_budget_probe_takes_the_pre_assigned_third_of_the_replications() -> None:
+    assert [r for r in range(9) if budget_probed(r)] == [0, 3, 6]
+    assert sum(budget_probed(r) for r in range(43)) == 15
+
+
+def _setup(source: str, zero: Mapping[str, object] | None) -> dict[str, object]:
+    out: dict[str, object] = {"design": {"harness": 2, "source": source}}
+    if zero is not None:
+        out["strength_zero"] = zero
+    return out
+
+
+def test_a_neutral_v2_measurement_needs_a_passed_strength_zero_check() -> None:
+    """ADR-071 decision 5: both oracles |mean| <= 0.2 and <= 2 se; a failed check refuses even a trial."""
+    ok = {"slow_reversion": {"mean": 0.05, "se": 0.07}, "cross": {"mean": -0.1, "se": 0.07}}
+    bad = {"slow_reversion": {"mean": 0.16, "se": 0.07}, "cross": {"mean": -0.1, "se": 0.07}}  # 0.16 > 2 se
+    assert strength_zero_problem(_setup("neutral-v1", ok), trial=False) is None
+    why = strength_zero_problem(_setup("neutral-v1", bad), trial=True)
+    assert why is not None and "slow_reversion" in why
+    missing = strength_zero_problem(_setup("neutral-v1", None), trial=False)
+    assert missing is not None and "--strength-zero" in missing
+    assert strength_zero_problem(_setup("neutral-v1", None), trial=True) is None  # a trial may look first
+    assert strength_zero_problem(_setup("neutral-v1", {"cross": ok["cross"]}), trial=False) is not None  # one alpha
+    assert strength_zero_problem(_setup("bootstrap", None), trial=False) is None  # the comparison null
+
+
+def test_a_v2_row_keeps_its_batchs_funnel_and_the_proxy_to_exposure_rank_correlation() -> None:
+    """ADR-070 decision 2: the S3 point, the S2 points (point, SR, gross, status), the finite S1 scores, the proxy's
+    quantiles, and the rank correlation of the S1 proxy with S2's real gross over the promoted points."""
+    inf = float("-inf")
+    s1: list[tuple[int, dict[str, object]]] = [
+        (1, {"score": 2.0, "exposure_proxy": 0.30}),
+        (2, {"score": 1.0, "exposure_proxy": 0.10}),
+        (3, {"score": inf, "exposure_proxy": 0.02}),  # no finite score: not counted, its proxy still is
+        (4, {"score": 0.5, "exposure_proxy": 0.20}),
+        (5, {"score": 0.1, "exposure_proxy": None}),
+    ]
+    s2: list[tuple[str, dict[str, object]]] = [
+        ("done", {"point": {"p": 1}, "sr_daily": 0.11, "gross_exposure": 0.25, "s1_trial_id": 1}),
+        ("done", {"point": {"p": 2}, "sr_daily": -0.02, "gross_exposure": 0.05, "s1_trial_id": 2}),
+        ("done", {"point": {"p": 4}, "sr_daily": 0.03, "gross_exposure": 0.12, "s1_trial_id": 4}),
+        ("rejected", {"point": {"p": 5}, "s1_trial_id": 5}),  # no gross: no pair
+    ]
+    cols = funnel_columns(s1, s2, {"p": 1})
+    assert cols["s3_point"] == {"p": 1} and cols["s1_finite"] == 4 and cols["s1_best_score"] == 2.0
+    assert cols["s1_exposure_q"] == pytest.approx([0.044, 0.15, 0.27])  # quantiles 0.1 / 0.5 / 0.9 of 4 proxies
+    assert cols["s2_points"] == [
+        {"point": {"p": 1}, "sr": 0.11, "gross": 0.25, "status": "done"},
+        {"point": {"p": 2}, "sr": -0.02, "gross": 0.05, "status": "done"},
+        {"point": {"p": 4}, "sr": 0.03, "gross": 0.12, "status": "done"},
+        {"point": {"p": 5}, "sr": None, "gross": None, "status": "rejected"},
+    ]
+    assert cols["s1_exposure_proxy_vs_s2"] == pytest.approx(1.0)  # 0.30 > 0.20 > 0.10 and 0.25 > 0.12 > 0.05
+    assert cols["oracle_distance"] is None  # not registered yet
+    empty = funnel_columns([], [], None)
+    assert (empty["s1_finite"], empty["s1_best_score"], empty["s1_exposure_q"]) == (0, None, None)
+    assert empty["s1_exposure_proxy_vs_s2"] is None and empty["s2_points"] == []
+
+
+def test_the_rank_correlation_averages_ties_and_needs_three_varying_pairs() -> None:
+    assert spearman_rho([1.0, 2.0, 3.0], [3.0, 2.0, 1.0]) == pytest.approx(-1.0)
+    assert spearman_rho([1.0, 2.0, 2.0, 4.0], [1.0, 3.0, 2.0, 4.0]) == pytest.approx(0.9486832980505138)
+    assert spearman_rho([1.0, 2.0], [1.0, 2.0]) is None
+    assert spearman_rho([1.0, 1.0, 1.0], [1.0, 2.0, 3.0]) is None
+    with pytest.raises(ValueError):
+        spearman_rho([1.0], [1.0, 2.0])
+
+
+def _row(cause: str, validated: bool | None, alpha: str = "none") -> dict[str, object]:
+    return {"alpha": alpha, "cause": cause, "validated": validated}
+
+
+def test_a_null_run_counts_its_false_candidates_and_passes() -> None:
+    rows = [
+        _row("candidate", True),
+        _row("candidate", False),
+        _row("no_signal", None),
+        _row("candidate", True, "cross"),
+    ]
+    assert null_count("neutral", rows) == NullCount("neutral", 3, 2, 1)
+
+
+def test_a_state_file_holds_one_harness_variant() -> None:
+    """Review of step 4: every v2 row names its source, cost, switch and S1 budget; rows of another variant (or of
+    a v1 run) in the same state file are refused, a v1 file with a v1 run is fine."""
+    off = harness_v2_variant(source="neutral", cost="prior", switch=None, budget_probe=False)
+    on = harness_v2_variant(source="neutral", cost="prior", switch="s1_exposure", budget_probe=False)
+    probe = harness_v2_variant(source="neutral", cost="prior", switch=None, budget_probe=True)
+    assert off == {"v2": {"source": "neutral-v1", "cost": "prior", "switch": None, "s1_count": None}}
+    assert on["v2"] != off["v2"] and probe["v2"] != off["v2"]
+    v1_row: dict[str, object] = {"alpha": "none"}
+    assert v2_variant_problem([dict(off), dict(off)], off) is None
+    assert v2_variant_problem([], on) is None and v2_variant_problem([v1_row], None) is None
+    for rows, variant in (([dict(off)], on), ([dict(off)], probe), ([v1_row], off), ([dict(off)], None)):
+        why = v2_variant_problem(rows, variant)
+        assert why is not None and "another harness variant" in why
+
+
+def test_the_stricter_null_takes_the_larger_of_each_gate_number() -> None:
+    """ADR-071 decision 4 with ADR-070 decision 4 (b): both nulls must stay within both gate numbers."""
+    boot, neut = NullCount("bootstrap", 888, 3, 1), NullCount("neutral", 888, 4, 0)
+    assert stricter_null([boot, neut]) == NullCount("max(bootstrap, neutral)", 888, 4, 1)
+    # review: 3 / 0 must not hide the other null's 2 false passes
+    crossed = stricter_null([NullCount("bootstrap", 888, 3, 0), NullCount("neutral", 888, 2, 2)])
+    assert (crossed.candidates, crossed.passes) == (3, 2)
+    with pytest.raises(ValueError, match="different batch counts"):
+        stricter_null([boot, NullCount("neutral", 887, 0, 0)])
+    with pytest.raises(ValueError, match="one bootstrap and one neutral"):
+        stricter_null([boot, boot])
+
+
+def test_the_mean_test_reads_the_90_percent_interval_against_zero_and_the_margin() -> None:
+    zero = mean_test([-0.1, 0.1] * 222, margin=0.2)  # mean 0, se 0.0047
+    assert zero.equivalent_zero and not zero.above_zero and zero.n == 444
+    above = mean_test([0.3, 0.5] * 222, margin=0.2)  # mean 0.4
+    assert above.above_zero and not above.equivalent_zero
+    edge = mean_test([0.19, 0.21] * 222, margin=0.2)  # the interval reaches past +0.2
+    assert not edge.equivalent_zero and edge.above_zero
+    assert edge.se == pytest.approx(float(np.std([0.19, 0.21] * 222, ddof=1)) / math.sqrt(444))
+    with pytest.raises(ValueError):
+        mean_test([1.0], margin=0.2)
+    with pytest.raises(ValueError):
+        mean_test([1.0, float("nan")], margin=0.2)
+    with pytest.raises(ValueError):
+        mean_test([1.0, 2.0], margin=0.0)
+
+
+ZERO = MeanTest(0.0, 0.05, 444, False, True)
+POS = MeanTest(0.4, 0.05, 444, True, False)
+VAGUE = MeanTest(0.1, 0.1, 444, False, False)
+SMALL = MeanTest(0.10, 0.048, 444, True, True)  # 90 % interval (0.021, 0.179): above 0 and inside +-0.2
+
+
+def test_a_small_mean_can_be_above_zero_and_equivalent_to_zero_at_once() -> None:
+    small = mean_test([0.10 - 1.0114, 0.10 + 1.0114] * 222, margin=0.2)  # mean 0.10, se about 0.048
+    assert small.above_zero and small.equivalent_zero and small.se == pytest.approx(0.048, abs=0.001)
+
+
+@pytest.mark.parametrize(
+    ("i", "ii", "iii", "iv", "finding"),
+    [
+        (ZERO, POS, POS, POS, "not_reproduced"),
+        (SMALL, ZERO, ZERO, SMALL, "H5"),  # review: (i) both > 0 and = 0: the ADR lists H5 before "not reproduced"
+        (SMALL, POS, POS, ZERO, "between_blocks"),
+        (POS, ZERO, ZERO, POS, "H5"),
+        (POS, POS, POS, ZERO, "between_blocks"),
+        (POS, POS, ZERO, POS, "directionless"),  # (ii) > 0 rules H5 out
+        (VAGUE, POS, ZERO, POS, "directionless"),
+        (POS, VAGUE, ZERO, POS, "unexplained"),  # (ii) neither 0 nor > 0
+        (VAGUE, VAGUE, VAGUE, VAGUE, "unexplained"),
+    ],
+)
+def test_the_probe_finding_follows_the_registered_rules(
+    i: MeanTest, ii: MeanTest, iii: MeanTest, iv: MeanTest, finding: str
+) -> None:
+    assert probe_finding(i, ii, iii, iv)[0] == finding
+
+
+def test_independent_seeds_give_a_repetition_correlation_near_zero_and_one_market_outcome_gives_one() -> None:
+    rng = np.random.default_rng(4)
+    free = (rng.random((43, 5)) < 0.13).tolist()
+    r = repetition_correlation(free, draws=500, seed=1)
+    assert r is not None
+    assert abs(r.rho) < 0.1 and r.upper > r.rho and (r.markets, r.seeds) == (43, 5)
+    fixed = [[m % 3 == 0] * 5 for m in range(43)]  # each market recovers with every seed or with none
+    one = repetition_correlation(fixed, draws=200, seed=1)
+    assert one is not None and one.rho == pytest.approx(1.0)
+
+
+def test_a_table_without_variation_gives_no_repetition_correlation() -> None:
+    """Review of step 4: no recovery at all (or all) is not independence (rho 0): there is no estimate."""
+    assert repetition_correlation([[False] * 5 for _ in range(43)], draws=50) is None
+    assert repetition_correlation([[True] * 5 for _ in range(43)], draws=50) is None
+
+
+def test_a_repetition_correlation_needs_two_markets_with_the_same_two_or_more_seeds() -> None:
+    with pytest.raises(ValueError):
+        repetition_correlation([[True, False]])
+    with pytest.raises(ValueError):
+        repetition_correlation([[True], [False]])

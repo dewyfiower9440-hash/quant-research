@@ -30,6 +30,7 @@ from quant_research.validator.null_pipeline import (
     hourly_closes,
     incomplete_verdict,
     parse_null,
+    probe_z,
     random_factory,
     realizable_z,
     register_and_judge,
@@ -230,6 +231,27 @@ def test_every_stress_re_run_records_its_one_sided_p_next_to_its_sr(
         pnl = unblob(bytes(row[0]))
         assert stressed_p[name] == sr_test(pnl, rule).p_value
         assert stressed_sr[name] == pytest.approx(sharpe(pnl), nan_ok=True)
+
+
+def test_the_probe_is_one_fixed_spec_on_the_holdout_scored_by_its_own_z(
+    env: tuple[Catalog, TrialLedger], base: Panel
+) -> None:
+    """ADR-074 decision 2: no search, one run (one harness trial), z = daily SR x sqrt(days)."""
+    catalog, ledger = env
+    sp = synthetic_splits(base, SyntheticSpec(null="neutral"), seed=4, warmup_days=5, sel_days=14, conf_days=8)
+    body = templates()["mean_reversion"].model_dump(mode="json")
+    body["universe"] = {"selector": "pit_top_liquidity", "n": 3, "rebalance": "1d"}
+    from quant_research.strategy.spec import StrategySpec
+
+    before = int(ledger.store.conn.execute("select count(*) from trial").fetchone()[0])
+    r = probe_z(StrategySpec.model_validate(body), sp.holdout, catalog, ledger, seed=1)
+    assert int(ledger.store.conn.execute("select count(*) from trial").fetchone()[0]) == before + 1
+    assert r.status == "done" and r.days > 0
+    row = ledger.store.conn.execute(
+        "select b.pnl_daily from backtest_run b join trial t using (trial_id) where t.fold = 'probe'"
+    ).fetchone()
+    pnl = unblob(bytes(row[0]))
+    assert r.z == pytest.approx(sharpe(pnl) * np.sqrt(pnl.shape[0]))
 
 
 def test_holdout_evaluation_refuses_a_lag_stress_without_a_rebuilt_panel(

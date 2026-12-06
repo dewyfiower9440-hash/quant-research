@@ -32,9 +32,11 @@ import numpy as np
 import structlog
 from numpy.typing import NDArray
 
+from quant_research.backtest.cost_calibration import CostCalibration
+from quant_research.backtest.costs import CostModel
 from quant_research.backtest.panel import Panel, slice_panel
 from quant_research.backtest.panel_store import Window
-from quant_research.backtest.run import RunConfig, experiment_config, run_backtest, unblob
+from quant_research.backtest.run import Engine, RunConfig, experiment_config, run_backtest, unblob
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger, experiment_key
 from quant_research.search.bandit import BanditPrior, FamilyBandit
@@ -492,6 +494,16 @@ def _daily_resid(ledger: TrialLedger, trial_id: int) -> F64 | None:
     return unblob(bytes(row[0])) if row is not None and row[0] is not None else None
 
 
+def stage_config(engine: Engine, seed: int, calibration: CostCalibration | None) -> RunConfig:
+    """A campaign stage's run configuration: the priors (None, every campaign before c3), or the calibrated costs of
+    a D4-1 table (ADR-077 decision 8: harness v2; c3 on registration), without the validator's prior floor."""
+    if calibration is None:
+        return RunConfig(engine=engine, seed=seed)
+    return RunConfig(
+        engine=engine, seed=seed, cost=CostModel(calibration=calibration.version_id), calibration_table=calibration
+    )
+
+
 def cross_confirm(
     ledger: TrialLedger,
     catalog: Catalog,
@@ -502,12 +514,13 @@ def cross_confirm(
     *,
     fold: str,
     seed: int,
+    calibration: CostCalibration | None = None,
 ) -> CrossResult | None:
     """Run (or reuse, on a replayed batch) the spec's S3 on the other window's confirmation split as one trial in fold
     `<fold>:x`, and pool its daily pnl with the own S3's. Each split is a separate backtest: no run crosses the sealed
     holdout between the research windows (v2.2 §2.1). None when the cross run was refused."""
     spec = build_point(space, point)
-    cfg = RunConfig(engine="event", seed=seed)  # the pipeline's S3 engine
+    cfg = stage_config("event", seed, calibration)  # the pipeline's S3 engine
     h, conf = experiment_config(spec, other_confirmation, catalog, cfg)
     fold_x = f"{fold}:x"
     prior = existing_trial(ledger, experiment_key(h, conf), "S3", fold_x)
@@ -621,6 +634,7 @@ def run_batch(
     config: CampaignConfig,
     prior_s3: Mapping[str, int] | None = None,
     prior_pairs: frozenset[str] = frozenset(),
+    calibration: CostCalibration | None = None,
 ) -> tuple[CauseCode, BatchSummary, float]:
     if infeasible(cell, config.space_version):  # before any panel is loaded: nothing is evaluated, no N
         return "infeasible", BatchSummary(0, 0, 0, 0, None, None, None, None, None, (), infeasible=True), 0.0
@@ -689,6 +703,8 @@ def run_batch(
         seed=seed,
         fold=f"{state.run_id}:{cell.key}:{pull}",
         bandit=bandit,
+        s2_config=None if calibration is None else stage_config("vector", seed, calibration),
+        s3_config=None if calibration is None else stage_config("event", seed, calibration),
     )
     prior = (prior_s3 or {}).get(cell.window, 0)
     threshold = s3_null_threshold(state.history, cell.window, _days(confirmation), prior=prior)
@@ -721,6 +737,7 @@ def run_batch(
                 selection_sr=config.selection_sr,
                 space_version=config.space_version,
                 prior_pairs=prior_pairs,
+                calibration=calibration,
             ),
             cell=cell,
         )
@@ -797,6 +814,7 @@ def with_cross(
     prior_pairs: frozenset[str] = frozenset(),
     stage1_rule: Stage1Rule = "r0",
     selection_sr: SelectionSR = "raw",
+    calibration: CostCalibration | None = None,
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
     window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar."""
@@ -819,6 +837,7 @@ def with_cross(
         other_confirmation,
         fold=fold,
         seed=seed,
+        calibration=calibration,
     )
     if x is None:
         return summary
@@ -876,6 +895,7 @@ def run_campaign(
     rounds: Rounds | None = None,
     prior_s3: Mapping[str, int] | None = None,
     prior_pairs: frozenset[str] = frozenset(),  # ADR-058 re-examination: earlier campaigns' pairs (cell rule)
+    calibration: CostCalibration | None = None,  # ADR-077 decision 8: the stages' calibrated costs (None: priors)
 ) -> CampaignOutcome:
     """Run batches until the batch or time budget is used, the stop check fires or the gate refuses. When nothing is
     eligible: without `rounds` the campaign is `exhausted`; with them the next ADR-049 round starts (persisted), and
@@ -933,6 +953,7 @@ def run_campaign(
                 config=config,
                 prior_s3=prior_s3,
                 prior_pairs=prior_pairs,
+                calibration=calibration,
             )
         except (MemoryError, PermissionError) as e:  # not a property of the cell: stop, nothing recorded, resumable
             log.warning("campaign.batch_transient", cell=cell.key, error=f"{type(e).__name__}: {e}")

@@ -19,7 +19,7 @@ import numpy as np
 import numpy.typing as npt
 
 from quant_research.search.multiplicity import psr, sharpe_stats
-from quant_research.validator.null_pipeline import Alpha, oracle_pnl, wilson
+from quant_research.validator.null_pipeline import Alpha, StrengthZero, oracle_pnl, strength_zero_valid, wilson
 from quant_research.validator.verdict import DecisionRule, sr_test
 
 Verdict = Literal["sufficient", "low", "null_stop", "incomplete"]
@@ -1516,3 +1516,283 @@ def render_paired(
         "- 결과를 본 뒤 조건을 바꾸지 않는다(ADR-062).",
     ]
     return "\n".join(lines) + "\n"
+
+
+# ---- harness v2 (t1impl2): the setup keys, the stricter null, the probe's TOST verdict, the repetition correlation
+
+NullSource = Literal["bootstrap", "neutral"]
+HARNESS_V2 = 2  # ADR-067 addendum 3: the harness version of the v2 setups (v1 setups have no such key)
+SOURCE_NAMES = {"neutral": "neutral-v1", "bootstrap": "bootstrap"}  # ADR-071 decision 6
+S1_EXPOSURE_BAR = 0.05  # ADR-070 decision 1 (question 4-1): the S1 bar of the switch, the S3 one
+BUDGET_PROBE_S1 = 120  # ADR-070 decision 3: twice the S1 budget of 60
+BUDGET_PROBE_EVERY = 3  # ...on the pre-assigned third of the signal replications (rep % 3 == 0)
+
+
+def harness_v2_design(
+    *, source: str, cost: str, switch: str | None, budget_probe: bool, strength_zero: bool
+) -> dict[str, object] | None:
+    """The setup design keys of a harness v2 run (ADR-071 decision 6, ADR-077 decision 8); None when no v2 option
+    is given, so the setups of v1 runs keep their design unchanged. The switch and the budget probe are NOT in the
+    design: the off / on pair and the probe share one setup (start N, symbols, strengths), as V0' / V1 and
+    m1a..m1c do, and differ on the rows (`harness_v2_variant`)."""
+    if source not in SOURCE_NAMES:
+        raise ValueError(f"unknown source {source!r}; one of {sorted(SOURCE_NAMES)}")
+    if not cost.strip():
+        raise ValueError("cost must be 'prior' or a calibration table id")
+    if source == "bootstrap" and cost == "prior" and switch is None and not budget_probe and not strength_zero:
+        return None
+    out: dict[str, object] = {"harness": HARNESS_V2, "source": SOURCE_NAMES[source], "cost": cost}
+    if source == "neutral":
+        out |= {"winsor": 0.99, "sign_unit": "day-common"}
+    return out
+
+
+def harness_v2_variant(*, source: str, cost: str, switch: str | None, budget_probe: bool) -> dict[str, object]:
+    """What every row of a harness v2 run says about its run: source, cost, the S1 exposure switch and the S1
+    budget. One state file holds one variant (`v2_variant_problem`)."""
+    return {
+        "v2": {
+            "source": SOURCE_NAMES[source],
+            "cost": cost,
+            "switch": switch,
+            "s1_count": BUDGET_PROBE_S1 if budget_probe else None,
+        }
+    }
+
+
+def v2_variant_problem(rows: Sequence[Mapping[str, object]], variant: Mapping[str, object] | None) -> str | None:
+    """Rows of another v2 variant (or of a v1 run) in the state file: the keys of a batch are the same across
+    variants, so a mixed file would silently skip batches and mix nulls. None = the file fits this run."""
+    mine = None if variant is None else variant.get("v2")
+    other = next((r.get("v2") for r in rows if r.get("v2") != mine), mine)
+    if other != mine:
+        return f"the state file holds rows of another harness variant ({other} != {mine})"
+    return None
+
+
+STRENGTH_ZERO_ALPHAS = ("slow_reversion", "cross")  # ADR-071 decision 5
+STRENGTH_ZERO_DRAWS = 200
+
+
+def strength_zero_record(r: StrengthZero) -> dict[str, object]:
+    """One alpha's M4-0 line of the setup: the oracle z at strength 0 and the validity of decision 5."""
+    return {"mean": r.mean, "se": r.se, "draws": r.draws, "null": r.null, "valid": r.valid}
+
+
+def strength_zero_problem(setup: Mapping[str, object], *, trial: bool) -> str | None:
+    """ADR-071 decision 5: a v2 measurement on the neutral source starts only after M4-0 found both oracles' strength-0
+    mean within |z| <= 0.2 and 2 se. A failed M4-0 refuses even a trial; a missing one refuses a registered run."""
+    design = setup.get("design")
+    source = cast(Mapping[str, object], design).get("source") if isinstance(design, Mapping) else None
+    if source != SOURCE_NAMES["neutral"]:
+        return None  # the structure-keeping null is the comparison, not the harness v2 source
+    raw = setup.get("strength_zero")
+    if not isinstance(raw, Mapping):
+        return None if trial else "no strength-0 record (M4-0, ADR-071 decision 5): run --strength-zero first"
+    found = cast(Mapping[str, object], raw)
+    bad: list[str] = []
+    for alpha in STRENGTH_ZERO_ALPHAS:
+        line = found.get(alpha)
+        mean = cast(Mapping[str, object], line).get("mean") if isinstance(line, Mapping) else None
+        se = cast(Mapping[str, object], line).get("se") if isinstance(line, Mapping) else None
+        ok = isinstance(mean, float) and isinstance(se, float) and strength_zero_valid(mean, se)
+        if not ok:
+            bad.append(f"{alpha} {mean}/{se}")
+    if bad:
+        return "the strength-0 check failed (ADR-071 decision 5: |mean| <= 0.2 and <= 2 se): " + ", ".join(bad)
+    return None
+
+
+def _avg_ranks(x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    order = np.argsort(x, kind="stable")
+    ranks = np.empty(x.shape[0], dtype=np.float64)
+    ranks[order] = np.arange(x.shape[0], dtype=np.float64)
+    for v in np.unique(x):  # ties share their mean rank
+        tied = x == v
+        ranks[tied] = ranks[tied].mean()
+    return ranks
+
+
+def spearman_rho(a: Sequence[float], b: Sequence[float]) -> float | None:
+    """Rank correlation with averaged ties; None with fewer than 3 pairs or a constant side."""
+    if len(a) != len(b):
+        raise ValueError("spearman_rho needs pairs")
+    if len(a) < 3:
+        return None
+    ra, rb = _avg_ranks(np.asarray(a, dtype=np.float64)), _avg_ranks(np.asarray(b, dtype=np.float64))
+    if float(np.std(ra)) == 0.0 or float(np.std(rb)) == 0.0:
+        return None
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def _finite_of(m: Mapping[str, object], key: str) -> float | None:
+    v = m.get(key)
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def funnel_columns(
+    s1: Sequence[tuple[int, Mapping[str, object]]],
+    s2: Sequence[tuple[str, Mapping[str, object]]],
+    s3_point: object,
+) -> dict[str, object]:
+    """ADR-070 decision 2 (with ADR-069 decision 5's fields): what a v2 row keeps of its batch's funnel. `s1` =
+    (trial id, metrics) of the batch's S1 trials, `s2` = (status, metrics) of its S2 trials. `oracle_distance` (the
+    registered distance of the S3 point from the oracle) stays None until that distance is registered."""
+    scores = [x for _id, m in s1 if (x := _finite_of(m, "score")) is not None]
+    proxies = [x for _id, m in s1 if (x := _finite_of(m, "exposure_proxy")) is not None]
+    proxy_of = {tid: _finite_of(m, "exposure_proxy") for tid, m in s1}
+    pairs: list[tuple[float, float]] = []
+    points: list[dict[str, object]] = []
+    for status, m in s2:
+        gross = _finite_of(m, "gross_exposure")
+        points.append({"point": m.get("point"), "sr": _finite_of(m, "sr_daily"), "gross": gross, "status": status})
+        sid = m.get("s1_trial_id")
+        proxy = proxy_of.get(sid) if isinstance(sid, int) else None
+        if proxy is not None and gross is not None:
+            pairs.append((proxy, gross))
+    q = None
+    if proxies:
+        q = [float(v) for v in np.quantile(np.asarray(proxies), [0.1, 0.5, 0.9])]
+    return {
+        "s3_point": s3_point,
+        "s2_points": points,
+        "s1_finite": len(scores),
+        "s1_best_score": max(scores) if scores else None,
+        "s1_exposure_q": q,
+        "oracle_distance": None,
+        "s1_exposure_proxy_vs_s2": spearman_rho([p for p, _ in pairs], [g for _, g in pairs]),
+    }
+
+
+def budget_probed(rep: int) -> bool:
+    """ADR-070 decision 3: the pre-assigned third of the replications that run S1 at twice the budget."""
+    return rep % BUDGET_PROBE_EVERY == 0
+
+
+Z90 = 1.6448536269514722  # one-sided 95 % = two-sided 90 % (TOST)
+
+
+@dataclass(frozen=True, slots=True)
+class NullCount:
+    source: str
+    batches: int
+    candidates: int  # false candidates (the batch cleared the R0 bar)
+    passes: int  # false final passes (the validator passed it too)
+
+
+def null_count(source: str, rows: Sequence[Mapping[str, object]]) -> NullCount:
+    """The false candidates and final passes of one null run's rows (alpha `none`)."""
+    null = [r for r in rows if r.get("alpha") == "none"]
+    return NullCount(
+        source,
+        len(null),
+        sum(1 for r in null if r.get("cause") == "candidate"),
+        sum(1 for r in null if r.get("validated") is True),
+    )
+
+
+def stricter_null(counts: Sequence[NullCount]) -> NullCount:
+    """ADR-071 decision 4: v2 measurements run the structure-keeping (`bootstrap`) and the neutralised (`neutral`)
+    null and are judged by the stricter side. The gate has two numbers (false candidates, false final passes) and
+    BOTH nulls must stay within both (ADR-070 decision 4 (b)), so the count to judge is the larger of each number
+    (review: one null's row alone let 3 / 0 hide the other's 2 / 2). Both nulls must have run the same batches."""
+    if len(counts) != 2 or {c.source for c in counts} != {"bootstrap", "neutral"}:
+        raise ValueError(f"the stricter null needs one bootstrap and one neutral count, got {counts}")
+    if counts[0].batches != counts[1].batches:
+        raise ValueError(f"the two nulls ran different batch counts: {counts}")
+    return NullCount(
+        "max(bootstrap, neutral)",
+        counts[0].batches,
+        max(c.candidates for c in counts),
+        max(c.passes for c in counts),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MeanTest:
+    mean: float
+    se: float
+    n: int
+    above_zero: bool  # one-sided 95 %: mean - 1.645 se > 0
+    equivalent_zero: bool  # TOST: the 90 % interval inside (-margin, +margin)
+
+
+def mean_test(values: Sequence[float], *, margin: float) -> MeanTest:
+    """ADR-074 decision 4: the probe's mean z per variant, its one-sided test against 0 and its equivalence to 0
+    (90 % TOST with the registered margin), normal approximation. Fewer than 2 values is refused."""
+    x = np.asarray(values, dtype=np.float64)
+    if x.shape[0] < 2 or not np.all(np.isfinite(x)):
+        raise ValueError("a mean test needs >= 2 finite values")
+    if margin <= 0:
+        raise ValueError(f"margin must be > 0, got {margin}")
+    mean = float(x.mean())
+    se = float(x.std(ddof=1)) / math.sqrt(x.shape[0])
+    lo, hi = mean - Z90 * se, mean + Z90 * se
+    return MeanTest(mean, se, int(x.shape[0]), lo > 0, -margin < lo and hi < margin)
+
+
+ProbeFinding = Literal["H5", "between_blocks", "directionless", "not_reproduced", "unexplained"]
+
+
+def probe_finding(
+    bootstrap: MeanTest, neutral: MeanTest, block1: MeanTest, blocksign: MeanTest
+) -> tuple[ProbeFinding, str]:
+    """ADR-074 decision 4 (registered before the measurement), variants (i) bootstrap, (ii) neutral, (iii) block 1
+    day, (iv) block-aligned sign. Checked in the order the ADR lists them (H5, between blocks, directionless, not
+    reproduced); the first rule that holds is the finding. A small mean can be both `above_zero` and
+    `equivalent_zero` (0.10 with se 0.048), so two rules can hold at once: the listed order decides until an
+    ADR-074 addendum registers another priority before the measurement."""
+    if bootstrap.above_zero and block1.equivalent_zero and blocksign.above_zero and neutral.equivalent_zero:
+        return "H5", "(i) > 0, (iii) = 0, (iv) > 0, (ii) = 0: directional structure inside a block"
+    if bootstrap.above_zero and blocksign.equivalent_zero and block1.above_zero:
+        return "between_blocks", "(i) > 0, (iv) = 0, (iii) > 0: structure between blocks (long memory)"
+    if neutral.above_zero and blocksign.above_zero and block1.equivalent_zero:
+        return "directionless", "(ii) > 0, (iv) > 0, (iii) = 0: clustering or tails"
+    if bootstrap.equivalent_zero:
+        return "not_reproduced", "(i) equivalent to 0"
+    return "unexplained", "no registered pattern holds"
+
+
+@dataclass(frozen=True, slots=True)
+class RepetitionCorrelation:
+    """ADR-072 decision 5: the within-market correlation of recoveries over search seeds (one-way ANOVA ICC for
+    binary outcomes) and its one-sided 95 % upper bound by a market (cluster) bootstrap."""
+
+    rho: float
+    upper: float
+    markets: int
+    seeds: int
+    rate: float
+
+
+def _icc(table: npt.NDArray[np.float64]) -> float:
+    m, k = table.shape
+    grand = float(table.mean())
+    means = table.mean(axis=1)
+    msb = k * float(np.sum((means - grand) ** 2)) / (m - 1)
+    msw = float(np.sum((table - means[:, None]) ** 2)) / (m * (k - 1))
+    den = msb + (k - 1) * msw
+    return math.nan if den <= 0 else (msb - msw) / den  # no variation at all: no estimate
+
+
+def repetition_correlation(
+    recovered: Sequence[Sequence[bool]], *, draws: int = 2000, seed: int = 0
+) -> RepetitionCorrelation | None:
+    """`recovered[market][seed]`: whether the batch with that search seed on that market recovered the alpha.
+    Every market needs the same number (>= 2) of seeds; >= 2 markets. None when no batch or every batch recovered
+    (a table without variation says nothing about the correlation: it is not read as independence). The estimate
+    may be negative (sampling). `upper` is the 95th percentile of the estimates over markets drawn with
+    replacement (draws without variation left out). NOT a calibrated bound: the review's simulation (43 markets x
+    5 seeds, p 0.13) found it covers the true rho in about 0.79-0.88 of the cases, not 0.95. ADR-072's K_eff must
+    not read it as a 95 % bound until the bound's method and its coverage are registered (M4c registration)."""
+    table = np.asarray([[1.0 if v else 0.0 for v in row] for row in recovered], dtype=np.float64)
+    if table.ndim != 2 or table.shape[0] < 2 or table.shape[1] < 2:
+        raise ValueError("the repetition correlation needs >= 2 markets with the same >= 2 seeds each")
+    rho = _icc(table)
+    if math.isnan(rho):
+        return None
+    rng = np.random.default_rng(seed)
+    boots = [_icc(table[rng.integers(0, table.shape[0], size=table.shape[0])]) for _ in range(draws)]
+    kept = [b for b in boots if not math.isnan(b)]
+    upper = float(np.quantile(kept, 0.95)) if kept else rho
+    return RepetitionCorrelation(rho, upper, table.shape[0], table.shape[1], float(table.mean()))

@@ -681,6 +681,35 @@ def holdout_evaluation(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ProbeResult:
+    """ADR-074 decision 2: one fixed spec on one synthetic holdout, no search (a harness trial, no real data)."""
+
+    status: str
+    z: float | None  # mean / sd x sqrt(days) of the daily net pnl; None when the run failed or the pnl is flat
+    days: int
+
+
+def probe_z(
+    spec: StrategySpec,
+    holdout: Panel,
+    catalog: Catalog,
+    ledger: TrialLedger,
+    *,
+    seed: int,
+    calibration: CostCalibration | None = None,
+) -> ProbeResult:
+    """The probe's own z on the holdout, with the validator's run configuration (costs as the harness's `cost`)."""
+    cfg = validator_run_config(seed, calibration)
+    out = run_backtest(spec, holdout, catalog, ledger, cfg, stage="reference", fold="probe")
+    if out.status != "done":
+        return ProbeResult(out.status, None, 0)
+    pnl = _pnl(ledger, out)
+    sr = sharpe(pnl)
+    days = int(pnl.shape[0])
+    return ProbeResult("done", None if not math.isfinite(sr) else sr * math.sqrt(days), days)
+
+
 def stress_latencies(latency_ns: int, timeframe_ns: int) -> dict[str, int]:
     """The two lag stresses of the rule: one bar later, and twice the latency but at least two bars (with latency 0
     the old `max(2 * lag, bar)` equalled lag+1, so the second stress was the first one again; B8 review)."""

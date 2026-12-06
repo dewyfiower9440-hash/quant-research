@@ -768,3 +768,18 @@ def test_the_cap_and_the_budget_are_part_of_the_identity_only_when_set() -> None
         CampaignConfig(n_cap=1000, family_budget=0.0)
     with _pytest.raises(ValueError, match="n_cap too"):
         CampaignConfig(family_budget=1.5)
+
+
+def test_a_campaign_stage_costs_with_the_priors_unless_a_calibration_table_is_given() -> None:
+    """ADR-077 decision 8: without a table the stage configuration (and so the experiment key) is the one of before;
+    with one, the cost model names the table and carries it, without the validator's prior floor."""
+    from quant_research.backtest.cost_calibration import CostCalibration
+    from quant_research.backtest.run import RunConfig
+    from quant_research.search.campaign_runner import stage_config
+
+    assert stage_config("event", 3, None) == RunConfig(engine="event", seed=3)
+    assert stage_config("vector", 3, None) == RunConfig(engine="vector", seed=3)
+    table = CostCalibration({"AAAUSDT": 0.0001}, {}, {}, (), (), impact_k={"AAAUSDT": 2.0})
+    cfg = stage_config("event", 3, table)
+    assert cfg.cost.calibration == table.version_id and cfg.calibration_table is table
+    assert not cfg.cost.prior_floor and cfg.engine == "event" and cfg.seed == 3

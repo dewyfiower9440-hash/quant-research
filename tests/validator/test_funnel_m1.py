@@ -478,8 +478,14 @@ def test_the_tool_wires_the_provenance_and_the_m1_report_only_path() -> None:
     rows = [c for c in chains if isinstance(c[0], ast.Call) and ast.unparse(c[0].func) == "row_of" and len(c) > 2]
     rows = [c for c in rows if not any(c != d and d[: len(c)] == c for d in rows)]  # the whole chain only
     assert len(rows) == 1
-    # every row: the M1 columns, ADR-076 decision 2's verdict numbers, and the provenance last
-    assert [ast.unparse(t) for t in rows[0][1:]] == ["loose_columns", "verdict_columns(verdict_detail)", "provenance"]
+    # every row: the M1 columns, ADR-076 decision 2's verdict numbers, the v2 funnel fields (ADR-070 decision 2;
+    # empty on a v1 run) and the provenance last
+    assert [ast.unparse(t) for t in rows[0][1:]] == [
+        "loose_columns",
+        "verdict_columns(verdict_detail)",
+        "funnel_cols",
+        "provenance",
+    ]
     guards = [
         node
         for node in ast.walk(tree)
@@ -496,3 +502,36 @@ def test_the_tool_wires_the_provenance_and_the_m1_report_only_path() -> None:
     report_branch = source.index("if a.report_only and m1k is not None:")
     assert report_branch < source.index("base = load_panel(")
     assert "return 0" in source[report_branch : source.index("if a.report_only and a.funnel is not None:")]
+
+
+def test_the_tool_sends_every_loose_candidate_to_the_validator_and_keeps_its_verdict_apart() -> None:
+    """Review L9 (T1 design §F.2-1): under M1 a batch the relaxed rule passes is judged by the validator too; its
+    verdict goes to the loose columns and the R0 columns are cleared unless the batch is an R0 candidate."""
+    import ast
+
+    tool = Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"
+    tree = ast.parse(tool.read_text(encoding="utf-8"))
+    judged = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "cause == 'candidate' or loose"
+    ]
+    assert len(judged) == 1
+    calls = [n for n in ast.walk(judged[0]) if isinstance(n, ast.Call) and ast.unparse(n.func) == "holdout_evaluation"]
+    assert len(calls) == 1
+    loose = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "loose"]
+    assert [ast.unparse(n.value) for n in loose] == ["m1k is not None and loose_candidate(summary, cause)"]
+    assigned = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Assign)}
+    assert "loose_verdict = validated if loose else None" in assigned
+    cleared = [
+        node for node in ast.walk(tree) if isinstance(node, ast.If) and ast.unparse(node.test) == "cause != 'candidate'"
+    ]
+    assert len(cleared) == 1  # no R0 candidate: the R0 verdict columns are emptied, the loose ones keep the verdict
+    assert ast.unparse(cleared[0].body[0]) == "validated, reasons_r0, insufficient_r0 = (None, (), False)"
+    keywords = {
+        f"{k.arg}={ast.unparse(k.value)}"
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "m1_fields"
+        for k in n.keywords
+    }
+    assert "validated_loose=loose_verdict" in keywords

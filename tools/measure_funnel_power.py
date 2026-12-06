@@ -129,13 +129,41 @@ def main() -> int:
     ap.add_argument("--trial", action="store_true", help="an unregistered run: no report, no pass counts")
     ap.add_argument("--m1", choices=("m1a", "m1b", "m1c"), default=None, help="a run of T1's M1 (design §F.1)")
     ap.add_argument("--m2", choices=("precise", "fast"), default=None, help="M2: a calibration set (design §F.3)")
+    # harness v2 (t1impl2; ADR-070, 071, 074, 077 decision 8): unregistered until the v2 settings hash is registered,
+    # so every v2 option needs --trial for now
+    ap.add_argument("--source", choices=("bootstrap", "neutral"), default="bootstrap", help="ADR-071 null source")
+    ap.add_argument("--cost", default="prior", help="'prior' or a calibration table id (ADR-077 decision 8)")
+    ap.add_argument("--strength-zero", action="store_true", help="M4-0: the strength-0 oracle z, then stop")
+    ap.add_argument("--switch", choices=("s1_exposure",), default=None, help="ADR-070 decision 1 switch on")
+    ap.add_argument("--budget-probe", action="store_true", help="ADR-070 decision 3: S1 at twice the budget")
     a = ap.parse_args()
     if sum(x is not None for x in (a.m1, a.m2, a.funnel)) > 1:
         ap.error("--m1, --m2 and --funnel are different measurements")
+    if a.m2 == "fast" and not a.trial:  # review L7: the fast set is a trial, never the registered M2
+        ap.error("--m2 fast is a trial set: add --trial")
     if a.space_version is None:  # a trial of an ADR-062, M1 or M2 run is a v5 run unless it says otherwise
         a.space_version = 3 if a.funnel is None and a.m1 is None and a.m2 is None else 5
     os.environ.setdefault("POLARS_MAX_THREADS", "2")
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
+
+    from quant_research.validator.funnel_power import harness_v2_design, harness_v2_variant, v2_variant_problem
+
+    v2 = harness_v2_design(
+        source=a.source, cost=a.cost, switch=a.switch, budget_probe=a.budget_probe, strength_zero=a.strength_zero
+    )
+    if v2 is not None and not a.trial:
+        ap.error("a harness v2 option is not registered yet (settings v2): add --trial")
+    if v2 is not None and (a.funnel is not None or a.report_only):
+        ap.error("the harness v2 options go with an M1 / M2 run, not with --funnel or --report-only")
+    if a.budget_probe and (a.null or a.m2 is not None):  # ADR-070 decision 3: M1-style signal replications only
+        ap.error("--budget-probe re-runs signal replications only: drop --null / --m2")
+    if a.strength_zero and a.source != "neutral":  # ADR-071 decision 5: the check of the neutral source
+        ap.error("--strength-zero checks the neutral source: add --source neutral")
+    v2_variant = (
+        None
+        if v2 is None
+        else harness_v2_variant(source=a.source, cost=a.cost, switch=a.switch, budget_probe=a.budget_probe)
+    )
 
     import math
     import sqlite3
@@ -166,6 +194,7 @@ def main() -> int:
     from quant_research.strategy.ops import KLINES, MARK
     from quant_research.strategy.space import build_point, space_of
     from quant_research.validator.funnel_power import (
+        BUDGET_PROBE_S1,
         M1_KINDS,
         M1_N_RULE,
         M1_NULL_REPS,
@@ -176,15 +205,20 @@ def main() -> int:
         PAIRED_KINDS,
         PAIRED_NULL_REPS,
         REPS,
+        S1_EXPOSURE_BAR,
+        STRENGTH_ZERO_ALPHAS,
+        STRENGTH_ZERO_DRAWS,
         VARIANTS,
         Condition,
         Key,
         RunKind,
+        budget_probed,
         closing_line,
         conditions,
         crash_level_of,
         criterion_conditions,
         defect_plan,
+        funnel_columns,
         holdout_tail,
         in_sample_sr_of,
         key_of,
@@ -211,6 +245,8 @@ def main() -> int:
         row_of,
         run_kind,
         save_setup,
+        strength_zero_problem,
+        strength_zero_record,
         v1_setup_problem,
         variant_problem,
         verdict_columns,
@@ -223,9 +259,14 @@ def main() -> int:
         leak_next_bar,
         median_quote_volume,
         parse_alpha,
+        parse_null,
+        strength_zero,
         synthetic_panel,
     )
+    from quant_research.validator.process import ValidatorError, load_validator_calibration
     from quant_research.validator.verdict import DecisionRule
+
+    null_kind = parse_null(a.source)  # ADR-071: every synthetic market of the run (v1 runs: bootstrap, as before)
 
     def read_rows(path: Path) -> list[dict[str, object]]:
         if not path.exists():
@@ -234,6 +275,13 @@ def main() -> int:
 
     zs = [float(z) for z in a.z.split(",") if z]
     root = load_settings().data_root
+    # ADR-077 decision 8: a v2 run with a table id costs every stage with it (the validator never below the priors)
+    cost_table = None
+    if a.cost != "prior":
+        try:
+            cost_table = load_validator_calibration(root, a.cost)
+        except ValidatorError as e:
+            raise SystemExit(f"--cost: {e}") from e
     state_path = a.state or root / "run" / "funnel-power.jsonl"
     setup_path = a.setup or state_path.with_suffix(".setup.json")
     rows = read_rows(state_path)
@@ -329,6 +377,9 @@ def main() -> int:
         provenance = {"code_sha": code_sha(Path(__file__).resolve().parents[1]), "settings_digest": settings_digest()}
         if (why := provenance_problem(rows, str(provenance["settings_digest"]))) is not None:
             raise SystemExit(f"{state_path}: {why}; use another --state")
+    mixed = None if a.report_only else v2_variant_problem(rows, v2_variant)  # one harness variant per state file
+    if mixed is not None:
+        raise SystemExit(f"{state_path}: {mixed}; use another --state")
     reps = a.reps or REPS
     null_reps = a.null_reps or (NULL_REPS_REMEASURE if kind == "after" else reps)
     if kind in PAIRED_KINDS:
@@ -369,6 +420,8 @@ def main() -> int:
             "quote_volume": "base panel, median per symbol",
             "cases": {c.id: c.reps for c in m2set.cases},
         }
+    if v2 is not None:  # ADR-071 decision 6 / ADR-077 decision 8: a v2 setup names its source, clip, sign and cost
+        design |= v2
     if setup and setup.get("design") != design:
         raise SystemExit(
             f"{setup_path} was fixed with another design or seed: {setup.get('design')} != {design}; "
@@ -517,18 +570,40 @@ def main() -> int:
                 draws=8,
                 seed=seed_of(a.seed, "calibration", key),
                 block_len=BLOCK_DAYS,
+                null=null_kind,  # ADR-071 decision 5: v2 recalibrates on its own source
             )
     setup["strengths"] = strengths
+    if a.strength_zero and "strength_zero" not in setup:  # M4-0 (ADR-071 decision 5): fixed with the setup
+        setup["strength_zero"] = {
+            alpha: strength_zero_record(
+                strength_zero(
+                    parse_alpha(alpha),
+                    closes,
+                    holdout_hours=HOLDOUT_DAYS,
+                    draws=STRENGTH_ZERO_DRAWS,
+                    seed=seed_of(a.seed, "strength-zero", alpha),
+                    block_len=BLOCK_DAYS,
+                    null=null_kind,
+                    prefix_stable=m1k is not None and m1k.prefix_stable,
+                )
+            )
+            for alpha in STRENGTH_ZERO_ALPHAS
+        }
+    if v2 is not None and not a.strength_zero and (why := strength_zero_problem(setup, trial=a.trial)) is not None:
+        raise SystemExit(f"{setup_path}: {why}")
     if loaded_setup is None and provenance:  # ADR-067 addendum 2: a new setup names what fixed it (never added later)
         setup["provenance"] = provenance
     try:  # written only when this run changed it; never by V1 (a restart leaves bytes and mtime alone)
         save_setup(setup_path, setup, loaded=loaded_setup, kind=kind)
     except ValueError as e:
         raise SystemExit(f"{setup_path}: {e}") from e
+    if a.strength_zero:  # M4-0 measures, prints and stops: no batch runs in this mode
+        print(json.dumps({"strength_zero": setup["strength_zero"], "setup": str(setup_path)}))
+        return 0
 
     config = CampaignConfig(
         seed=a.seed,
-        s1_count=S1_COUNT,
+        s1_count=BUDGET_PROBE_S1 if a.budget_probe else S1_COUNT,  # ADR-070 decision 3: twice the S1 budget
         top_k=top_k,
         promote_rate=promote_rate,
         s3_top=1,
@@ -537,6 +612,7 @@ def main() -> int:
         n_rule="cell" if rule_name == "cell" else "raw",
         max_batches=1,
         selection_sr="residual" if m1k is not None and m1k.selection_sr == "residual" else "raw",
+        min_s1_exposure=S1_EXPOSURE_BAR if a.switch == "s1_exposure" else 0.0,  # ADR-070 decision 1
     )
     rule = DecisionRule()
     warm = WARMUP_DAYS * DAY_NS
@@ -583,6 +659,7 @@ def main() -> int:
                 strength=size,
                 block_len=BLOCK_DAYS,
                 hours=days + 1,
+                null=null_kind,
                 prefix_stable=m1k is not None and m1k.prefix_stable,
             )
 
@@ -644,6 +721,7 @@ def main() -> int:
                     persist=lambda _s, _b: None,
                     prior_s3=start_n,
                     prior_pairs=start_pairs,
+                    calibration=cost_table,
                 )
                 if not state.history:  # the runner stopped before the batch (gate, memory): not a result
                     raise SystemExit(f"batch {cond} rep {rep} did not run: {outcome.status} ({outcome.reason})")
@@ -673,6 +751,7 @@ def main() -> int:
                         in_sample_sr=in_sample_sr_of(summary),
                         seed=seed,
                         panel_at_latency=lambda lat: hold_at(hold_spec, seed + 7, lat),
+                        calibration=cost_table,  # the validator's max(calibrated, prior) (ADR-077 decision 6)
                     )
                     validated, reasons, insufficient = verdict.passed, verdict.reasons, verdict.insufficient
                     verdict_detail = verdict.detail
@@ -716,6 +795,36 @@ def main() -> int:
                         crash_days=crashes,
                     )
                     reasons, insufficient = reasons_r0, insufficient_r0
+                funnel_cols: dict[str, object] = {}
+                if v2_variant is not None:  # ADR-070 decision 2: the batch's funnel on the row (harness v2 rows only)
+                    fold = f"{state.run_id}:{cell.key}:0"
+                    found_rows = store.conn.execute(
+                        "select stage, status, trial_id, metrics_json from trial where fold = ? and stage in "
+                        "('S1', 'S2')",
+                        (fold,),
+                    ).fetchall()
+                    no_metrics: Mapping[str, object] = {}
+                    loaded = [
+                        (
+                            str(st),
+                            str(status),
+                            int(tid),
+                            cast(Mapping[str, object], json.loads(str(mj))) if mj is not None else no_metrics,
+                        )
+                        for st, status, tid, mj in found_rows
+                    ]
+                    s3_point = None
+                    if summary.get("s3_trial_id") is not None:
+                        got = store.conn.execute(
+                            "select metrics_json from trial where trial_id = ?",
+                            (int(cast(int, summary["s3_trial_id"])),),
+                        ).fetchone()
+                        s3_point = None if got is None or got[0] is None else json.loads(str(got[0])).get("point")
+                    funnel_cols = v2_variant | funnel_columns(
+                        [(tid, m) for st, _status, tid, m in loaded if st == "S1"],
+                        [(status, m) for st, status, _tid, m in loaded if st == "S2"],
+                        s3_point,
+                    )
                 sizing: str | None = None
                 if kind != "first" and summary.get("s3_trial_id") is not None:  # ADR-059: which sizing was judged
                     found = store.conn.execute(
@@ -741,6 +850,7 @@ def main() -> int:
                     )
                     | loose_columns
                     | verdict_columns(verdict_detail)
+                    | funnel_cols
                     | provenance
                 )
         finally:
@@ -776,6 +886,8 @@ def main() -> int:
         for alpha, z, cells in groups:
             strength = 0.0 if alpha == "none" else strengths[f"{alpha}:{z:g}"]
             for rep in range(null_reps if alpha == "none" else reps):
+                if a.budget_probe and not budget_probed(rep):  # ADR-070 decision 3: the pre-assigned third only
+                    continue
                 todo = [c for c in cells if (c.alpha, c.z, c.family, rep) not in done]
                 out_of_budget = a.max_batches is not None and ran >= a.max_batches
                 if not todo or out_of_budget or time.monotonic() > deadline:
