@@ -22,6 +22,8 @@ from quant_research.search.campaign_runner import (
     run_campaign,
 )
 from quant_research.search.optimizers import RandomSearcher
+from quant_research.search.pipeline import SearchBudget
+from quant_research.search.s1 import S1Config
 from quant_research.strategy.space import build_point
 
 CELLS = [Cell("momentum", "1h", 30, "w2"), Cell("funding_carry", "1h", 30, "w2")]
@@ -783,3 +785,64 @@ def test_a_campaign_stage_costs_with_the_priors_unless_a_calibration_table_is_gi
     cfg = stage_config("event", 3, table)
     assert cfg.cost.calibration == table.version_id and cfg.calibration_table is table
     assert not cfg.cost.prior_floor and cfg.engine == "event" and cfg.seed == 3
+
+
+def test_the_s1_round_trip_of_a_calibrated_symbol_is_twice_fee_plus_its_half_spread() -> None:
+    """ADR-077 decision 9 (harness v2: user decision 2026-12-06, 3): 2 x (taker fee 0.0005 + the symbol's level)."""
+    from quant_research.backtest.cost_calibration import CostCalibration
+    from quant_research.search.campaign_runner import s1_round_trips
+
+    table = CostCalibration({"BBBUSDT": 0.0003, "AAAUSDT": 0.0001}, {}, {}, (), ())
+    assert s1_round_trips(table) == pytest.approx({"AAAUSDT": 0.0012, "BBBUSDT": 0.0016})
+    assert s1_round_trips(CostCalibration({}, {}, {}, (), ())) == {}
+
+
+def test_the_s1_exposure_switch_and_the_s1_costs_reach_only_what_they_are_meant_for(
+    env: tuple[Catalog, TrialLedger],
+    panels: tuple[Panel, Panel],
+    funded_panels: tuple[Panel, Panel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """User decisions 2026-12-06: (5) a model cell's budget never carries the S1 exposure bar, a rule cell's does;
+    (3) S1 gets the table's round trips only when asked (`s1_calibrated`), else its scalar prior."""
+    from quant_research.backtest.cost_calibration import CostCalibration
+    from quant_research.search import campaign_runner as runner
+
+    catalog, ledger = env
+    seen: list[tuple[float, object]] = []
+
+    class Stop(Exception):
+        pass
+
+    def spy(*_args: object, budget: SearchBudget, s1: S1Config, **_kw: object) -> None:
+        seen.append((budget.min_s1_exposure, s1.round_trip_by_symbol))
+        raise Stop
+
+    monkeypatch.setattr(runner, "run_family_search", spy)
+    table = CostCalibration({"AAAUSDT": 0.0001}, {}, {}, (), ())
+    config = replace(CONFIG, min_s1_exposure=0.05)
+    for calibrated in (False, True):
+        with pytest.raises(Stop):
+            runner.run_batch(
+                CampaignState.new("sw", CELLS),
+                CELLS[0],
+                ledger=ledger,
+                catalog=catalog,
+                panels=lambda _cell: panels,
+                config=config,
+                calibration=table,
+                s1_calibrated=calibrated,
+            )
+    assert seen[0] == (0.05, None)
+    assert seen[1][0] == 0.05 and dict(cast(Mapping[str, float], seen[1][1])) == pytest.approx({"AAAUSDT": 0.0012})
+    model = Cell("combo", "1h", 30, "w2")
+    with pytest.raises(Stop):
+        runner.run_batch(
+            CampaignState.new("sw-model", [model], max_pulls=1),
+            model,
+            ledger=ledger,
+            catalog=catalog,
+            panels=lambda _cell: funded_panels,
+            config=replace(config, space_version=3),
+        )
+    assert seen[2][0] == 0.0  # the model cell: every point goes to S2 whatever the switch says

@@ -103,6 +103,8 @@ def settings_v2() -> dict[str, object]:
         HARNESS_V2,
         LAG_STRESSES,
         LAG_TIE,
+        RHO_UPPER_COVERAGE_OK,
+        RHO_UPPER_METHOD,
         S1_EXPOSURE_BAR,
         SOURCE_NAMES,
         STRENGTH_ZERO_ALPHAS,
@@ -143,7 +145,16 @@ def settings_v2() -> dict[str, object]:
             "family_budget": 1.5,
             "max_undetermined_share": 0.3,
             "min_power": 0.8,
-            "repetition": {"markets": 43, "seeds": 5, "rho_upper_stop": 0.15, "cell": None, "upper_method": None},
+            "repetition": {
+                "markets": 43,
+                "seeds": 5,
+                "rho_upper_stop": 0.15,
+                "cell": None,
+                # user decision 2026-12-06 (1): Searle's exact F bound; usable for an absence with power only with
+                # a simulated coverage >= 0.95 (docs/measurements/2026-12-06-rho-rep-coverage.md: not reached)
+                "upper_method": RHO_UPPER_METHOD,
+                "upper_usable_for_absence": RHO_UPPER_COVERAGE_OK,
+            },
         },
         "probe": {  # ADR-074
             "seed": 61,
@@ -151,7 +162,7 @@ def settings_v2() -> dict[str, object]:
             "margin": 0.2,
             "variants": ["bootstrap", "neutral", "block1", "blocksign"],
             "point": None,
-            "overlap_priority": None,  # a mean both > 0 and equivalent to 0: to be registered (addendum)
+            "overlap_priority": "above_zero",  # user decision 2026-12-06 (2): > 0 wins over equivalent to 0
         },
         "switch_power": {  # ADR-075
             "gains": list(SWITCH_GAINS),
@@ -162,7 +173,9 @@ def settings_v2() -> dict[str, object]:
             "stresses": list(LAG_STRESSES),
             "tie": LAG_TIE,
             "loss_denominator": "every planted batch of the precise set",
-            "no_leaked_candidate": None,  # no leaked batch reaches the validator: the code says "undetermined"
+            # user decision 2026-12-06 (4): no leaked batch at the validator -> the lookahead reps are doubled once
+            # (pre-registered); still none -> option B (the stricter) is applied by default
+            "no_leaked_candidate": {"extend_lookahead_reps_once": 2, "then": "B"},
         },
         "m2_tolerance": None,  # calibration_set.Tolerance and its baseline: fixed at registration
     }

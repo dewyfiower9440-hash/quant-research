@@ -171,6 +171,87 @@ def aggregate_power(p_lower: float, k: int, rho: float | None) -> AggregatePower
     return AggregatePower(p_lower, upper, k, rho, k_eff, 1.0 - (1.0 - p_lower) ** k_eff)
 
 
+# ---- ADR-072 decision 5 (addendum 2026-12-06): the exact F interval of the one-way ICC(1) (Searle)
+
+
+def _beta_cf(a: float, b: float, x: float) -> float:
+    """Continued fraction of the incomplete beta function (modified Lentz)."""
+    tiny = 1e-300
+    c, d = 1.0, 1.0 - (a + b) * x / (a + 1.0)
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 500):
+        for num in (
+            m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
+            -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1)),
+        ):
+            d = 1.0 + num * d
+            d = 1.0 / (d if abs(d) > tiny else tiny)
+            c = 1.0 + num / c
+            c = c if abs(c) > tiny else tiny
+            h *= d * c
+        if abs(d * c - 1.0) < 1e-14:
+            return h
+    raise ArithmeticError(f"incomplete beta did not converge (a={a}, b={b}, x={x})")
+
+
+def regularized_beta(a: float, b: float, x: float) -> float:
+    """I_x(a, b), the regularized incomplete beta function, for a, b > 0 and 0 <= x <= 1."""
+    if a <= 0 or b <= 0 or not 0.0 <= x <= 1.0:
+        raise ValueError(f"regularized_beta needs a, b > 0 and x in [0, 1], got {a}, {b}, {x}")
+    if x in (0.0, 1.0):
+        return x
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x))
+    if x < (a + 1.0) / (a + b + 2.0):
+        return front * _beta_cf(a, b, x) / a
+    return 1.0 - front * _beta_cf(b, a, 1.0 - x) / b
+
+
+def f_cdf(x: float, d1: float, d2: float) -> float:
+    """P(F <= x) for an F distribution with (d1, d2) degrees of freedom."""
+    if d1 <= 0 or d2 <= 0:
+        raise ValueError(f"degrees of freedom must be > 0, got {d1}, {d2}")
+    if x <= 0:
+        return 0.0
+    return regularized_beta(d1 / 2.0, d2 / 2.0, d1 * x / (d1 * x + d2))
+
+
+def f_quantile(p: float, d1: float, d2: float) -> float:
+    """The p-quantile of F(d1, d2), by bisection on `f_cdf` (relative precision 1e-12)."""
+    if not 0.0 < p < 1.0:
+        raise ValueError(f"p must be in (0, 1), got {p}")
+    lo, hi = 0.0, 1.0
+    while f_cdf(hi, d1, d2) < p:
+        hi *= 2.0
+        if hi > 1e12:
+            raise ArithmeticError(f"F quantile out of range (p={p}, d1={d1}, d2={d2})")
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if f_cdf(mid, d1, d2) < p:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo <= 1e-12 * hi:
+            break
+    return 0.5 * (lo + hi)
+
+
+def icc_upper_exact(msb: float, msw: float, *, groups: int, per_group: int, level: float = 0.95) -> float | None:
+    """The one-sided `level` upper bound of the one-way random-effects ICC(1) from its mean squares (Searle's exact
+    F interval): with F0 = MSB / MSW, F0 / F_{1-level}(m - 1, m (k - 1)) is the largest variance ratio the data do
+    not reject, and (F - 1) / (F + k - 1) its correlation. Exact for normal data; for binary recoveries its coverage
+    is measured before it is used (docs/measurements/2026-12-06-rho-rep-coverage.md). The bound is cut to [0, 1]:
+    ADR-072's K_eff has a meaning for rho >= 0 only (about 4 % of independent 43 x 5 tables give a negative
+    bound). MSW = 0 with MSB > 0 (every group agrees inside itself and the groups differ) is the limit F0 -> inf:
+    1.0, never "no bound". None only when there is no variation at all."""
+    if groups < 2 or per_group < 2:
+        raise ValueError("the ICC needs >= 2 groups of >= 2")
+    if msw <= 0:
+        return 1.0 if msb > 0 else None
+    f_up = (msb / msw) / f_quantile(1.0 - level, groups - 1, groups * (per_group - 1))
+    return max(0.0, min(1.0, (f_up - 1.0) / (f_up + per_group - 1.0)))
+
+
 # ---- ADR-075 decision 1: the power table every switch or rule registration carries
 
 Z90_ONE_SIDED = 1.6448536269514722

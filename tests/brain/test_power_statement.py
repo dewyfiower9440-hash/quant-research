@@ -9,6 +9,9 @@ import pytest
 from quant_research.brain.power_statement import (
     SwitchPowerTable,
     aggregate_power,
+    f_cdf,
+    f_quantile,
+    icc_upper_exact,
     mcnemar_one_sided,
     noninferiority_power,
     null_gate_pass,
@@ -103,3 +106,37 @@ def test_a_switch_table_states_whether_it_meets_the_registration_minimum() -> No
     assert set(good.adopt) == {0.0, 0.05, 0.10} and set(good.null_gate) == {0.002, 0.0045, 0.0099}
     assert good.adopt[0.0] < 0.05  # no gain: adopted rarely
     assert "선별용" in "\n".join(weak.lines()) and "선별용" not in "\n".join(good.lines())
+
+
+def test_the_f_distribution_matches_table_values() -> None:
+    """F quantiles from the regularized incomplete beta function (no scipy in the project): textbook table values,
+    the reciprocal identity F_p(d1, d2) = 1 / F_{1-p}(d2, d1), and the median of F(d, d) = 1."""
+    assert f_quantile(0.95, 1, 10) == pytest.approx(4.9646, abs=1e-4)
+    assert f_quantile(0.95, 5, 10) == pytest.approx(3.3258, abs=1e-4)
+    assert f_quantile(0.99, 4, 20) == pytest.approx(4.4307, abs=1e-4)
+    assert f_quantile(0.05, 42, 172) == pytest.approx(1 / f_quantile(0.95, 172, 42), rel=1e-9)
+    assert f_cdf(1.0, 10, 10) == pytest.approx(0.5) and f_cdf(0.0, 3, 7) == 0.0
+    assert f_cdf(f_quantile(0.3, 7, 13), 7, 13) == pytest.approx(0.3, abs=1e-10)
+    for bad in (0.0, 1.0):
+        with pytest.raises(ValueError):
+            f_quantile(bad, 3, 7)
+    with pytest.raises(ValueError):
+        f_cdf(1.0, 0, 7)
+
+
+def test_the_exact_icc_upper_bound_follows_searles_interval() -> None:
+    """F0 = MSB / MSW; the bound is (F - 1) / (F + k - 1) at F = F0 / F_0.05(m - 1, m (k - 1)); it grows with F0, is
+    capped at 1, and is undefined without within-group variation."""
+    q = f_quantile(0.05, 42, 172)
+    f_up = 2.0 / q
+    assert icc_upper_exact(0.2, 0.1, groups=43, per_group=5) == pytest.approx((f_up - 1) / (f_up + 4))
+    low = icc_upper_exact(0.1, 0.1, groups=43, per_group=5)
+    high = icc_upper_exact(0.4, 0.1, groups=43, per_group=5)
+    assert low is not None and high is not None and 0 < low < high < 1
+    # review: the bound is cut to [0, 1] (K_eff takes rho >= 0); MSW = 0 with MSB > 0 is the limit 1.0, not "none"
+    assert icc_upper_exact(0.0, 0.1, groups=43, per_group=5) == 0.0
+    assert icc_upper_exact(0.06, 0.1, groups=43, per_group=5) == 0.0  # raw bound about -0.02
+    assert icc_upper_exact(0.2, 0.0, groups=43, per_group=5) == 1.0
+    assert icc_upper_exact(0.0, 0.0, groups=43, per_group=5) is None
+    with pytest.raises(ValueError):
+        icc_upper_exact(0.2, 0.1, groups=1, per_group=5)

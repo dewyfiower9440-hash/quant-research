@@ -190,7 +190,7 @@ def diff(before: Sequence[Entry], after: Sequence[Entry]) -> LedgerDiff:
     a = {e.id: e for e in after}
     return LedgerDiff(
         added=tuple(a[i] for i in sorted(set(a) - set(b))),
-        reopened=tuple(a[i] for i in sorted(set(a) & set(b)) if a[i].status == "reopened" and b[i].status == "absent"),
+        reopened=tuple(a[i] for i in sorted(set(a) & set(b)) if a[i].status == "reopened" and b[i].status in _HOLDING),
         removed=tuple(sorted(set(b) - set(a))),
     )
 

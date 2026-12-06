@@ -504,6 +504,13 @@ def stage_config(engine: Engine, seed: int, calibration: CostCalibration | None)
     )
 
 
+def s1_round_trips(calibration: CostCalibration) -> dict[str, float]:
+    """ADR-077 decision 9: the S1 round trip of every symbol the table has a level for = 2 x (taker fee + its
+    calibrated half spread, the symbol-level median). A symbol without a level keeps S1's scalar prior."""
+    fee = CostModel().fee
+    return {s: 2.0 * (fee + level) for s, level in sorted(calibration.symbol_level.items())}
+
+
 def cross_confirm(
     ledger: TrialLedger,
     catalog: Catalog,
@@ -635,6 +642,7 @@ def run_batch(
     prior_s3: Mapping[str, int] | None = None,
     prior_pairs: frozenset[str] = frozenset(),
     calibration: CostCalibration | None = None,
+    s1_calibrated: bool = False,
 ) -> tuple[CauseCode, BatchSummary, float]:
     if infeasible(cell, config.space_version):  # before any panel is loaded: nothing is evaluated, no N
         return "infeasible", BatchSummary(0, 0, 0, 0, None, None, None, None, None, (), infeasible=True), 0.0
@@ -673,7 +681,9 @@ def run_batch(
             s3_top=1,
             s3_random_rate=0.0,
             min_s3_exposure=config.min_exposure,
-            min_s1_exposure=config.min_s1_exposure,
+            # ADR-070 addendum (user decision 2026-12-06, 5): the S1 exposure switch is for rule cells only; a
+            # model cell sends every point to S2 whatever its S1 result (reported apart)
+            min_s1_exposure=0.0,
             sr_metric=SR_METRIC[config.selection_sr],
         )
         bandit = None  # the validation part is already the selection of this batch
@@ -698,7 +708,10 @@ def run_batch(
         confirmation=confirmation,
         catalog=catalog,
         config=batch_config,
-        s1=S1Config(horizon_bars=horizon),
+        s1=S1Config(
+            horizon_bars=horizon,
+            round_trip_by_symbol=s1_round_trips(calibration) if s1_calibrated and calibration is not None else None,
+        ),
         budget=budget,
         seed=seed,
         fold=f"{state.run_id}:{cell.key}:{pull}",
@@ -896,6 +909,7 @@ def run_campaign(
     prior_s3: Mapping[str, int] | None = None,
     prior_pairs: frozenset[str] = frozenset(),  # ADR-058 re-examination: earlier campaigns' pairs (cell rule)
     calibration: CostCalibration | None = None,  # ADR-077 decision 8: the stages' calibrated costs (None: priors)
+    s1_calibrated: bool = False,  # ADR-077 decision 9: S1's per-symbol round trip from that table (off: the prior)
 ) -> CampaignOutcome:
     """Run batches until the batch or time budget is used, the stop check fires or the gate refuses. When nothing is
     eligible: without `rounds` the campaign is `exhausted`; with them the next ADR-049 round starts (persisted), and
@@ -954,6 +968,7 @@ def run_campaign(
                 prior_s3=prior_s3,
                 prior_pairs=prior_pairs,
                 calibration=calibration,
+                s1_calibrated=s1_calibrated,
             )
         except (MemoryError, PermissionError) as e:  # not a property of the cell: stop, nothing recorded, resumable
             log.warning("campaign.batch_transient", cell=cell.key, error=f"{type(e).__name__}: {e}")

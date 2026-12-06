@@ -388,10 +388,7 @@ def test_the_v2_settings_frame_names_the_adr_numbers_and_what_is_still_to_regist
     assert tool["unregistered_v2"]() == [
         "cost",
         "closing.repetition.cell",
-        "closing.repetition.upper_method",
         "probe.point",
-        "probe.overlap_priority",
-        "lag_rule.no_leaked_candidate",
         "m2_tolerance",
     ]
     assert tool["digest"]() == M1_SETTINGS_SHA256  # adding the frame changed nothing registered

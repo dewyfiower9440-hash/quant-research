@@ -53,7 +53,8 @@ def test_closing_rule() -> None:
     assert closing(AbsenceEvidence(0.20, 0.8, 40, 0, 0.0), rule)[0] == "keep"
 
 
-EXHAUST = ExhaustRule(max_undetermined_share=0.3, min_power=0.8)
+EXHAUST = ExhaustRule(max_undetermined_share=0.3, min_power=0.8, rho_bound_usable=True)
+UNCONFIRMED = ExhaustRule(max_undetermined_share=0.3, min_power=0.8, rho_bound_usable=False)
 
 
 def area(
@@ -79,6 +80,14 @@ def test_only_a_measured_correlation_with_enough_effective_batches_is_an_absence
     assert area_state(area(27, rho=0.01), EXHAUST)[0] == "absent_with_power"
     assert area_state(area(27, rho=0.054), EXHAUST)[0] == "exhausted"
     assert area_state(area(27, rho=None), EXHAUST)[0] == "exhausted"
+
+
+def test_an_unconfirmed_rho_bound_never_gives_an_absence_with_power() -> None:
+    """User decision 2026-12-06 (1): without a simulated coverage >= 0.95 the bound is not used for that verdict;
+    the area stays exhausted and the reason says the absence with power is undetermined."""
+    state, why = area_state(area(27, rho=0.01), UNCONFIRMED)
+    assert state == "exhausted" and "undetermined" in why and "not an absence" in why
+    assert area_state(area(27, rho=0.054), UNCONFIRMED)[0] == "exhausted"
 
 
 def test_the_direction_changes_at_the_cap_or_after_three_closed_sources_in_a_row() -> None:

@@ -19,6 +19,7 @@ import numpy as np
 import numpy.typing as npt
 
 from quant_research.brain.calibration_set import CalibrationCase, outcome_of, summarize
+from quant_research.brain.power_statement import icc_upper_exact
 from quant_research.search.multiplicity import psr, sharpe_stats
 from quant_research.validator.null_pipeline import Alpha, StrengthZero, oracle_pnl, strength_zero_valid, wilson
 from quant_research.validator.verdict import DecisionRule, sr_test
@@ -1557,6 +1558,8 @@ def harness_v2_variant(*, source: str, cost: str, switch: str | None, budget_pro
             "cost": cost,
             "switch": switch,
             "s1_count": BUDGET_PROBE_S1 if budget_probe else None,
+            # user decision 2026-12-06 (3): with a table, S1's round trip is calibrated too
+            "s1_cost": "prior" if cost == "prior" else "calibrated",
         }
     }
 
@@ -1739,65 +1742,81 @@ def probe_finding(
     bootstrap: MeanTest, neutral: MeanTest, block1: MeanTest, blocksign: MeanTest
 ) -> tuple[ProbeFinding, str]:
     """ADR-074 decision 4 (registered before the measurement), variants (i) bootstrap, (ii) neutral, (iii) block 1
-    day, (iv) block-aligned sign. Checked in the order the ADR lists them (H5, between blocks, directionless, not
-    reproduced); the first rule that holds is the finding. A small mean can be both `above_zero` and
-    `equivalent_zero` (0.10 with se 0.048), so two rules can hold at once: the listed order decides until an
-    ADR-074 addendum registers another priority before the measurement."""
-    if bootstrap.above_zero and block1.equivalent_zero and blocksign.above_zero and neutral.equivalent_zero:
-        return "H5", "(i) > 0, (iii) = 0, (iv) > 0, (ii) = 0: directional structure inside a block"
-    if bootstrap.above_zero and blocksign.equivalent_zero and block1.above_zero:
-        return "between_blocks", "(i) > 0, (iv) = 0, (iii) > 0: structure between blocks (long memory)"
-    if neutral.above_zero and blocksign.above_zero and block1.equivalent_zero:
-        return "directionless", "(ii) > 0, (iv) > 0, (iii) = 0: clustering or tails"
-    if bootstrap.equivalent_zero:
-        return "not_reproduced", "(i) equivalent to 0"
-    return "unexplained", "no registered pattern holds"
+    day, (iv) block-aligned sign. A small mean can be both `above_zero` and `equivalent_zero` (0.10 with se 0.048);
+    then "above zero" (a structure is there) wins and its size is reported (user decision 2026-12-06, 2), so every
+    variant has exactly one reading (`probe_state`) and at most one rule holds."""
+    i, ii, iii, iv = (probe_state(t) for t in (bootstrap, neutral, block1, blocksign))
+    sizes = f"(i) {bootstrap.mean:+.3f}, (ii) {neutral.mean:+.3f}, (iii) {block1.mean:+.3f}, (iv) {blocksign.mean:+.3f}"
+    if (i, iii, iv, ii) == ("above", "zero", "above", "zero"):
+        return "H5", f"(i) > 0, (iii) = 0, (iv) > 0, (ii) = 0: directional structure inside a block; {sizes}"
+    if (i, iv, iii) == ("above", "zero", "above"):
+        return "between_blocks", f"(i) > 0, (iv) = 0, (iii) > 0: structure between blocks (long memory); {sizes}"
+    if (ii, iv, iii) == ("above", "above", "zero"):
+        return "directionless", f"(ii) > 0, (iv) > 0, (iii) = 0: clustering or tails; {sizes}"
+    if i == "zero":
+        return "not_reproduced", f"(i) equivalent to 0; {sizes}"
+    return "unexplained", f"no registered pattern holds; {sizes}"
+
+
+ProbeState = Literal["above", "zero", "open"]
+
+
+def probe_state(t: MeanTest) -> ProbeState:
+    """One reading per variant: above zero first (user decision 2026-12-06, 2), else equivalent to zero, else open."""
+    return "above" if t.above_zero else ("zero" if t.equivalent_zero else "open")
 
 
 @dataclass(frozen=True, slots=True)
 class RepetitionCorrelation:
     """ADR-072 decision 5: the within-market correlation of recoveries over search seeds (one-way ANOVA ICC for
-    binary outcomes) and the 95th percentile of a market (cluster) bootstrap (`upper`; not a calibrated 95 % bound,
-    see `repetition_correlation`)."""
+    binary outcomes) and its one-sided 95 % upper bound by Searle's exact F interval (`upper`; None when no seed
+    of any market disagrees with another, MSW = 0). `usable_for_absence`: whether the bound may feed ADR-072's K_eff
+    (`RHO_UPPER_COVERAGE_OK`)."""
 
     rho: float
-    upper: float
+    upper: float | None
     markets: int
     seeds: int
     rate: float
+    method: str = "icc1-exact-F"
+    usable_for_absence: bool = False
 
 
-def _icc(table: npt.NDArray[np.float64]) -> float:
+# ADR-072 addendum (user decision 2026-12-06, 1): the bound is the exact F interval of ICC(1); it feeds the
+# `absent_with_power` verdict only if a simulation shows coverage >= 0.95 before registration. Measured
+# (docs/measurements/2026-12-06-rho-rep-coverage.md, 43 markets x 5 seeds, beta-binomial, 20,000 tables per cell):
+# at p 0.13 the coverage is 0.952 (rho 0.02), 0.949 (0.05), 0.924 (0.10), 0.904 (0.15); at p 0.05 down to 0.80.
+# NOT confirmed: the bound is reported, never used for an absence with power.
+RHO_UPPER_METHOD = "icc1-exact-F"
+RHO_UPPER_COVERAGE_OK = False
+
+
+def _mean_squares(table: npt.NDArray[np.float64]) -> tuple[float, float]:
     m, k = table.shape
     grand = float(table.mean())
     means = table.mean(axis=1)
     msb = k * float(np.sum((means - grand) ** 2)) / (m - 1)
     msw = float(np.sum((table - means[:, None]) ** 2)) / (m * (k - 1))
-    den = msb + (k - 1) * msw
-    return math.nan if den <= 0 else (msb - msw) / den  # no variation at all: no estimate
+    return msb, msw
 
 
-def repetition_correlation(
-    recovered: Sequence[Sequence[bool]], *, draws: int = 2000, seed: int = 0
-) -> RepetitionCorrelation | None:
+def repetition_correlation(recovered: Sequence[Sequence[bool]]) -> RepetitionCorrelation | None:
     """`recovered[market][seed]`: whether the batch with that search seed on that market recovered the alpha.
     Every market needs the same number (>= 2) of seeds; >= 2 markets. None when no batch or every batch recovered
     (a table without variation says nothing about the correlation: it is not read as independence). The estimate
-    may be negative (sampling). `upper` is the 95th percentile of the estimates over markets drawn with
-    replacement (draws without variation left out). NOT a calibrated bound: the review's simulation (43 markets x
-    5 seeds, p 0.13) found it covers the true rho in about 0.79-0.88 of the cases, not 0.95. ADR-072's K_eff must
-    not read it as a 95 % bound until the bound's method and its coverage are registered (M4c registration)."""
+    may be negative (sampling)."""
     table = np.asarray([[1.0 if v else 0.0 for v in row] for row in recovered], dtype=np.float64)
     if table.ndim != 2 or table.shape[0] < 2 or table.shape[1] < 2:
         raise ValueError("the repetition correlation needs >= 2 markets with the same >= 2 seeds each")
-    rho = _icc(table)
-    if math.isnan(rho):
+    m, k = table.shape
+    msb, msw = _mean_squares(table)
+    den = msb + (k - 1) * msw
+    if den <= 0:
         return None
-    rng = np.random.default_rng(seed)
-    boots = [_icc(table[rng.integers(0, table.shape[0], size=table.shape[0])]) for _ in range(draws)]
-    kept = [b for b in boots if not math.isnan(b)]
-    upper = float(np.quantile(kept, 0.95)) if kept else rho
-    return RepetitionCorrelation(rho, upper, table.shape[0], table.shape[1], float(table.mean()))
+    upper = icc_upper_exact(msb, msw, groups=m, per_group=k)
+    return RepetitionCorrelation(
+        (msb - msw) / den, upper, m, k, float(table.mean()), RHO_UPPER_METHOD, RHO_UPPER_COVERAGE_OK
+    )
 
 
 # ---- M2 report (t1impl2 step 6): the calibration set's summary and ADR-076's two options from the recorded rows
@@ -1895,24 +1914,65 @@ def lag_option_table(
     )
 
 
-LagChoice = Literal["A", "B", "A+B", "stop", "undetermined"]
+LagChoice = Literal["A", "B", "A+B", "stop", "extend_lookahead"]
+LOOKAHEAD_EXTENSION = 2  # user decision 2026-12-06 (4): the one-time factor on the lookahead case's replications
 
 
-def choose_lag_option(t: LagOptionTable) -> tuple[LagChoice, str]:
+def m2_reps(case: CalibrationCase, *, lookahead_doubled: bool, lookahead: str = "lookahead") -> int:
+    """The replications of an M2 case: its registered count, and LOOKAHEAD_EXTENSION times it for the lookahead
+    defect case of a doubled run (user decision 2026-12-06, 4). The extra replications continue the numbering."""
+    doubled = lookahead_doubled and case.defect is not None and case.defect.id == lookahead
+    return case.reps * (LOOKAHEAD_EXTENSION if doubled else 1)
+
+
+def lookahead_doubled_in(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], lookahead: str = "lookahead"
+) -> bool:
+    """Whether the rows hold replications past the lookahead case's registered count: the run WAS doubled. Read
+    from the rows, not from a command-line flag, so a later call without the flag reports the same run."""
+    reps = {c.id: c.reps for c in cases if c.defect is not None and c.defect.id == lookahead}
+    return any(str(r.get("case")) in reps and int(cast(int, r.get("rep", 0))) >= reps[str(r.get("case"))] for r in rows)
+
+
+def lookahead_x2_problem(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], *, alpha_per_query: float
+) -> str | None:
+    """Why the lookahead case may NOT be doubled now (None = it may). The registered rule (user decision
+    2026-12-06, 4): once, and only after the whole registered set ran without a leaked batch at the validator.
+    A run already doubled may be continued."""
+    if lookahead_doubled_in(rows, cases):
+        return None
+    have = {(str(r.get("case")), int(cast(int, r.get("rep", -1)))) for r in rows}
+    missing = sum(1 for c in cases for rep in range(c.reps) if (c.id, rep) not in have)
+    if missing:
+        return f"the registered set is not complete yet ({missing} batches missing): no doubling before its result"
+    planted = {c.id: (c.alpha, c.reps) for c in cases if c.kind == "planted"}
+    reached = lag_option_table(rows, planted, alpha_per_query=alpha_per_query).lookahead_reached
+    if reached:
+        return f"{reached} leaked batches reached the validator: the doubling is for a run without any"
+    return None
+
+
+def choose_lag_option(t: LagOptionTable, *, lookahead_doubled: bool) -> tuple[LagChoice, str]:
     """ADR-076 decision 4, as registered: (1) only options that catch EVERY planted lookahead that reached the
     validator stay; (2) the smaller recovery loss wins; (3) within LAG_TIE the stricter B; (4) neither catches all:
     A and B together (to be re-measured), and if together they still miss one, the selection stops.
-    The ADR does not say what to do when NO leaked batch reached the validator: the run then holds no evidence on
-    either option's detection, so the choice is `undetermined` (review of step 6: choosing by loss alone would be a
-    rule decided after seeing the rows; `settings_v2` lists the case as unregistered)."""
+    No leaked batch at the validator (user decision 2026-12-06, 4, registered before the M2 re-run): the lookahead
+    case's replications are doubled once (`extend_lookahead`); if the doubled run still has none, option B (the
+    stricter) is applied by default."""
     if t.lookahead_reached == 0:
-        return "undetermined", "no leaked batch reached the validator: rule 1 has nothing to judge (not registered)"
+        if not lookahead_doubled:
+            return "extend_lookahead", "no leaked batch reached the validator: double the lookahead replications once"
+        return "B", "no leaked batch reached the validator after doubling: B by the registered default"
     full = [o for o in ("A", "B") if t.lookahead_caught[o] == t.lookahead_reached]
+    note = ""
+    if t.lookahead_caught["current"] == t.lookahead_reached:  # re-review: said, not hidden
+        note = " (the current rule already drops every leak: these rows hold no evidence that separates A and B)"
     if len(full) == 2:
         if abs(t.loss["A"] - t.loss["B"]) <= LAG_TIE:
-            return "B", f"both catch every lookahead; losses within {LAG_TIE}: the stricter B"
+            return "B", f"both catch every lookahead; losses within {LAG_TIE}: the stricter B{note}"
         best: LagChoice = "A" if t.loss["A"] < t.loss["B"] else "B"
-        return best, f"both catch every lookahead; {best} loses less"
+        return best, f"both catch every lookahead; {best} loses less{note}"
     if full == ["A"]:
         return "A", "only A catches every lookahead"
     if full == ["B"]:
@@ -1923,10 +1983,16 @@ def choose_lag_option(t: LagOptionTable) -> tuple[LagChoice, str]:
 
 
 def m2_report(
-    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], *, title: str, alpha_per_query: float
+    rows: Sequence[Mapping[str, object]],
+    cases: Sequence[CalibrationCase],
+    *,
+    title: str,
+    alpha_per_query: float,
 ) -> str:
     """The M2 report of a finished run: the calibration set's own summary (`summarize` of the parsed rows) and the
-    ADR-076 option table. Rows validated before ADR-076 decision 2 (no recorded verdict numbers) are refused."""
+    ADR-076 option table. Rows validated before ADR-076 decision 2 (no recorded verdict numbers) are refused.
+    Whether the lookahead case was doubled is read from the rows (`lookahead_doubled_in`)."""
+    lookahead_doubled = lookahead_doubled_in(rows, cases)
     by_id = {c.id: c for c in cases}
     outcomes = [
         outcome_of(str(r.get("case")), int(cast(int, r["rep"])), r) for r in rows if str(r.get("case")) in by_id
@@ -1935,7 +2001,7 @@ def m2_report(
     lines = [(s.case_id, s.kind, s.measured, s.hits, s.not_reached, s.failed) for s in summary.values()]
     planted = {c.id: (c.alpha, c.reps) for c in cases if c.kind == "planted"}
     table = lag_option_table(rows, planted, alpha_per_query=alpha_per_query)
-    return render_m2(title, lines, table, alpha_per_query=alpha_per_query)
+    return render_m2(title, lines, table, alpha_per_query=alpha_per_query, lookahead_doubled=lookahead_doubled)
 
 
 def render_m2(
@@ -1944,6 +2010,7 @@ def render_m2(
     table: LagOptionTable,
     *,
     alpha_per_query: float,
+    lookahead_doubled: bool = False,
 ) -> str:
     """The M2 report. `cases`: (case id, kind, measured, hits, not reached, failed) per case, from
     `brain.calibration_set.summarize` (planted: validated; null: false candidates; defect: detected of the batches
@@ -1953,7 +2020,7 @@ def render_m2(
     for cid, kind, measured, hits, not_reached, failed in cases:
         rate = "-" if measured == 0 else f"{hits / measured:.3f}"
         lines.append(f"| {cid} | {kind} | {measured} | {hits} | {rate} | {not_reached} | {failed} |")
-    choice, why = choose_lag_option(table)
+    choice, why = choose_lag_option(table, lookahead_doubled=lookahead_doubled)
     lines += ["", "## ADR-076 안 A·B (같은 행으로 계산, 판정 아님)", ""]
     lines += [f"- 심은 알파 배치(분모): {table.planted_batches}, 현 규칙 통과: {table.current_passes}"]
     lines += [f"- 안 B의 기준: 스트레스 p ≤ {alpha_per_query:g}", ""]

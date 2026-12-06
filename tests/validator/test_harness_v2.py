@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from typing import cast
 
 import numpy as np
 import pytest
@@ -20,7 +21,10 @@ from quant_research.validator.funnel_power import (
     harness_v2_variant,
     lag_option_pass,
     lag_option_table,
+    lookahead_doubled_in,
+    lookahead_x2_problem,
     m2_report,
+    m2_reps,
     mean_test,
     null_count,
     probe_finding,
@@ -152,7 +156,11 @@ def test_a_state_file_holds_one_harness_variant() -> None:
     off = harness_v2_variant(source="neutral", cost="prior", switch=None, budget_probe=False)
     on = harness_v2_variant(source="neutral", cost="prior", switch="s1_exposure", budget_probe=False)
     probe = harness_v2_variant(source="neutral", cost="prior", switch=None, budget_probe=True)
-    assert off == {"v2": {"source": "neutral-v1", "cost": "prior", "switch": None, "s1_count": None}}
+    assert off == {
+        "v2": {"source": "neutral-v1", "cost": "prior", "switch": None, "s1_count": None, "s1_cost": "prior"}
+    }
+    priced = harness_v2_variant(source="neutral", cost="cost-cal-v1:ecb38effb8f1", switch=None, budget_probe=False)
+    assert cast(dict[str, object], priced["v2"])["s1_cost"] == "calibrated"  # user decision 2026-12-06 (3)
     assert on["v2"] != off["v2"] and probe["v2"] != off["v2"]
     v1_row: dict[str, object] = {"alpha": "none"}
     assert v2_variant_problem([dict(off), dict(off)], off) is None
@@ -206,7 +214,8 @@ def test_a_small_mean_can_be_above_zero_and_equivalent_to_zero_at_once() -> None
     ("i", "ii", "iii", "iv", "finding"),
     [
         (ZERO, POS, POS, POS, "not_reproduced"),
-        (SMALL, ZERO, ZERO, SMALL, "H5"),  # review: (i) both > 0 and = 0: the ADR lists H5 before "not reproduced"
+        (SMALL, ZERO, ZERO, SMALL, "H5"),  # (i) both > 0 and = 0: "above zero" wins (user decision 2026-12-06, 2)
+        (POS, SMALL, ZERO, POS, "directionless"),  # (ii) both: read as > 0, so not H5
         (SMALL, POS, POS, ZERO, "between_blocks"),
         (POS, ZERO, ZERO, POS, "H5"),
         (POS, POS, POS, ZERO, "between_blocks"),
@@ -225,18 +234,34 @@ def test_the_probe_finding_follows_the_registered_rules(
 def test_independent_seeds_give_a_repetition_correlation_near_zero_and_one_market_outcome_gives_one() -> None:
     rng = np.random.default_rng(4)
     free = (rng.random((43, 5)) < 0.13).tolist()
-    r = repetition_correlation(free, draws=500, seed=1)
-    assert r is not None
+    r = repetition_correlation(free)
+    assert r is not None and r.upper is not None
     assert abs(r.rho) < 0.1 and r.upper > r.rho and (r.markets, r.seeds) == (43, 5)
     fixed = [[m % 3 == 0] * 5 for m in range(43)]  # each market recovers with every seed or with none
-    one = repetition_correlation(fixed, draws=200, seed=1)
-    assert one is not None and one.rho == pytest.approx(1.0)
+    one = repetition_correlation(fixed)
+    assert one is not None and one.rho == pytest.approx(1.0) and one.upper == 1.0  # MSW = 0: the limit, not None
+
+
+def test_the_rho_upper_bound_is_searles_exact_f_interval_and_is_not_usable_for_an_absence() -> None:
+    """User decision 2026-12-06 (1): ICC(1) exact F bound; its measured coverage on binary recoveries is below
+    0.95 (docs/measurements/2026-12-06-rho-rep-coverage.md), so `usable_for_absence` is False."""
+    from quant_research.brain.power_statement import f_quantile, icc_upper_exact
+
+    table = np.asarray((np.random.default_rng(4).random((43, 5)) < 0.13), dtype=np.float64)
+    means = table.mean(axis=1)
+    msb = 5 * float(np.sum((means - table.mean()) ** 2)) / 42
+    msw = float(np.sum((table - means[:, None]) ** 2)) / (43 * 4)
+    f_up = (msb / msw) / f_quantile(0.05, 42, 172)
+    r = repetition_correlation(table.astype(bool).tolist())
+    assert r is not None and r.upper == pytest.approx((f_up - 1) / (f_up + 4))
+    assert r.upper == icc_upper_exact(msb, msw, groups=43, per_group=5)
+    assert (r.method, r.usable_for_absence) == ("icc1-exact-F", False)
 
 
 def test_a_table_without_variation_gives_no_repetition_correlation() -> None:
     """Review of step 4: no recovery at all (or all) is not independence (rho 0): there is no estimate."""
-    assert repetition_correlation([[False] * 5 for _ in range(43)], draws=50) is None
-    assert repetition_correlation([[True] * 5 for _ in range(43)], draws=50) is None
+    assert repetition_correlation([[False] * 5 for _ in range(43)]) is None
+    assert repetition_correlation([[True] * 5 for _ in range(43)]) is None
 
 
 def test_a_repetition_correlation_needs_two_markets_with_the_same_two_or_more_seeds() -> None:
@@ -288,6 +313,10 @@ def _table(leaked: list[dict[str, object]], rows: list[dict[str, object]]) -> La
     return lag_option_table([*rows, *leaked], planted, alpha_per_query=ALPHA_K)
 
 
+def _choice(t: LagOptionTable) -> str:
+    return choose_lag_option(t, lookahead_doubled=False)[0]
+
+
 def test_the_option_table_counts_losses_over_every_planted_batch_and_the_caught_lookaheads() -> None:
     """ADR-076 decision 4: the denominator is every planted batch of the set (240), not the candidates."""
     rows = [
@@ -311,7 +340,7 @@ def test_the_option_table_counts_losses_over_every_planted_batch_and_the_caught_
     none_passed = _table([], [_m2("slow", True, (0.09, 0.09), (0.001, 0.001))])
     assert none_passed.by_alpha["cross"] == {"batches": 120, "current": 0, "A": 0, "B": 0, "A+B": 0}  # 0 is shown
     assert t.lookahead_reached == 2 and t.lookahead_caught == {"current": 1, "A": 2, "B": 1, "A+B": 2}
-    assert choose_lag_option(t)[0] == "A"  # only A catches every lookahead
+    assert _choice(t) == "A"  # only A catches every lookahead
 
 
 def test_the_registered_rule_picks_the_option() -> None:
@@ -323,16 +352,31 @@ def test_the_registered_rule_picks_the_option() -> None:
     caught_by_a = _m2("look", True, (0.05, 0.05), (0.001, 0.001), defect="lookahead")
     missed = _m2("look", True, (0.09, 0.09), (0.001, 0.001), defect="lookahead")
     # both catch all, losses 0 vs 4/240 = 0.0167 (within 0.02): the stricter B
-    assert choose_lag_option(_table([caught_by_both], [good] + [a_only] * 4))[0] == "B"
+    assert _choice(_table([caught_by_both], [good] + [a_only] * 4)) == "B"
     # both catch all, losses 0 vs 5/240 = 0.0208 (past 0.02): A loses less
-    assert choose_lag_option(_table([caught_by_both], [good] + [a_only] * 5))[0] == "A"
-    assert choose_lag_option(_table([caught_by_b], [good]))[0] == "B"
+    assert _choice(_table([caught_by_both], [good] + [a_only] * 5)) == "A"
+    assert _choice(_table([caught_by_b], [good])) == "B"
     # A misses one leak, B misses the other, together they catch both
-    assert choose_lag_option(_table([caught_by_a, caught_by_b], [good]))[0] == "A+B"
-    assert choose_lag_option(_table([missed], [good]))[0] == "stop"
-    choice, why = choose_lag_option(_table([], [good]))
-    # review of step 6: no leaked batch reached the validator -> no evidence on detection, no choice by loss alone
-    assert choice == "undetermined" and "not registered" in why
+    assert _choice(_table([caught_by_a, caught_by_b], [good])) == "A+B"
+    assert _choice(_table([missed], [good])) == "stop"
+
+
+def test_without_a_leaked_candidate_the_lookahead_case_is_doubled_once_then_b_is_the_default() -> None:
+    """User decision 2026-12-06 (4), registered before the M2 re-run."""
+    none_leaked = _table([], [_m2("slow", True, (0.09, 0.09), (0.001, 0.001))])
+    first, why = choose_lag_option(none_leaked, lookahead_doubled=False)
+    assert first == "extend_lookahead" and "double" in why
+    second, why = choose_lag_option(none_leaked, lookahead_doubled=True)
+    assert second == "B" and "registered default" in why
+
+
+def test_the_choice_says_when_the_current_rule_already_drops_every_leak() -> None:
+    """Re-review of bdeb28c: such rows hold no evidence that separates A and B; the reason says so."""
+    dropped = _m2("look", False, (0.0, 0.0), (0.5, 0.5), defect="lookahead")
+    choice, why = choose_lag_option(
+        _table([dropped], [_m2("slow", True, (0.09, 0.09), (0.001, 0.001))]), lookahead_doubled=False
+    )
+    assert choice == "B" and "no evidence that separates A and B" in why
 
 
 def test_the_m2_report_shows_the_cases_the_options_and_the_rules_result() -> None:
@@ -380,3 +424,21 @@ def test_the_m2_report_of_a_run_parses_its_rows_with_the_calibration_sets_own_su
     old = [row("slow", 0, True) | {"verdict_detail": None}]
     with pytest.raises(ValueError, match="verdict_detail"):
         m2_report(old, cases, title="M2 test", alpha_per_query=ALPHA_K)
+
+    # user decision 2026-12-06 (4) and its review: the doubling is read from the rows, allowed once, and only after
+    # the whole registered set ran without a leaked batch at the validator
+    quiet = [row("slow", 0, True), row("slow", 1, None), row("null", 0, None), row("look", 0, None, defect="lookahead")]
+    assert [m2_reps(c, lookahead_doubled=True) for c in cases] == [2, 1, 2]
+    assert [m2_reps(c, lookahead_doubled=False) for c in cases] == [2, 1, 1]
+    assert not lookahead_doubled_in(quiet, cases)
+    assert lookahead_x2_problem(quiet, cases, alpha_per_query=ALPHA_K) is None
+    assert "extend_lookahead" in m2_report(quiet, cases, title="M2", alpha_per_query=ALPHA_K)
+    incomplete = lookahead_x2_problem(quiet[:-1], cases, alpha_per_query=ALPHA_K)
+    assert incomplete is not None and "not complete" in incomplete
+    leaked = lookahead_x2_problem(rows, cases, alpha_per_query=ALPHA_K)
+    assert leaked is not None and "reached the validator" in leaked
+    extended = [*quiet, row("look", 1, None, defect="lookahead")]
+    assert lookahead_doubled_in(extended, cases)
+    assert lookahead_x2_problem(extended, cases, alpha_per_query=ALPHA_K) is None  # a doubled run may continue
+    again = m2_report(extended, cases, title="M2", alpha_per_query=ALPHA_K)  # no flag: the rows say it was doubled
+    assert "**B**" in again and "extend_lookahead" not in again

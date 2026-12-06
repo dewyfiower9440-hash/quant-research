@@ -126,6 +126,9 @@ class AreaEvidence:
 class ExhaustRule:
     max_undetermined_share: float  # ADR-072: 0.3
     min_power: float  # ADR-072: 0.8 at K_eff
+    # ADR-072 addendum (user decision 2026-12-06): the rho upper bound feeds an absence with power only when its
+    # coverage >= 0.95 was confirmed by simulation before registration; otherwise that verdict is not given
+    rho_bound_usable: bool
 
 
 def area_state(e: AreaEvidence, rule: ExhaustRule) -> tuple[AreaState, str]:
@@ -142,6 +145,12 @@ def area_state(e: AreaEvidence, rule: ExhaustRule) -> tuple[AreaState, str]:
     agg = aggregate_power(e.p_lower, e.batches, e.rho_upper)
     interval = f"power [{agg.lower:.3f}, {agg.independent_upper:.3f}]"
     if agg.with_rho is not None and agg.with_rho >= rule.min_power:
+        if not rule.rho_bound_usable:
+            return (
+                "exhausted",
+                f"budget spent, no R0 candidate; {interval}; absence with power undetermined: the rho bound's "
+                "coverage is not confirmed (not an absence)",
+            )
         return "absent_with_power", f"K_eff {agg.k_eff:.1f} gives power {agg.with_rho:.3f}; {interval}"
     return "exhausted", f"budget spent, no R0 candidate; {interval} (not an absence)"
 

@@ -370,6 +370,20 @@ def test_a_new_n_budget_reopens_only_the_exhausted_entries() -> None:
     assert len(al.due_for_reopening(led, changed)) == 2
 
 
+def test_an_exhausted_entry_shows_in_the_ledger_diff_and_the_report_as_what_it_is() -> None:
+    """Re-review of cd7469a: a reopened exhausted entry was missing from the diff ("no change" in the weekly
+    report), and a new one read like an absence with 8 % power."""
+    e = exhausted()
+    again = al.reopen_for_new_budget([e], "ADR-0xx N 1500")
+    d = al.diff([e], again)
+    assert d.reopened == (again[0],)
+    assert al.diff([e], al.reopen([e], al.Versions(V1.data, "cs-1", "v4"))).reopened != ()
+    text = "\n".join(rr.absence_lines(al.diff([], [e])))
+    assert "| A-0100 | 소진 | mean_reversion |" in text and "검정력 [8%, 90%], 27배치 (없음 결론 아님)" in text
+    assert "추가" in "\n".join(rr.absence_lines(al.diff([], [entry()])))  # an absence with power: as before
+    assert "new N budget" in "\n".join(rr.absence_lines(d))
+
+
 def test_bad_ledger_files_are_refused() -> None:
     good = al.to_json([entry()])
     with pytest.raises(al.LedgerError):

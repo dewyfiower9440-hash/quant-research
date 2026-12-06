@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from quant_research.brain import balance
-from quant_research.brain.absence_ledger import LedgerDiff
+from quant_research.brain.absence_ledger import Entry, LedgerDiff
 from quant_research.brain.failure_types import Finding
 from quant_research.brain.replay import ReplayResult
 
@@ -103,8 +103,16 @@ def replay_lines(replays: Sequence[tuple[str, ReplayResult]]) -> list[str]:
 def absence_lines(d: LedgerDiff | None) -> list[str]:
     if d is None or not (d.added or d.reopened or d.removed):
         return ["변경 없음."]
+
+    def basis(e: Entry) -> str:
+        if e.status == "exhausted":  # ADR-072 decision 3: not an absence; always with its power interval
+            lo = "-" if e.power_lower is None else f"{e.power_lower:.0%}"
+            hi = "-" if e.power_upper is None else f"{e.power_upper:.0%}"
+            return f"z ≥ {e.min_detectable_z:g}, 검정력 [{lo}, {hi}], {e.k_batches}배치 (없음 결론 아님)"
+        return f"z ≥ {e.min_detectable_z:g}, 검정력 {e.power:.0%}"
+
     rows: list[Sequence[object]] = [
-        [e.id, "추가", e.scope, f"z ≥ {e.min_detectable_z:g}, 검정력 {e.power:.0%}", e.recorded.isoformat()]
+        [e.id, "소진" if e.status == "exhausted" else "추가", e.scope, basis(e), e.recorded.isoformat()]
         for e in d.added
     ]
     rows += [[e.id, "재개", e.scope, e.reopen_reason, e.recorded.isoformat()] for e in d.reopened]

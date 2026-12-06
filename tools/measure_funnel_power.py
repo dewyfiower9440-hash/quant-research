@@ -136,7 +136,15 @@ def main() -> int:
     ap.add_argument("--strength-zero", action="store_true", help="M4-0: the strength-0 oracle z, then stop")
     ap.add_argument("--switch", choices=("s1_exposure",), default=None, help="ADR-070 decision 1 switch on")
     ap.add_argument("--budget-probe", action="store_true", help="ADR-070 decision 3: S1 at twice the budget")
+    ap.add_argument(
+        "--lookahead-x2",
+        action="store_true",
+        help="M2 only (ADR-076 addendum): the lookahead case's replications doubled once, after a run without a "
+        "leaked candidate",
+    )
     a = ap.parse_args()
+    if a.lookahead_x2 and a.m2 is None:
+        ap.error("--lookahead-x2 extends an M2 run: add --m2")
     if sum(x is not None for x in (a.m1, a.m2, a.funnel)) > 1:
         ap.error("--m1, --m2 and --funnel are different measurements")
     if a.m2 == "fast" and not a.trial:  # review L7: the fast set is a trial, never the registered M2
@@ -222,12 +230,15 @@ def main() -> int:
         holdout_tail,
         in_sample_sr_of,
         key_of,
+        lookahead_doubled_in,
+        lookahead_x2_problem,
         loose_candidate,
         m1_fields,
         m1_report_problems,
         m1_run_kind,
         m1_variant,
         m2_report,
+        m2_reps,
         market_alpha,
         null_conditions,
         oracle_passes,
@@ -723,6 +734,7 @@ def main() -> int:
                     prior_s3=start_n,
                     prior_pairs=start_pairs,
                     calibration=cost_table,
+                    s1_calibrated=cost_table is not None,  # v2 only (user decision 2026-12-06, 3)
                 )
                 if not state.history:  # the runner stopped before the batch (gate, memory): not a result
                     raise SystemExit(f"batch {cond} rep {rep} did not run: {outcome.status} ({outcome.reason})")
@@ -863,10 +875,18 @@ def main() -> int:
     if m2set is not None:  # M2: case by case (a defect case shares its alpha, z and family with a planted one)
         groups = []
         m2_done = {(str(r.get("case")), int(cast(int, r["rep"]))) for r in rows}
+        if a.lookahead_x2:  # once, and only after the registered set ran without a leaked candidate
+            try:
+                refused = lookahead_x2_problem(rows, m2set.cases, alpha_per_query=rule.alpha_per_query)
+            except ValueError as e:
+                raise SystemExit(f"--lookahead-x2: {e}") from e
+            if refused is not None:
+                raise SystemExit(f"--lookahead-x2: {refused}")
+        doubled = a.lookahead_x2 or lookahead_doubled_in(rows, m2set.cases)  # a doubled run stays doubled
         try:
             for case in m2set.cases:
                 strength = 0.0 if case.alpha == "none" else strengths[f"{case.alpha}:{case.z:g}"]
-                for rep in range(case.reps):
+                for rep in range(m2_reps(case, lookahead_doubled=doubled)):
                     out_of_budget = a.max_batches is not None and ran >= a.max_batches
                     if (case.id, rep) in m2_done or out_of_budget or time.monotonic() > deadline:
                         continue
@@ -950,10 +970,20 @@ def main() -> int:
     if m2set is not None:  # the M2 batches are keyed by (case, rep): what is still to run, by that key
         line.pop("this_call_missing", None)  # counted by (alpha, z, family, rep), always 0 here: misleading
         have = {(str(r.get("case")), int(cast(int, r["rep"]))) for r in rows}
-        line["m2_missing"] = sum(1 for c in m2set.cases for rep in range(c.reps) if (c.id, rep) not in have)
+        line["m2_missing"] = sum(
+            1
+            for c in m2set.cases
+            for rep in range(m2_reps(c, lookahead_doubled=lookahead_doubled_in(rows, m2set.cases)))
+            if (c.id, rep) not in have
+        )
         if kind == "m2" and line["m2_missing"] == 0:  # the whole registered set: its report (a trial writes none)
             try:
-                text = m2_report(rows, m2set.cases, title=f"M2 {m2set.version}", alpha_per_query=rule.alpha_per_query)
+                text = m2_report(
+                    rows,
+                    m2set.cases,
+                    title=f"M2 {m2set.version}",
+                    alpha_per_query=rule.alpha_per_query,
+                )
             except ValueError as e:  # rows validated before ADR-076 decision 2 hold no stress numbers
                 line["report_waits_for"] = [f"M2 report: {e}"]
             else:
