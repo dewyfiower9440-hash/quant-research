@@ -117,10 +117,11 @@ def code_sha(repo: Path) -> str:
     return head + ("+dirty" if dirty else "")
 
 
-def settings_digest() -> str:
-    """ADR-067 addendum 2: the sha256 of the registered M1 / M2 settings (`tools/m1_settings.py`)."""
+def settings_digest(*, v2: bool = False) -> str:
+    """ADR-067 addendum 2: the sha256 of the registered M1 / M2 settings (`tools/m1_settings.py`); for a harness v2
+    run the v2 settings hash (so v1 and v2 rows never share a state file)."""
     tool = runpy.run_path(str(Path(__file__).with_name("m1_settings.py")))
-    return str(tool["digest"]())
+    return str(tool["digest_v2" if v2 else "digest"]())
 
 
 def main() -> int:
@@ -191,13 +192,32 @@ def main() -> int:
     os.environ.setdefault("POLARS_MAX_THREADS", "2")
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
 
-    from quant_research.validator.funnel_power import harness_v2_design, harness_v2_variant, v2_variant_problem
+    from quant_research.validator.funnel_power import (
+        M1_SEED,
+        V2_SEEDS,
+        harness_v2_design,
+        harness_v2_variant,
+        v2_registered_problem,
+        v2_variant_problem,
+    )
 
     v2 = harness_v2_design(
         source=a.source, cost=a.cost, switch=a.switch, budget_probe=a.budget_probe, strength_zero=a.strength_zero
     )
-    if v2 is not None and not a.trial:
-        ap.error("a harness v2 option is not registered yet (settings v2): add --trial")
+    is_v2 = v2 is not None or a.probe is not None or a.repeat
+    if is_v2 and not a.trial:  # the registered v2 runs (settings v2, user decisions 2026-12-06), or a trial
+        unregistered = v2_registered_problem(
+            m2=a.m2 is not None,
+            probe=a.probe is not None,
+            source=a.source,
+            cost=a.cost,
+            seed=a.seed,
+            reps=a.reps,
+            base_window=a.base_window is not None,
+        )
+        if unregistered is not None:
+            ap.error(f"not a registered harness v2 run: {unregistered}; add --trial otherwise")
+    v2_seed = V2_SEEDS["probe" if a.probe is not None else "m2" if a.m2 is not None else "m4"]
     if v2 is not None and (a.funnel is not None or a.report_only):
         ap.error("the harness v2 options go with an M1 / M2 run, not with --funnel or --report-only")
     if a.budget_probe and (a.null or a.m2 is not None):  # ADR-070 decision 3: M1-style signal replications only
@@ -367,8 +387,9 @@ def main() -> int:
         kind = "after" if a.funnel is None else "v0p"
         seed = int(cast(int, cast(Mapping[str, object], setup.get("design", {})).get("seed", -1)))
     elif a.m2 is not None:  # T1's M2: a calibration set with its planted defects (design §F.3)
-        if not a.trial and a.seed != M2_SEED:
-            raise SystemExit(f"the M2 run is registered with seed {M2_SEED} (got {a.seed}); use --trial otherwise")
+        m2_seed = v2_seed if is_v2 else M2_SEED  # the v2 re-run has its own registered seed
+        if not a.trial and a.seed != m2_seed:
+            raise SystemExit(f"the M2 run is registered with seed {m2_seed} (got {a.seed}); use --trial otherwise")
         kind = "trial" if a.trial else "m2"
         seed = a.seed
     elif a.m1 is not None:  # T1's M1 (design §F.1)
@@ -382,6 +403,7 @@ def main() -> int:
                 space_version=a.space_version,
                 n_rule=a.n_rule,
                 trial=a.trial,
+                seed_registered=v2_seed if is_v2 else M1_SEED,
             )
         except ValueError as e:
             raise SystemExit(str(e)) from e
@@ -447,7 +469,8 @@ def main() -> int:
     # run never appends to rows of other settings (nor to rows written before the addendum)
     provenance: dict[str, object] = {}
     if (m1k is not None or m2set is not None) and not a.report_only:
-        provenance = {"code_sha": code_sha(Path(__file__).resolve().parents[1]), "settings_digest": settings_digest()}
+        digest = settings_digest(v2=is_v2)
+        provenance = {"code_sha": code_sha(Path(__file__).resolve().parents[1]), "settings_digest": digest}
         if (why := provenance_problem(rows, str(provenance["settings_digest"]))) is not None:
             raise SystemExit(f"{state_path}: {why}; use another --state")
     mixed = None if a.report_only else v2_variant_problem(rows, v2_variant)  # one harness variant per state file

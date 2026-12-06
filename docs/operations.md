@@ -367,3 +367,22 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
    AC에서 덮개를 닫아도 계속 돌게 하려면(사용자 결정): `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0`, `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0`, `powercfg /setactive SCHEME_CURRENT`. 배터리(DC) 쪽 값은 방전 종료를 막지 못하므로 그대로 둔다. 회사 노트북 정책이 값을 덮어쓰면 그대로 기록한다.
 6. 되돌리기: 3번과 같은 순서에서 `.\tools\register_collector_task.ps1 -S4U` 대신 `.\tools\register_collector_task.ps1 -Rollback`(이것도 관리자 PowerShell에서: 관리자로 등록한 S4U 작업은 일반 권한으로 바꾸지 못할 수 있다. 로그온 + 1분 반복으로 돌아감). 확인은 4번과 같고 LogonType은 `Interactive`.
 7. 결과(LogonType, 첫 실행 로그, powercfg 값)는 `docs/measurements/`에 남기고, ADR-제안-G 재측정(M4) 조건 (1)의 충족으로 기록한다.
+
+## 24. 하네스 v2 측정 실행 (2026-12-06, ADR-070~077 등록 보강, 설정 해시 v2 `abb55d3b…`)
+- 등록된 v2 실행만 `--trial` 없이 돈다: 비용 `cost-cal-v1:ecb38effb8f1`, 씨앗 62(M4)·63(M2 재실행)·61(탐침). 그 밖은 `--trial`(판정에 쓰지 않음).
+- 실행 전 확인: 예약 작업과 겹치지 않게 하고(research 게이트), 보정표가 읽히는지 본다(`uv run python tools/run_validator.py --check-calibration`).
+- **M4-0(강도 0 검사, ADR-071 결정 5). 통과 전에는 다른 v2 측정을 시작하지 않는다.** 약 1.5분, 배치는 돌지 않는다.
+  ```
+  cd C:/dev/auto/code
+  uv run python tools/measure_funnel_power.py --m1 m1a --source neutral --cost cost-cal-v1:ecb38effb8f1 --strength-zero --seed 62 --z 4,3 --state C:/dev/qr-data/run/funnel-power-m4.jsonl
+  ```
+  - 출력의 `strength_zero`에서 slow_reversion과 cross가 둘 다 `"valid": true`여야 한다(|평균| ≤ 0.2 그리고 2 se 안). 값은 `funnel-power-m4.setup.json`에 고정된다.
+  - 하나라도 `false`면 멈춘다. 그 setup으로는 neutral v2 측정이 거부된다. 원본을 다시 검토하고 ADR-071 보강으로 간다.
+  - 결과는 result-verifier 재계산 뒤 `docs/measurements/`에 기록한다.
+- M4-0은 커밋된 코드에서 돌린다(커밋 전이면 setup의 `code_sha`에 `+dirty`가 붙는다). 상태 파일 이름은 새것이어야 한다(v1 행이 있는 파일에는 이어 쓰지 못한다).
+- 그 뒤 순서. **아래 명령은 코드 경로를 읽어 확인한 것이고 끝까지 돌려 본 것은 아니다. 각각 실행 전에 다시 확인한다.** `COST`는 `cost-cal-v1:ecb38effb8f1`, `M4`는 `C:/dev/qr-data/run/funnel-power-m4.setup.json`이다.
+  - M4b 스위치 짝(끔/켬, 상태 파일은 따로, setup은 M4-0의 것): `--m1 m1a --source neutral --cost COST --seed 62 --z 4,3 --null --setup M4 --state …/funnel-power-m4b-off.jsonl`, 켬은 `--switch s1_exposure`와 다른 `--state`. bootstrap 귀무 쪽은 `--source bootstrap`으로 따로 돌린다(setup이 달라 M4-0 기록을 보지 못한다). **짝 비교 보고와 채택 판정 계산은 아직 도구에 없다.** 등록 실행의 M1 보고도 씨앗 59 기준이라 나오지 않는다.
+  - 같은 시장 반복(약 1.7시간): `--m1 m1a --repeat --source neutral --cost COST --seed 62 --z 4 --setup M4 --state …/funnel-power-m4c-repeat.jsonl`.
+  - 탐침(약 41분, `--z 4`가 있어야 등록 검사를 통과한다): `--m1 m1a --probe low_vol --cost COST --seed 61 --z 4 --state …/funnel-power-m4c-probe.jsonl`.
+  - **M2 재실행은 M4-0만으로 열리지 않는다.** M2는 씨앗 63의 자기 setup을 쓰므로 그 setup에 강도 0 기록이 따로 있어야 한다: 먼저 `--m2 precise --source neutral --cost COST --seed 63 --strength-zero --state …/funnel-power-m2-v2.jsonl`, 통과하면 같은 `--state`로 `--strength-zero` 없이 다시 돌린다. 이 두 번째 강도 0 검사(씨앗 63)를 등록 절차로 볼지는 M2 재실행 전에 정한다(ADR-071 결정 5는 검사를 한 번으로 적었다).
+- c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --min-s1-exposure 0.05 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.

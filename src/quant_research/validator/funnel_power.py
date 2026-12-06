@@ -1133,6 +1133,7 @@ def m1_run_kind(
     space_version: int,
     n_rule: str,
     trial: bool,
+    seed_registered: int = M1_SEED,  # a registered harness v2 run has its own seed (V2_SEEDS)
 ) -> RunKind:
     """Which M1 run a command line with `--m1` is (T1 design §F.1): the registered one, or an explicit `trial`
     (M1-0: anything goes, no report). Anything else is refused."""
@@ -1144,8 +1145,8 @@ def m1_run_kind(
     problems: list[str] = []
     if (space_version, n_rule) != (PAIRED_VARIANT[0], kind.n_rule):
         problems.append(f"space version {space_version} / N rule {n_rule} (registered: 5 / raw)")
-    if seed != M1_SEED:
-        problems.append(f"seed {seed} (registered: {M1_SEED})")
+    if seed != seed_registered:
+        problems.append(f"seed {seed} (registered: {seed_registered})")
     if reps not in (None, M1_REPS):
         problems.append(f"--reps {reps} (registered: {M1_REPS})")
     if null_reps not in (None, M1_NULL_REPS):
@@ -1839,6 +1840,40 @@ REPEAT_SEEDS = 5
 REPEAT_Z = 4.0
 REPEAT_ALPHAS = ("slow_reversion", "cross")
 RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is out of reach
+
+
+# The registered harness v2 runs (user decisions 2026-12-06; hashed by tools/m1_settings.py `settings_v2`)
+V2_SEEDS = {"m4": 62, "m2": 63, "probe": PROBE_SEED}  # M4-0 / M4b / the repetition; the M2 re-run; the probe
+V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every registered v2 run costs with
+
+
+def v2_registered_problem(
+    *,
+    m2: bool,
+    probe: bool,
+    source: str,
+    cost: str,
+    seed: int,
+    reps: int | None,
+    base_window: bool,
+) -> str | None:
+    """Why a harness v2 command line is not one of the registered runs (None: it is). Registered: the D4-1 cost
+    table; the registered base span; seed 62 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
+    the M2 re-run, 61 and the registered 444 replications for the probe; the probe ignores `--source` (it runs its
+    four nulls), every other run names its null with `--source`. Anything else needs `--trial`."""
+    problems: list[str] = []
+    if cost != V2_COST:
+        problems.append(f"--cost {cost} (registered: {V2_COST})")
+    if base_window:
+        problems.append("--base-window (a diagnostic)")
+    want = V2_SEEDS["probe"] if probe else V2_SEEDS["m2"] if m2 else V2_SEEDS["m4"]
+    if seed != want:
+        problems.append(f"seed {seed} (registered: {want})")
+    if probe and reps not in (None, PROBE_REPS):
+        problems.append(f"--reps {reps} (registered: {PROBE_REPS})")
+    if not probe and source not in SOURCE_NAMES:
+        problems.append(f"--source {source}")
+    return "; ".join(problems) or None
 
 
 def grid_centre(space: Space, *, sizing: str | None = None) -> Point:

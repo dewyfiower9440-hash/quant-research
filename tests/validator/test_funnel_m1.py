@@ -367,9 +367,13 @@ def test_the_registered_m1_settings_still_hash_to_the_adr_value() -> None:
     assert tool["digest"]() == M1_SETTINGS_SHA256
 
 
-def test_the_v2_settings_frame_names_the_adr_numbers_and_what_is_still_to_register() -> None:
-    """t1impl2 step 8: the frame is NOT a registered hash (it has open places); it reads the numbers from the code
-    that will judge, refers to the unchanged v1 hash, and lists every place the registration must still fix."""
+M1_SETTINGS_V2_SHA256 = "abb55d3bf24352f1dab4e03d2a5704ceff888a3c242b378f4ed3580a4d20f543"  # registered 2026-12-06
+
+
+def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
+    """Invariant 5 for harness v2 (ADR-070..077, user decisions of 2026-12-06): the numbers the v2 measurements are
+    judged by are fixed with a hash before M4-0; changing one in code fails here, so a change needs an ADR addendum
+    and a new hash first. Nothing is left open, and the v1 hash is untouched."""
     import runpy
 
     tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "m1_settings.py"))
@@ -385,13 +389,61 @@ def test_the_v2_settings_frame_names_the_adr_numbers_and_what_is_still_to_regist
     }
     assert v2["s1_exposure"]["bar"] == 0.05 and v2["closing"]["n_cap"] == 1000
     assert v2["probe"]["reps"] == 444 and v2["lag_rule"]["tie"] == 0.02
-    assert tool["unregistered_v2"]() == [
-        "cost",
-        "closing.repetition.cell",
-        "probe.point",
-        "m2_tolerance",
-    ]
-    assert tool["digest"]() == M1_SETTINGS_SHA256  # adding the frame changed nothing registered
+    assert v2["seeds"] == {"m4": 62, "m2": 63, "probe": 61}
+    assert v2["cost"] == {"calibration": "cost-cal-v1:ecb38effb8f1", "s1": "calibrated"}
+    assert v2["closing"]["max_undetermined_share"] == 0.3 and v2["closing"]["min_power"] == 0.8
+    rep = v2["closing"]["repetition"]
+    assert (rep["markets"], rep["seeds"], rep["z"], rep["rho_upper_stop"]) == (43, 5, 4.0, 0.15)
+    assert rep["cell"] == {"slow_reversion": "mean_reversion", "cross": "low_vol"}
+    assert (rep["upper_method"], rep["upper_usable_for_absence"]) == ("icc1-exact-F", False)
+    assert v2["probe"]["point"]["family"] == "low_vol@1d/v5"
+    assert v2["probe"]["point"]["params"] == {"quantile": 0.75, "window": 48.0}
+    assert v2["probe"]["point"]["struct"]["sizing"] == "equal_capped"
+    assert v2["probe"]["overlap_priority"] == "above_zero" and v2["probe"]["margin"] == 0.2
+    assert v2["lag_rule"]["no_leaked_candidate"] == {"extend_lookahead_reps_once": 2, "then": "B"}
+    assert "tolerance" in v2["m2_feedback"] and "baseline" in v2["m2_feedback"]  # a rule, no number yet
+    assert tool["unregistered_v2"]() == []
+    assert tool["digest_v2"]() == M1_SETTINGS_V2_SHA256
+    assert tool["digest"]() == M1_SETTINGS_SHA256  # registering v2 changed nothing of v1
+
+
+def test_only_the_registered_v2_runs_go_without_trial() -> None:
+    """The registered harness v2 runs: the D4-1 cost table, the registered base span, seed 62 (M4), 63 (the M2
+    re-run), 61 with 444 replications (the probe)."""
+    from quant_research.validator.funnel_power import v2_registered_problem
+
+    def problem(**over: object) -> str | None:
+        kw: dict[str, object] = {
+            "m2": False,
+            "probe": False,
+            "source": "neutral",
+            "cost": "cost-cal-v1:ecb38effb8f1",
+            "seed": 62,
+            "reps": None,
+            "base_window": False,
+        } | over
+        return v2_registered_problem(
+            m2=bool(kw["m2"]),
+            probe=bool(kw["probe"]),
+            source=str(kw["source"]),
+            cost=str(kw["cost"]),
+            seed=int(str(kw["seed"])),
+            reps=None if kw["reps"] is None else int(str(kw["reps"])),
+            base_window=bool(kw["base_window"]),
+        )
+
+    assert problem() is None and problem(source="bootstrap") is None
+    assert problem(m2=True, seed=63) is None and problem(probe=True, seed=61) is None
+    assert problem(probe=True, seed=61, reps=444) is None
+    for bad in (
+        {"cost": "prior"},
+        {"seed": 61},
+        {"m2": True},  # seed 62 on the M2 re-run
+        {"probe": True},  # seed 62 on the probe
+        {"probe": True, "seed": 61, "reps": 20},
+        {"base_window": True},
+    ):
+        assert problem(**bad) is not None, bad
 
 
 def test_the_settings_carry_every_value_the_adrs_register() -> None:

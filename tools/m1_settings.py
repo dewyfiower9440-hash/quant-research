@@ -92,30 +92,48 @@ def settings() -> dict[str, object]:
 
 
 def settings_v2() -> dict[str, object]:
-    """The harness v2 settings (ADR-070..077), a FRAME: its hash is not registered yet. The next task ("register the
-    selection rules and measurement numbers") fills the `None` places (probe point, representative cell, the
-    regression tolerances, the repetition bound's method) and pins the hash in a test before M4-0 runs. `settings()`
-    and its registered hash (ADR-067 / ADR-068) are unchanged."""
+    """The harness v2 settings (ADR-070..077 with the user decisions of 2026-12-06), registered by `digest_v2()`
+    (pinned in tests/validator/test_funnel_m1.py) before M4-0 runs. The numbers are read from the code that
+    judges, so changing one changes the hash. `settings()` and its registered hash (ADR-067 / ADR-068) are
+    unchanged. The M2 regression tolerance is not a number here: by decision it is registered later, before the
+    baseline M2, and the rule that says so is hashed."""
     from quant_research.brain.power_statement import MIN_ADOPT_AT_GAIN, NULL_RATES, SWITCH_GAINS
+    from quant_research.search.pipeline import point_json
+    from quant_research.strategy.space import space_of
     from quant_research.validator.funnel_power import (
         BUDGET_PROBE_EVERY,
         BUDGET_PROBE_S1,
         HARNESS_V2,
         LAG_STRESSES,
         LAG_TIE,
+        LOOKAHEAD_EXTENSION,
+        PROBE_MARGIN,
+        PROBE_REPS,
+        PROBE_SIZING,
+        PROBE_VARIANTS,
+        REPEAT_MARKETS,
+        REPEAT_SEEDS,
+        REPEAT_Z,
         RHO_UPPER_COVERAGE_OK,
         RHO_UPPER_METHOD,
+        RHO_UPPER_STOP,
         S1_EXPOSURE_BAR,
         SOURCE_NAMES,
         STRENGTH_ZERO_ALPHAS,
         STRENGTH_ZERO_DRAWS,
+        V2_COST,
+        V2_SEEDS,
+        grid_centre,
+        repeat_cells,
     )
     from quant_research.validator.null_pipeline import STRENGTH_ZERO_LIMIT, WINSOR
 
     harness = runpy.run_path(str(Path(__file__).with_name("measure_funnel_power.py")))  # main() is not run
+    campaign = runpy.run_path(str(Path(__file__).with_name("run_campaign.py")))
     return {
-        "v1": digest(),  # the M1 / M2 settings the v2 runs still read (cells, seeds, the calibration set)
+        "v1": digest(),  # the M1 / M2 settings the v2 runs still read (cells, the calibration set)
         "harness": HARNESS_V2,
+        "seeds": dict(V2_SEEDS),  # user decision 2026-12-06: M4 62, the M2 re-run 63; the probe 61 (ADR-074)
         "source": {  # ADR-071
             "name": SOURCE_NAMES["neutral"],
             "winsor": WINSOR,
@@ -129,7 +147,7 @@ def settings_v2() -> dict[str, object]:
                 "se": 2.0,
             },
         },
-        "cost": None,  # ADR-077 decision 8: "prior" or the table id, fixed at registration
+        "cost": {"calibration": V2_COST, "s1": "calibrated"},  # ADR-077 decision 8, user decisions (3) and (6)
         "s1_exposure": {  # ADR-070
             "bar": S1_EXPOSURE_BAR,
             "budget_probe": {"s1_count": BUDGET_PROBE_S1, "every": BUDGET_PROBE_EVERY},
@@ -143,13 +161,14 @@ def settings_v2() -> dict[str, object]:
         "closing": {  # ADR-072
             "n_cap": 1000,
             "family_budget": 1.5,
-            "max_undetermined_share": 0.3,
-            "min_power": 0.8,
+            "max_undetermined_share": campaign["MAX_UNDETERMINED_SHARE"],
+            "min_power": campaign["MIN_ABSENCE_POWER"],
             "repetition": {
-                "markets": 43,
-                "seeds": 5,
-                "rho_upper_stop": 0.15,
-                "cell": None,
+                "markets": REPEAT_MARKETS,
+                "seeds": REPEAT_SEEDS,
+                "z": REPEAT_Z,
+                "rho_upper_stop": RHO_UPPER_STOP,
+                "cell": repeat_cells(),  # the family that expresses each repeated alpha
                 # user decision 2026-12-06 (1): Searle's exact F bound; usable for an absence with power only with
                 # a simulated coverage >= 0.95 (docs/measurements/2026-12-06-rho-rep-coverage.md: not reached)
                 "upper_method": RHO_UPPER_METHOD,
@@ -157,11 +176,11 @@ def settings_v2() -> dict[str, object]:
             },
         },
         "probe": {  # ADR-074
-            "seed": 61,
-            "reps": 444,
-            "margin": 0.2,
-            "variants": ["bootstrap", "neutral", "block1", "blocksign"],
-            "point": None,
+            "reps": PROBE_REPS,
+            "margin": PROBE_MARGIN,
+            "variants": list(PROBE_VARIANTS),
+            # user decision 2026-12-06 (6): the centre of the low_vol v5 grid (lower middle), sizing equal_capped
+            "point": point_json(grid_centre(space_of("low_vol@1d/v5"), sizing=PROBE_SIZING)),
             "overlap_priority": "above_zero",  # user decision 2026-12-06 (2): > 0 wins over equivalent to 0
         },
         "switch_power": {  # ADR-075
@@ -175,10 +194,21 @@ def settings_v2() -> dict[str, object]:
             "loss_denominator": "every planted batch of the precise set",
             # user decision 2026-12-06 (4): no leaked batch at the validator -> the lookahead reps are doubled once
             # (pre-registered); still none -> option B (the stricter) is applied by default
-            "no_leaked_candidate": {"extend_lookahead_reps_once": 2, "then": "B"},
+            "no_leaked_candidate": {"extend_lookahead_reps_once": LOOKAHEAD_EXTENSION, "then": "B"},
         },
-        "m2_tolerance": None,  # calibration_set.Tolerance and its baseline: fixed at registration
+        # user decisions 2026-12-06 (6) and its follow-up: no tolerance number is registered now
+        "m2_feedback": {
+            "baseline": "the first valid M2 after the validator change",
+            "tolerance": "registered before the baseline M2, with the ADR-075 power table",
+        },
     }
+
+
+def digest_v2() -> str:
+    """The registered hash of the harness v2 settings (ADR-070..077, decisions of 2026-12-06)."""
+    return hashlib.sha256(
+        json.dumps(settings_v2(), sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
 
 def unregistered_v2() -> list[str]:

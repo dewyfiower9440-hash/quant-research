@@ -98,8 +98,12 @@ Stack: Python (uv)
   settings hash is registered; `tools/m1_settings.py` `settings_v2()` is a frame, `unregistered_v2()` lists what is
   open); row fields `verdict_detail`, `v2` and the funnel fields; M2 report `m2_report` (ADR-076 options A / B);
   S1 exposure proxy and `min_s1_exposure`; `CampaignConfig.n_cap` / `family_budget`; `brain` `exhausted` entries,
-  `aggregate_power`, `switch_power`, `area_state`, `direction_change`. Not built yet: the probe / same-market
-  repetition / base-window modes of the tool, the ledger write on a spent budget, the c3 tool options
+  `aggregate_power`, `switch_power`, `area_state`, `direction_change`. Registered 2026-12-06 (settings v2 hash
+  `abb55d3b…`, `digest_v2()`; seeds M4 62, M2 re-run 63, probe 61; cost `cost-cal-v1:ecb38effb8f1`): only those runs
+  go without `--trial`. Tool modes `--probe`, `--repeat`, `--base-window`, `--lookahead-x2`, `--m2-baseline`;
+  `tools/run_campaign.py` `--n-cap` / `--family-budget` / `--cost-calibration` / `--harness-recovery` (exhausted
+  areas go to `run/absence-ledger.json`). The rho_rep bound (exact F) is reported, never used for an absence with
+  power (`RHO_UPPER_COVERAGE_OK`). Run order and the M4-0 command: `docs/operations.md` §24
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
