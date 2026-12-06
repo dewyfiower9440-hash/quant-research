@@ -16,7 +16,7 @@ These numbers rank candidates for S2; they are NOT evidence of an edge (costs un
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -24,12 +24,13 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from quant_research.backtest.panel import Panel
+from quant_research.backtest.market import NAME_CAP, YEAR_NS
+from quant_research.backtest.panel import Panel, select_top_liquidity
 from quant_research.backtest.run import data_version
 from quant_research.research.features import FeatureEvalRecord
 from quant_research.strategy.canonical import expand
 from quant_research.strategy.compile import compile_spec, evaluate, order
-from quant_research.strategy.spec import Node, StrategySpec
+from quant_research.strategy.spec import TIMEFRAME_NS, Node, StrategySpec
 
 F64 = npt.NDArray[np.float64]
 
@@ -101,6 +102,9 @@ class S1Result:
     event_hac_t: float | None
     event_samples: int  # decisions with at least one position
     flags: tuple[str, ...]
+    # ADR-070 decision 1: the expected mean gross exposure of the point (see `exposure_proxy`); None = not computed
+    # (an S1 trial recorded before the proxy existed)
+    exposure_proxy: float | None = None
 
     def score(self) -> float:
         """Ranking key for S2 promotion: HAC t of the net event return, shrunk by n / (n + 30) for n events; fewer
@@ -133,6 +137,7 @@ class S1Result:
             opt("event_hac_t"),
             count("event_samples"),
             tuple(str(f) for f in cast(list[object], flags)) if isinstance(flags, list) else (),
+            opt("exposure_proxy"),
         )
 
     def metrics(self) -> dict[str, object]:
@@ -147,7 +152,69 @@ class S1Result:
             "event_samples": self.event_samples,
             "flags": list(self.flags),
             "score": self.score(),
+            "exposure_proxy": self.exposure_proxy,
         }
+
+
+def exposure_proxy(spec: StrategySpec, gross_per_decision: Sequence[float]) -> float | None:
+    """ADR-070 decision 1: the S1 stand-in for S2's mean gross exposure: the expected gross of every evaluated
+    decision (0 without a position), each capped at the leverage, averaged over ALL decisions (= the share of
+    decisions with a position x their expected gross). None when there is no decision."""
+    if not gross_per_decision:
+        return None
+    lev = spec.sizing.max_leverage
+    return sum(min(g, lev) for g in gross_per_decision) / len(gross_per_decision)
+
+
+def expected_weight(spec: StrategySpec, sigma_ann: pl.Expr) -> pl.Expr:
+    """The weight S2's sizing rule (`backtest.market.prepare`) gives one name with a position: `equal` lev / n,
+    `equal_capped` min(lev / n, NAME_CAP), `vol_target` min(target / sigma_ann, lev) / n (no volatility estimate yet:
+    no position, as in `prepare`). `portfolio_vol_target` scales the signalled names by the book's correlation,
+    which S1 does not estimate: its per-name cap NAME_CAP, an upper bound (ADR-070 (d) measures the proxy against
+    S2's real exposure)."""
+    lev, n = spec.sizing.max_leverage, spec.universe.n
+    method = spec.sizing.method
+    if method == "equal":
+        return pl.lit(lev / n)
+    if method == "equal_capped":
+        return pl.lit(min(lev / n, NAME_CAP))
+    if method == "portfolio_vol_target":
+        return pl.lit(NAME_CAP)
+    size = pl.min_horizontal(pl.lit(spec.sizing.target_ann_vol) / sigma_ann, pl.lit(lev)) / n
+    return pl.when(sigma_ann.is_finite() & (sigma_ann > 0)).then(size).otherwise(0.0)
+
+
+def _gross_per_decision(spec: StrategySpec, full: pl.DataFrame, rows: pl.DataFrame) -> list[float]:
+    """Per evaluated decision of `rows` (the S1 rows: member, after warm-up), the expected gross S2 would hold: only
+    the names S2 can trade count (the daily top-n by liquidity for `pit_top_liquidity`, the listed symbols for
+    `fixed`), each with `expected_weight`; long and short at once is no position (as S2's desire)."""
+    tf = TIMEFRAME_NS[spec.timeframe]
+    sigma = (
+        full.sort(["symbol", "decision_ns"])
+        .with_columns((pl.col("close") / pl.col("close").shift(1).over("symbol")).log().alias("_lr"))
+        .with_columns(
+            (
+                pl.col("_lr").rolling_std(spec.sizing.vol_window, min_samples=spec.sizing.vol_window).over("symbol")
+                * math.sqrt(YEAR_NS / tf)
+            ).alias("_sigma_ann")
+        )
+        .select("symbol", "decision_ns", "_sigma_ann")
+    )
+    tradable = rows
+    if spec.universe.selector == "pit_top_liquidity":
+        chosen = select_top_liquidity(full, spec.universe.n).filter(pl.col("selected"))
+        tradable = rows.join(chosen.select("symbol", "decision_ns"), on=["symbol", "decision_ns"], how="semi")
+    elif spec.universe.selector == "fixed":
+        tradable = rows.filter(pl.col("symbol").is_in(list(spec.universe.symbols)))
+    pos = (pl.col("long").cast(pl.Int8) - pl.col("short").cast(pl.Int8)).fill_null(0)
+    weighted = (
+        tradable.join(sigma, on=["symbol", "decision_ns"], how="left")
+        .with_columns(pl.when(pos != 0).then(expected_weight(spec, pl.col("_sigma_ann"))).otherwise(0.0).alias("_w"))
+        .group_by("decision_ns")
+        .agg(pl.col("_w").fill_null(0.0).sum())
+    )
+    every = rows.select("decision_ns").unique().join(weighted, on="decision_ns", how="left")
+    return [float(w) if w is not None else 0.0 for w in every["_w"].to_list()]
 
 
 def hac_t(x: F64, lags: int) -> float | None:
@@ -232,6 +299,7 @@ def evaluate_s1(spec: StrategySpec, panel: Panel, cfg: S1Config) -> S1Result:
         rows = rows.filter(pl.col("decision_ns") >= panel.evaluate_from_ns)
     ic_mean, ic_t, ic_n = _ic_stats(rows.select("decision_ns", "signal", "label"), cfg)
     pos = pl.col("long").cast(pl.Int8) - pl.col("short").cast(pl.Int8)
+    proxy = exposure_proxy(spec, _gross_per_decision(spec, full, rows))  # labelled or not: S2 trades them all
     gross = pl.col("pos").cast(pl.Float64) * pl.col("label")
     held = rows.filter(_finite("label")).with_columns(pos.alias("pos")).filter(pl.col("pos") != 0)
     if cfg.round_trip_by_symbol is None:  # the scalar prior, exactly as before D4-1
@@ -258,7 +326,7 @@ def evaluate_s1(spec: StrategySpec, panel: Panel, cfg: S1Config) -> S1Result:
         ev_net = float(np.dot(r, np.ones(r.shape[0]))) / r.shape[0]
         ev_mean = float(np.dot(g, np.ones(g.shape[0]))) / g.shape[0]
         ev_t = hac_t(r, cfg.horizon_bars)
-    return S1Result(cfg.horizon_bars, ic_mean, ic_t, ic_n, ev_mean, ev_net, ev_t, events.height, S1_FLAGS)
+    return S1Result(cfg.horizon_bars, ic_mean, ic_t, ic_n, ev_mean, ev_net, ev_t, events.height, S1_FLAGS, proxy)
 
 
 class IcFeatureEvaluator:

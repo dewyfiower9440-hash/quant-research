@@ -22,6 +22,43 @@ def _scored(trial_id: int, t: float | None) -> S1Scored:
     return S1Scored(Accepted(POINT, f"h{trial_id}", f"k{trial_id}", trial_id), res, trial_id)
 
 
+def _exposed(trial_id: int, t: float, proxy: float | None) -> S1Scored:
+    res = S1Result(24, None, None, 100, None, None, t, 100, (), proxy)
+    return S1Scored(Accepted(POINT, f"h{trial_id}", f"k{trial_id}", trial_id), res, trial_id)
+
+
+def test_with_the_exposure_switch_off_the_selection_is_the_one_of_before() -> None:
+    items = [_exposed(i, float(i % 7), 0.01 * i) for i in range(1, 60)]
+    plain = select_for_s2(items, top_k=5, promote_rate=0.3, seed=4)
+    off = select_for_s2(items, top_k=5, promote_rate=0.3, seed=4, min_exposure=0.0)
+    assert off == plain
+
+
+def test_points_below_the_s1_exposure_bar_are_neither_top_nor_randomly_promoted() -> None:
+    """ADR-070 decision 1: the bar is inclusive (proxy = bar passes); a missing proxy cannot pass a switch that is
+    on; the excluded points join `rest`."""
+    items = [
+        _exposed(1, 9.0, 0.01),  # best score, too flat
+        _exposed(2, 8.0, 0.05),  # exactly the bar
+        _exposed(3, 7.0, 0.0499),
+        _exposed(4, 6.0, None),
+        _exposed(5, 5.0, 0.2),
+        _exposed(6, 4.0, 0.3),
+    ]
+    sel = select_for_s2(items, top_k=2, promote_rate=1.0, seed=1, min_exposure=0.05)
+    assert [s.trial_id for s in sel.top] == [2, 5]
+    assert [s.trial_id for s in sel.promoted] == [6]  # rate 1: every other EXPOSED point, none of the flat ones
+    assert [s.trial_id for s in sel.rest] == [1, 3, 4]
+    on_kept = select_for_s2([items[1], items[4], items[5]], top_k=2, promote_rate=1.0, seed=1)
+    assert (sel.top, sel.promoted) == (on_kept.top, on_kept.promoted)  # the others' selection as without the switch
+
+
+@pytest.mark.parametrize("bar", [-0.01, math.nan, math.inf])
+def test_a_malformed_s1_exposure_bar_is_rejected(bar: float) -> None:
+    with pytest.raises(ValueError, match="min_exposure"):
+        select_for_s2([], top_k=1, promote_rate=0.0, seed=0, min_exposure=bar)
+
+
 def test_the_top_k_by_score_are_selected_with_ties_broken_by_trial_id() -> None:
     items = [_scored(1, 0.5), _scored(2, 2.0), _scored(3, 2.0), _scored(4, -1.0), _scored(5, None)]
     sel = select_for_s2(items, top_k=2, promote_rate=0.0, seed=0)

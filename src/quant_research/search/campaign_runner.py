@@ -122,8 +122,13 @@ class CampaignConfig:
     stage1_rule: Stage1Rule = "r0"  # T1-1: the bar a candidate must clear (R1 / R2: fixed N)
     first_pull_all: bool = False  # v2.5 N06: every eligible cell of a round gets a batch before any second one
     selection_sr: SelectionSR = "raw"  # ADR-057 (T1-3): "residual" selects and judges by the residual SR
+    # ADR-070 decision 1: S1 points below this exposure proxy are not promoted to S2 (0 = off, the switch's value
+    # when on is 0.05); a default value is left out of `identity()`, so earlier campaigns resume
+    min_s1_exposure: float = 0.0
 
     def __post_init__(self) -> None:
+        if not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0):
+            raise ValueError(f"min_s1_exposure must be finite and >= 0, got {self.min_s1_exposure}")
         if self.space_version not in (2, 3, 4, 5):  # 5: ADR-061 (`.../v5`)
             raise ValueError(f"space_version must be 2, 3, 4 or 5, got {self.space_version}")
         if self.n_rule not in ("raw", "cell"):
@@ -149,6 +154,8 @@ class CampaignConfig:
             out.pop("first_pull_all")
         if self.selection_sr == "raw":
             out.pop("selection_sr")
+        if self.min_s1_exposure == 0.0:
+            out.pop("min_s1_exposure")
         return out
 
 
@@ -588,6 +595,7 @@ def run_batch(
             s3_top=1,
             s3_random_rate=0.0,
             min_s3_exposure=config.min_exposure,
+            min_s1_exposure=config.min_s1_exposure,
             sr_metric=SR_METRIC[config.selection_sr],
         )
         bandit = None  # the validation part is already the selection of this batch
@@ -600,6 +608,7 @@ def run_batch(
             s3_top=config.s3_top,
             s3_random_rate=config.s3_random_rate,
             min_s3_exposure=config.min_exposure,
+            min_s1_exposure=config.min_s1_exposure,
             sr_metric=SR_METRIC[config.selection_sr],
         )
         bandit = FamilyBandit((name,), BanditPrior(min_pulls=0.0))  # only for the A4 validation run

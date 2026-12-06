@@ -556,3 +556,35 @@ def test_an_input_present_for_too_few_member_rows_counts_as_missing(panels: tupl
 
     assert missing_inputs("funding_carry", with_funding(symbols)) == ()
     assert missing_inputs("funding_carry", with_funding(symbols[:3])) == ("binance.um.bulk.funding",)  # 75 %
+
+
+@pytest.mark.parametrize("bar", [-0.01, float("nan"), float("inf")])
+def test_a_malformed_s1_exposure_bar_is_rejected_by_the_budget(bar: float) -> None:
+    with pytest.raises(ValueError, match="search budget"):
+        SearchBudget(min_s1_exposure=bar)
+    assert SearchBudget().min_s1_exposure == 0.0  # off by default: every caller selects as before
+
+
+def test_an_s1_exposure_bar_no_point_can_reach_sends_nothing_to_s2(
+    env: tuple[Catalog, TrialLedger], panels: tuple[Panel, Panel]
+) -> None:
+    """ADR-070 decision 1 wiring: the budget's bar reaches the promotion (a proxy never exceeds the leverage, so a
+    bar above it excludes every point, the random promotions too)."""
+    catalog, ledger = env
+    sel, conf = panels
+    res = run_family_search(
+        ledger,
+        "momentum",
+        RandomSearcher(SPACES["momentum"], seed=5),
+        selection=sel,
+        confirmation=conf,
+        catalog=catalog,
+        config=CONFIG,
+        s1=S1Config(horizon_bars=4),
+        budget=SearchBudget(s1_count=8, top_k=2, promote_rate=1.0, s3_top=1, min_s1_exposure=100.0),
+        seed=2,
+        fold="cycle-bar",
+    )
+    c = res.counts()
+    assert c["s1_trials"] > 0  # precondition: points reached S1
+    assert c["s2_trials"] == 0 == _count(ledger, "S2", "cycle-bar")

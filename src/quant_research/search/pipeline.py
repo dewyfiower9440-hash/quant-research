@@ -60,6 +60,8 @@ class SearchBudget:
     # v2.2 B5 (D5): the top-S3 slots go only to S2 survivors with mean gross exposure >= this (ADR-042 needs 5 %
     # for a verdict, so a nearly-flat strategy would only spend an S3 and later a refused query); 0 = off
     min_s3_exposure: float = 0.0
+    # ADR-070 decision 1: S1 points whose exposure proxy is below this are not promoted to S2 (0 = off)
+    min_s1_exposure: float = 0.0
     # ADR-057 (T1-3): the metric the S2 survivors are ordered by for the top-S3 slots ("sr_residual_daily": the
     # residual SR against the universe's equal-weight market)
     sr_metric: str = "sr_daily"
@@ -74,6 +76,7 @@ class SearchBudget:
             or not 0.0 <= self.promote_rate <= 1.0
             or not 0.0 <= self.s3_random_rate <= 1.0
             or self.min_s3_exposure < 0.0
+            or not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0)
         ):
             raise ValueError(f"invalid search budget {self}")
 
@@ -287,7 +290,9 @@ def run_family_search(
         searcher.tell(cand.point, sc if math.isfinite(sc) else None)
     cost["S1"] = time.perf_counter() - t1
 
-    sel = select_for_s2(scored, top_k=budget.top_k, promote_rate=budget.promote_rate, seed=seed)
+    sel = select_for_s2(
+        scored, top_k=budget.top_k, promote_rate=budget.promote_rate, seed=seed, min_exposure=budget.min_s1_exposure
+    )
     t2 = time.perf_counter()
     s2cfg = s2_config or RunConfig(engine="vector", seed=seed)
     s2 = _run_s2_resumable(ledger, sel, selection, catalog, s2cfg, fold=fold, origin=origin)

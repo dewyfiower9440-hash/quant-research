@@ -14,7 +14,10 @@ from quant_research.backtest.panel import Panel, PanelConfig, assemble, decision
 from quant_research.search.s1 import (
     IcFeatureEvaluator,
     S1Config,
+    S1Result,
     evaluate_s1,
+    expected_weight,
+    exposure_proxy,
     forward_labels,
     hac_t,
     ic_by_decision,
@@ -210,6 +213,86 @@ def test_per_symbol_round_trips_charge_each_position_its_own_cost(rw_panel: Pane
     assert dear.event_mean_net < base.event_mean_net < cheap.event_mean_net
     assert dear.event_mean == pytest.approx(base.event_mean)  # the gross return does not change
     assert cheap.event_mean_net == pytest.approx(base.event_mean, rel=1e-9)  # zero cost: net = gross
+
+
+def _sized(method: str, n: int, lev: float) -> StrategySpec:
+    spec = _momentum_spec()
+    sizing = spec.sizing.model_copy(update={"method": method, "max_leverage": lev})
+    return spec.model_copy(update={"sizing": sizing, "universe": spec.universe.model_copy(update={"n": n})})
+
+
+def test_the_exposure_proxy_averages_every_decisions_gross_capped_at_the_leverage() -> None:
+    """ADR-070 decision 1: a decision without a position counts 0 (share of active decisions x their gross)."""
+    spec = _sized("equal", 8, 1.0)
+    assert exposure_proxy(spec, [0.0, 0.0, 0.25, 0.5]) == pytest.approx(0.75 / 4)
+    assert exposure_proxy(spec, [0.0, 0.0]) == 0.0
+    assert exposure_proxy(spec, [3.0, 0.0]) == pytest.approx(0.5)  # 3.0 capped at lev 1.0
+    assert exposure_proxy(spec, []) is None
+
+
+@pytest.mark.parametrize(
+    ("method", "n", "lev", "sigma", "weight"),
+    [
+        ("equal", 8, 1.0, 0.8, 1.0 / 8),
+        ("equal_capped", 8, 1.0, 0.8, 0.1),  # lev / n = 0.125 is above the per-name cap
+        ("equal_capped", 20, 1.0, 0.8, 1.0 / 20),  # below the cap: as equal
+        ("vol_target", 8, 1.0, 0.6, (0.15 / 0.6) / 8),  # S2's min(target / sigma, lev) / n
+        ("vol_target", 8, 1.0, 0.05, 1.0 / 8),  # a calm name: capped at lev / n
+        ("vol_target", 8, 1.0, float("nan"), 0.0),  # no volatility estimate yet: no position (as S2)
+        ("portfolio_vol_target", 8, 1.0, 0.6, 0.1),  # its per-name cap: an upper bound
+    ],
+)
+def test_the_expected_weight_of_a_name_follows_s2s_sizing_rule(
+    method: str, n: int, lev: float, sigma: float, weight: float
+) -> None:
+    spec = _sized(method, n, lev)
+    out = pl.DataFrame({"s": [sigma]}).select(expected_weight(spec, pl.col("s")).alias("w"))["w"][0]
+    assert out == pytest.approx(weight)
+
+
+def _proxy_by_hand(spec: StrategySpec, panel: Panel) -> float:
+    """S2's tradable names (the daily top n by liquidity), each with lev / n (equal sizing), per decision of the S1
+    rows, averaged over every decision."""
+    from quant_research.backtest.panel import select_top_liquidity
+    from quant_research.strategy.compile import compile_spec, order
+
+    full = order(panel.frame)
+    sig = compile_spec(spec, full).frame
+    chosen = select_top_liquidity(full, spec.universe.n).select("symbol", "decision_ns", "selected", "member")
+    rows = sig.join(chosen, on=["symbol", "decision_ns"]).filter(pl.col("member"))
+    gross: dict[int, float] = {}
+    for d, long_, short_, sel in rows.select("decision_ns", "long", "short", "selected").iter_rows():
+        traded = bool(sel) and bool(long_) != bool(short_)
+        gross[int(d)] = gross.get(int(d), 0.0) + (spec.sizing.max_leverage / spec.universe.n if traded else 0.0)
+    return sum(min(g, spec.sizing.max_leverage) for g in gross.values()) / len(gross)
+
+
+@pytest.mark.parametrize("n", [8, 3])
+def test_evaluate_s1_counts_only_the_names_s2_would_trade(rw_panel: Panel, n: int) -> None:
+    """Review of step 3: S2 trades the daily top-n by liquidity, not every member; counting all 16 members against
+    lev / n made a sparse point look exposed (0.71 against 0.33 here at n = 8)."""
+    spec = _sized("equal", n, 1.0)
+    res = evaluate_s1(spec, rw_panel, S1Config(horizon_bars=6))
+    expected = _proxy_by_hand(spec, rw_panel)
+    assert res.exposure_proxy == pytest.approx(expected)
+    assert 0.0 < expected < 1.0  # precondition: some decisions trade, not all at full gross
+
+
+def test_the_exposure_proxy_round_trips_through_the_trial_metrics(rw_panel: Panel) -> None:
+    res = evaluate_s1(_momentum_spec(), rw_panel, S1Config(horizon_bars=6))
+    assert res.exposure_proxy is not None
+    assert S1Result.from_metrics(res.metrics()) == res  # the proxy survives a resume
+    old = {k: v for k, v in res.metrics().items() if k != "exposure_proxy"}
+    assert S1Result.from_metrics(old).exposure_proxy is None  # an S1 trial recorded before the proxy
+
+
+def test_a_volatility_sized_proxy_is_below_the_equal_one_on_volatile_names(rw_panel: Panel) -> None:
+    """`vol_target` weights min(0.15 / sigma_ann, lev) / n: on the random-walk panel (hourly sigma about 1 %, annual
+    about 0.9) a name holds about a sixth of lev / n, and nothing before the volatility window is full."""
+    equal = evaluate_s1(_sized("equal", 8, 1.0), rw_panel, S1Config(horizon_bars=6)).exposure_proxy
+    vol = evaluate_s1(_sized("vol_target", 8, 1.0), rw_panel, S1Config(horizon_bars=6)).exposure_proxy
+    assert equal is not None and vol is not None
+    assert 0.0 < vol < equal / 2
 
 
 def test_s1_ignores_warm_up_rows(rw_panel: Panel) -> None:

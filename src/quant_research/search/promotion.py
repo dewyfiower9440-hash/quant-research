@@ -36,11 +36,32 @@ class Selection:
         raise KeyError(f"S1 trial {trial_id} was not promoted")
 
 
-def select_for_s2(items: Sequence[S1Scored], *, top_k: int, promote_rate: float, seed: int) -> Selection:
+def exposed(s: S1Scored, min_exposure: float) -> bool:
+    """ADR-070 decision 1: a point may go to S2 only when its S1 exposure proxy reaches `min_exposure` (inclusive);
+    0 = the switch is off (every point, a missing proxy too). A missing proxy cannot pass a switch that is on."""
+    if min_exposure <= 0.0:
+        return True
+    proxy = s.result.exposure_proxy
+    return proxy is not None and proxy >= min_exposure
+
+
+def select_for_s2(
+    items: Sequence[S1Scored], *, top_k: int, promote_rate: float, seed: int, min_exposure: float = 0.0
+) -> Selection:
+    """`min_exposure` (ADR-070 decision 1, `SearchBudget.min_s1_exposure`): the points below it are neither top
+    nor randomly promoted; they join `rest`, and the selection runs on the others exactly as without the switch."""
     if top_k < 0:
         raise ValueError(f"top_k must be >= 0, got {top_k}")
     if not 0.0 <= promote_rate <= 1.0:
         raise ValueError(f"promote_rate must be in [0, 1], got {promote_rate}")
+    if not (math.isfinite(min_exposure) and min_exposure >= 0.0):
+        raise ValueError(f"min_exposure must be finite and >= 0, got {min_exposure}")
+    if min_exposure > 0.0:
+        kept = [s for s in items if exposed(s, min_exposure)]
+        sel = select_for_s2(kept, top_k=top_k, promote_rate=promote_rate, seed=seed)
+        out = [s for s in items if not exposed(s, min_exposure)]
+        rest = sorted([*sel.rest, *out], key=lambda s: s.trial_id)
+        return Selection(sel.top, sel.promoted, rest, seed, promote_rate)
     finite = sorted(
         (s for s in items if math.isfinite(s.result.score())), key=lambda s: (-s.result.score(), s.trial_id)
     )

@@ -630,3 +630,16 @@ def test_a_residual_campaign_records_the_raw_cause_beside_every_judged_batch(
     judged = [h for h in state.history if h["cause"] not in ("data_missing", "infeasible")]
     assert judged  # precondition
     assert all("cause_raw" in cast(Mapping[str, object], h["summary"]) for h in judged)
+
+
+def test_the_s1_exposure_switch_is_part_of_the_identity_only_when_on() -> None:
+    """ADR-070 decision 1: off (0) keeps the identity of the campaigns saved before the switch, so they resume."""
+    import math
+
+    import pytest
+
+    assert "min_s1_exposure" not in CampaignConfig().identity()
+    assert CampaignConfig(min_s1_exposure=0.05).identity()["min_s1_exposure"] == 0.05
+    for bad in (-0.01, math.nan, math.inf):
+        with pytest.raises(ValueError, match="min_s1_exposure"):
+            CampaignConfig(min_s1_exposure=bad)
