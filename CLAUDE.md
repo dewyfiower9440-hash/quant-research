@@ -124,7 +124,8 @@ Stack: Python (uv)
   seed 68 (`M2_SEED_HISTORY` 63, 67), registered seeds 56..68, settings v2 hash `a1ce2b48…`; the M2 report's
   "lag rule survival" section (`funnel_power.lag_rule_survival`: OLD / B / C4 on the same rows);
   `tools/rebind_validator_rule.py` now moves an epoch from B (`6f442c6d…`) to the current rule. The corrections of the
-  2026-12-07 audit are "ADR-070~078 정정 보강" at the end of `docs/decisions.md`. Run order: `docs/operations.md` §24 end
+  2026-12-07 audit are "ADR-070~078 정정 보강" at the end of `docs/decisions.md`. Run order: `docs/operations.md` §24 end.
+  씨앗 68 확인 완료(C4 생존 0.964, 누출 8/8) (`docs/measurements/2026-12-08-m2v4-verdict.md`)
 - T5 pre-check (t5impl, 2026-12-07, ADR-073 and its implementation note at the end of `docs/decisions.md`; nothing
   registered, nothing run on real data): a combination is ONE `StrategySpec` of family `t5` (`spec.components`,
   `spec.combiner`, built by `strategy.spec.combination`; plain specs keep their hash), run by `backtest/run.py`
@@ -135,9 +136,13 @@ Stack: Python (uv)
   `strategy/space.py` `neighbours`, `search/precheck.py` (list format `PrecheckList`, confirmation splits only,
   eligibility, the gate at a pooled N that includes its own trials, cap 43, report), `tools/precheck_ingredients.py`
   (`REGISTERED_LISTS` is empty: only `--trial --synthetic` runs; example `docs/examples/t5-precheck-list.example.json`),
-  failure types `weak_ingredient` / `combo_*`, ledger scope kind `combination`; the pre-check trials join every
-  campaign's pooled N (`campaign_runner.PRECHECK_PRIOR`, read by `tools/run_campaign.py`). Runbook:
-  `docs/operations.md` §25
+  failure types `weak_ingredient` / `ingredient_no_data` / `combo_*`, ledger scope kind `combination`; the pre-check
+  trials join every campaign's pooled N (`campaign_runner.PRECHECK_PRIOR`, read by `tools/run_campaign.py`). Runbook:
+  `docs/operations.md` §25. t5fix1 (2026-12-08, "ADR-073 구현 메모 보강 (2026-12-08)"): combiners run as `reference`,
+  only the judged one again as S3 (`precheck.confirm_judged`); an input-rule miss is a `no_data` run (no trial) and the
+  pre-check goes on; records and prior N are read under `run/research.lock`; source check by column
+  (`precheck.data_columns`); flow family `taker_share@1d/v5` (klines `taker_buy_quote_volume` / `quote_volume`, long
+  the highest share like `taker_flow`; v5 1d only, outside `ALL_FAMILIES`, campaigns never draw it)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

@@ -979,3 +979,16 @@
 - 병합(2026-12-07): main `8afdb5f`(t5impl 반영, 재묶기 기록 `dc65da8`·`c18d0aa` 포함)를 이 브랜치에 병합했다. `docs/progress.md` 충돌은 t5impl 항목의 마지막 줄(main 쪽이 고친 문장)을 main 것으로 두고 이 항목을 그 뒤에 남겼다.
 - 반영과 재묶기(2026-12-07): 사용자가 main을 `1272166`으로 fast-forward(게이트 2211 passed·95.35%, push; CI run 47821368510 success). 운영 epoch 2 예산을 B(`6f442c6d…`)에서 C4(`cd87ba40…`)로 다시 묶음(12:47Z, 대기 요청 (0, 0), 기록 `docs/measurements/2026-12-07-validator-rule-rebind-2.md`). 탐침은 이미 끝나(not_reproduced) 다시 돌리지 않는다(§24 정정). 남은 것: M2 재확인(씨앗 68).
 - M2 재확인 판정(2026-12-08, task `m2v4verdict`, 문서만): 씨앗 68·C4 규칙의 M2가 `valid`(lookahead 8/8, overfit 1/1, short_holdout 5/5, 귀무 후보 0/80, 심은 신호 통과 27/240; lag 규칙별 생존 OLD 28 / B 21 / C4 27). 기록 `docs/measurements/2026-12-08-m2v4-verdict.md`, ADR-076 보강 3 끝 "씨앗 68 확인 결과", ADR-076 상태 = 적용·검증 완료. result-verifier 재계산 결과는 기록 §8. 코드 변경이 없어 로컬 게이트는 돌리지 않았다(사용자 지시; CI로 확인). 다음: T5 사전 점검 → c3.
+
+## t5fix1 (2026-12-08): T5 실데이터 사전 점검 전 필수 수정과 flow 재료 템플릿 — **구현, 브랜치 `t5fix1`(main 반영은 사용자 명령)**
+- 계획 `docs/plans/2026-12-08-t5fix1.md`(작업 트리 `C:/dev/auto/code-t5fix`). 결정은 `docs/decisions.md` "ADR-073 구현 메모 보강 (2026-12-08)"과 "ADR-074 결과 보강 (2026-12-08)"이다.
+- 한 것:
+  - 판정되지 않은 결합기는 `reference`로 두고, 판정된 조합만 S3로 다시 평가한다.
+  - `run_registered`는 기록과 prior N을 잠금 안에서 읽고, 모든 종료에서 잠금을 푼다.
+  - 입력 규칙 미달은 `no_data` 실행과 `ingredient_no_data`로 기록하고 계속 간다.
+  - flow 계열 `taker_share@1d/v5`를 v5 1d에만 추가했다. 방향은 추종(사용자 결정)이고, 정보원 검사는 열 단위다.
+  - 탐침 기록(`docs/measurements/2026-12-07-probe-low-vol.md`, `not_reproduced`)과 커버리지 기록(`docs/measurements/2026-12-08-taker-share-coverage.md`, null 0)을 남겼다.
+- 남은 것:
+  - 실데이터 경로는 아직 돌지 않았다.
+  - 패널 캐시는 main 반영 뒤 전부 다시 만들어진다.
+  - 456일과 2026-12-07 정정 표의 454일 차이는 **미확인**이다.
