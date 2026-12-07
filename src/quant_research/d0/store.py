@@ -72,21 +72,30 @@ def git_sha(repo: Path) -> str | None:
     The same reading as `capture.run.git_sha` (not imported: that module is the whole T0 collector), except that
     a missing or broken checkout gives None instead of raising: a header field must not stop a collection run.
     """
-    git = repo / ".git"
+    own = shared = repo / ".git"
     try:
-        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+        if own.is_file():  # a linked work tree: `gitdir: <its folder>`, whose `commondir` names the shared one
+            pointer = own.read_text(encoding="utf-8").strip()
+            if not pointer.startswith("gitdir: "):
+                return None
+            own = shared = repo / pointer[8:]
+            common = own / "commondir"
+            if common.exists():
+                shared = own / common.read_text(encoding="utf-8").strip()
+        head = (own / "HEAD").read_text(encoding="utf-8").strip()
         if not head.startswith("ref: "):
             return as_sha(head)
         ref = head[5:]
-        ref_file = git / ref
-        if ref_file.exists():
-            return as_sha(ref_file.read_text(encoding="utf-8"))
-        packed = git / "packed-refs"
+        for base in dict.fromkeys((own, shared)):
+            ref_file = base / ref
+            if ref_file.exists():
+                return as_sha(ref_file.read_text(encoding="utf-8"))
+        packed = shared / "packed-refs"
         for line in packed.read_text(encoding="utf-8").splitlines() if packed.exists() else []:
             sha, _, name = line.partition(" ")
             if name == ref:
                 return as_sha(sha)
-    except (OSError, UnicodeDecodeError):
+    except (OSError, ValueError):  # ValueError: text that is not UTF-8, or a pointer with a NUL in its path
         return None
     return None
 

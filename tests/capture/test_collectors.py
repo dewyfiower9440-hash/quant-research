@@ -353,3 +353,57 @@ def test_git_sha_reads_ref_file_and_packed_refs(tmp_path: Path) -> None:
     assert git_sha(tmp_path) == "def"
     (tmp_path / ".git" / "HEAD").write_text("0123456789\n", encoding="utf-8")
     assert git_sha(tmp_path) == "0123456789"
+
+
+def _linked_worktree(tmp_path: Path, *, relative: bool = False) -> tuple[Path, Path, Path]:
+    """A main checkout and a linked work tree laid out as `git worktree add` leaves them: (tree, own, common)."""
+    common = tmp_path / "main" / ".git"
+    own = common / "worktrees" / "wt"
+    (own / "refs").mkdir(parents=True)
+    (common / "refs" / "heads").mkdir(parents=True)
+    (own / "commondir").write_text("../..\n", encoding="utf-8")
+    (own / "HEAD").write_text("ref: refs/heads/side\n", encoding="utf-8")
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    pointer = "../main/.git/worktrees/wt" if relative else own.as_posix()
+    (tree / ".git").write_text(f"gitdir: {pointer}\n", encoding="utf-8")
+    return tree, own, common
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_git_sha_reads_a_linked_work_tree(tmp_path: Path, relative: bool) -> None:
+    tree, own, common = _linked_worktree(tmp_path, relative=relative)
+    with pytest.raises(FileNotFoundError, match="refs/heads/side"):  # the ref is nowhere yet
+        git_sha(tree)
+    (common / "packed-refs").write_text("# pack\naaa refs/heads/main\nbbb refs/heads/side\n", encoding="utf-8")
+    assert git_sha(tree) == "bbb"  # packed, in the shared folder
+    (common / "refs" / "heads" / "side").write_text("ccc\n", encoding="utf-8")
+    assert git_sha(tree) == "ccc"  # a branch ref lives in the shared folder
+    (own / "refs" / "heads").mkdir()
+    (own / "refs" / "heads" / "side").write_text("ddd\n", encoding="utf-8")
+    assert git_sha(tree) == "ddd"  # the work tree's own ref wins
+    (own / "HEAD").write_text("eee\n", encoding="utf-8")
+    assert git_sha(tree) == "eee"  # detached
+
+
+def test_git_sha_of_the_main_checkout_ignores_its_linked_work_trees(tmp_path: Path) -> None:
+    _tree, _own, common = _linked_worktree(tmp_path)
+    (common / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (common / "refs" / "heads" / "main").write_text("aaa\n", encoding="utf-8")
+    (common / "refs" / "heads" / "side").write_text("bbb\n", encoding="utf-8")
+    assert git_sha(tmp_path / "main") == "aaa"
+
+
+def test_git_sha_of_this_checkout_is_what_git_says() -> None:
+    """A plain clone (CI) and a linked work tree both: the commit the ledgers record is HEAD."""
+    import shutil
+    import subprocess
+
+    from quant_research.capture.run import repo_root
+
+    git = shutil.which("git")
+    assert git is not None
+    said = subprocess.run(  # noqa: S603 - a fixed git command on this checkout
+        [git, "-C", str(repo_root()), "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=30
+    )
+    assert git_sha(repo_root()) == said.stdout.strip()

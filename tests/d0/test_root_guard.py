@@ -70,6 +70,29 @@ def test_git_sha_follows_a_ref_a_detached_head_and_packed_refs(tmp_path: Path) -
     assert store.git_sha(tmp_path) == "c" * 40
 
 
+def test_git_sha_reads_a_linked_work_tree_like_the_t0_collector(tmp_path: Path) -> None:
+    common = tmp_path / "main" / ".git"
+    own = common / "worktrees" / "wt"
+    (own / "refs").mkdir(parents=True)
+    (common / "refs" / "heads").mkdir(parents=True)
+    (own / "commondir").write_text("../..\n", encoding="utf-8")
+    (own / "HEAD").write_text("ref: refs/heads/side\n", encoding="utf-8")
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {own.as_posix()}\n", encoding="utf-8")
+    assert store.git_sha(tree) is None  # the ref is nowhere yet: None, never an exception
+    (common / "packed-refs").write_text(f"# pack-refs\n{'b' * 40} refs/heads/side\n", encoding="utf-8")
+    assert store.git_sha(tree) == "b" * 40 == t0_run.git_sha(tree)
+    (common / "refs" / "heads" / "side").write_text("c" * 40 + "\n", encoding="utf-8")
+    assert store.git_sha(tree) == "c" * 40 == t0_run.git_sha(tree)
+    (own / "HEAD").write_text("d" * 40 + "\n", encoding="utf-8")
+    assert store.git_sha(tree) == "d" * 40 == t0_run.git_sha(tree)
+    (tree / ".git").write_text("not a pointer\n", encoding="utf-8")
+    assert store.git_sha(tree) is None
+    (tree / ".git").write_bytes(b"gitdir: a\x00b\n")  # a path no file system takes: None, not an exception
+    assert store.git_sha(tree) is None
+
+
 def test_git_sha_is_none_when_the_checkout_cannot_be_read(tmp_path: Path) -> None:
     assert store.git_sha(tmp_path) is None  # no .git at all
     git = tmp_path / ".git"

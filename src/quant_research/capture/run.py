@@ -66,16 +66,33 @@ log = structlog.get_logger(__name__)
 POLARS_THREADS = 2  # the collectors share the PC with research jobs and the bulk download
 
 
+def git_dirs(repo: Path) -> tuple[Path, Path]:
+    """(the checkout's own git folder, the shared one). A plain clone has one folder, `.git`, for both. In a linked
+    work tree (`git worktree add`) `.git` is a file `gitdir: <folder>`: HEAD lives in that folder, the branch refs
+    and packed-refs in the folder its `commondir` file names."""
+    git = repo / ".git"
+    if not git.is_file():
+        return git, git
+    pointer = git.read_text(encoding="utf-8").strip()
+    if not pointer.startswith("gitdir: "):
+        raise FileNotFoundError(f"{git} is neither a git folder nor a gitdir pointer")
+    own = repo / pointer[8:]  # an absolute pointer replaces `repo`
+    common = own / "commondir"
+    return own, (own / common.read_text(encoding="utf-8").strip() if common.exists() else own)
+
+
 def git_sha(repo: Path) -> str:
-    """Read HEAD without spawning git: .git/HEAD -> ref file or packed-refs."""
-    head = (repo / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+    """Read HEAD without spawning git: .git/HEAD -> ref file or packed-refs (a linked work tree included)."""
+    own, shared = git_dirs(repo)
+    head = (own / "HEAD").read_text(encoding="utf-8").strip()
     if not head.startswith("ref: "):
         return head
     ref = head[5:]
-    ref_file = repo / ".git" / ref
-    if ref_file.exists():
-        return ref_file.read_text(encoding="utf-8").strip()
-    packed = repo / ".git" / "packed-refs"
+    for base in dict.fromkeys((own, shared)):
+        ref_file = base / ref
+        if ref_file.exists():
+            return ref_file.read_text(encoding="utf-8").strip()
+    packed = shared / "packed-refs"
     for line in packed.read_text(encoding="utf-8").splitlines() if packed.exists() else []:
         sha, _, name = line.partition(" ")
         if name == ref:
