@@ -67,7 +67,8 @@ Stack: Python (uv)
   deribit-rv, coinalyze-1m / -5m, `jobs.ext_due`); `fetch_external.py --sources coinalyze` (daily liquidations);
   Bybit day plan from the folder listing (`bybit_month_plan`, month key `<month>/days`); Upbit backfill exit 6
   after 1800 s on D0's lock
-- Research plan v3.1 (confirmed 2026-12-04, ADR-064; design, no checkboxes): `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md`
+- Research plan v3.1 (confirmed 2026-12-04, ADR-064; design, no checkboxes; amendment 1 of 2026-12-07 at its end:
+  selection is the main bottleneck, F1b selection-rule work and T5 first, no new registered number): `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md`
   (V0' funnel default, stage-1 bar relaxation via M1, D4 first, T5 = ingredients from different sources; v2.5 closed with
   its carry-over record). Collector-operation and first-setup Gotchas moved to `docs/operations.md` section 22
 - Joint calendar (ADR-065, registered once 2026-12-04, `docs/measurements/2026-12-04-d2-calendar-registration.md`): bulk epoch 3

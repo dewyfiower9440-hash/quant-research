@@ -952,3 +952,6 @@
   5. `docs/measurements/2026-12-07-validator-rule-rebind.md` 작성·커밋(§24의 다섯 항목)
   6. M2 재확인(씨앗 67): `--strength-zero` 먼저, `valid: true`면 본 실행(§24)
   7. 탐침(씨앗 64, 약 41분): `uv run python tools/measure_funnel_power.py --m1 m1a --probe low_vol --cost cost-cal-v1:ecb38effb8f1 --seed 64 --z 4 --state C:/dev/qr-data/run/funnel-power-m4c-probe.jsonl`
+
+## v31amend1 (2026-12-07): v3.1 개정 1 반영
+- `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md` 끝에 "개정 1 (2026-12-07)"을 붙였다(초안 `working/2026-12-07-v31-amendment-1.md`, 계획 `docs/plans/2026-12-07-v31amend1.md`). 기준 숫자는 등록하지 않았고 "등록 필요" 항목은 열린 채로 뒀다. 초안의 숫자를 저장소 근거와 대조해 10곳을 고쳤다(목록은 개정 끝). §24 재묶기 절차에 대기 검증 요청 확인 명령(읽기 전용, `(0, 0)`이어야 진행)을 적었다. 코드 변경 없음, 로컬 게이트는 돌리지 않았다(문서만, 사용자 지시).
