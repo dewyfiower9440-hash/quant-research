@@ -16,7 +16,10 @@ from quant_research.validator.store import Submission, ValidatorError, Validator
 from quant_research.validator.verdict import DecisionRule
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "rebind_validator_rule.py"
-OLD = "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c"  # the rule of ADR-042 (stress version 2)
+# ADR-076 addendum 3: the epoch is bound to option B (addendum 2, stress version 3) since the first re-binding of
+# 2026-12-07 (docs/measurements/2026-12-07-validator-rule-rebind.md); the tool now moves it from B to C4(0.25)
+OLD = "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f"
+ADR042 = "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c"  # the rule before that (stress version 2)
 NEW = DecisionRule().hash()
 EPOCH, K = 2, 20
 
@@ -181,6 +184,11 @@ def test_another_registered_rule_a_missing_budget_and_a_missing_database_are_ref
     path = _db(root, rule="a" * 64)
     code, out = _run(monkeypatch, capsys, ["--apply"])
     assert code == 2 and "not the expected" in str(out["problem"]) and _bound(path)[2] == "a" * 64
+    path.unlink()
+    path = _db(root, rule=ADR042)  # a budget still on the rule of ADR-042 skipped option B: refused too
+    code, out = _run(monkeypatch, capsys, ["--apply"])
+    assert code == 2 and "not the expected" in str(out["problem"]) and _bound(path)[2] == ADR042
+    assert NEW not in (OLD, ADR042)
     code, out = _run(monkeypatch, capsys, ["--apply", "--epoch", "3"])
     assert code == 2 and "no query budget" in str(out["problem"])
     assert _backups(root) == []

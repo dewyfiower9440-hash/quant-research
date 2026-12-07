@@ -1,17 +1,20 @@
-"""Bind the validator's epoch budget to the strengthened decision rule, once (ADR-076 addendum 2).
+"""Bind the validator's epoch budget to the current decision rule, once per rule change (ADR-076 addenda 2, 3).
 
-The validator's rule changed before the first holdout query (a lag stress must reject H0 too), so its hash
-changed, and `validator.db` holds the epoch's budget under the old hash: the validator would refuse to start
+The validator's rule changed before the first holdout query, so its hash changed, and `validator.db` holds the
+epoch's budget under the old hash: the validator would refuse to start
 (`ValidatorStore.ensure_budget`). This tool moves the budget to the new rule. It is run by the user, by hand.
 
 - A dry run by default: it prints the budget row, what would change and why it may not; it opens the database
   read-only and changes nothing in it (sqlite may leave the `-wal` / `-shm` side files of a WAL database beside
   it: they hold no change). `--apply` makes the change.
 - Allowed only while the epoch is untouched: no query spent, no submission, no verdict, and the stored rule is the
-  one of ADR-042 (`OLD_RULE_HASH`). Anything else is refused: a rule never changes under a submission.
+  one this tool moves from (`OLD_RULE_HASH`). Anything else is refused: a rule never changes under a submission.
+- History: 2026-12-07 the epoch moved from the rule of ADR-042 (`9755de81…`) to option B of addendum 2
+  (`6f442c6d…`, docs/measurements/2026-12-07-validator-rule-rebind.md). Addendum 3 (C4(0.25)) moves it from B to
+  the current rule (`DecisionRule().hash()`); a budget still on the ADR-042 rule is refused.
 - `--apply` first copies the database to `<data root>/backups/validator/validator-<UTC>-pre-rebind.db` (sqlite's
-  backup API), checks the copy (integrity, the same budget row), and only then changes the rule. No backup, no
-  change. It holds `run/validator.lock`, so a running validator keeps the rule it started with. The
+  backup API), checks the copy (integrity, the budget row's stored rule hash), and only then changes the rule. No
+  backup, no change. It holds `run/validator.lock`, so a running validator keeps the rule it started with. The
   database itself keeps no record of the move: the backup and this tool's JSON line are the record (keep both).
 - A validation request that research queued under the old rule is refused by the validator afterwards (its rule
   is not the epoch's): look for waiting requests first and submit them again under the new rule.
@@ -30,8 +33,9 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-# the rule of ADR-042 with stress version 2 (the sign of the lag stresses only): what the epoch was registered with
-OLD_RULE_HASH = "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c"
+# option B of ADR-076 addendum 2 (stress version 3: a lag stress must reject H0 at alpha / k): what the epoch is bound
+# to since the first re-binding (from 9755de81…, the rule of ADR-042)
+OLD_RULE_HASH = "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f"
 
 
 def backup_database(source: Path, folder: Path, *, stamp: str, epoch: int, expected_rule: str) -> Path:
