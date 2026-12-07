@@ -7,9 +7,17 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from quant_research.strategy.canonical import Arg, expanded_trees
+from quant_research.search.combine import check_combiner
+from quant_research.strategy.canonical import Arg, expanded_trees, spec_hash
 from quant_research.strategy.ops import MAX_ABS_CONST, MAX_DEPTH, MAX_NODES, MAX_WINDOW, OPS, lookback
-from quant_research.strategy.spec import TIMEFRAME_NS, Node, StrategySpec
+from quant_research.strategy.spec import (
+    MAX_COMPONENTS,
+    TIMEFRAME_NS,
+    Combiner,
+    Node,
+    StrategySpec,
+    combination,
+)
 from quant_research.strategy.templates import MODEL_FAMILIES
 
 ValueType = Literal["num", "bool"]
@@ -42,6 +50,8 @@ def tree_lookback(arg: Arg) -> int:
 def warmup_bars(spec: StrategySpec) -> int:
     """Bars of history the spec needs before its first decision: the deepest window chain of its signal and entry
     trees (nested windows add up), or the sizing volatility window if that is longer."""
+    if spec.components:  # ADR-073: a combination only runs its ingredients
+        return max(warmup_bars(c) for c in spec.components)
     trees = [t for t in expanded_trees(spec).values() if t is not None]
     sizing = spec.sizing.vol_window
     if spec.sizing.method == "portfolio_vol_target":  # ADR-059: then the correlation estimate's bars
@@ -87,8 +97,50 @@ def _walk(arg: Arg, where: str, depth: int, out: list[str]) -> tuple[int, int]:
     return deepest, nodes
 
 
+def is_combination(spec: StrategySpec) -> bool:
+    """ADR-073: a spec that is (or claims to be) a combination of ingredient specs."""
+    return spec.family == "t5" or bool(spec.components) or spec.combiner is not None
+
+
+def _check_combination(spec: StrategySpec, c: S0Context) -> list[str]:
+    """ADR-073: a combination is its ingredients and its weight rule, nothing else. Every ingredient passes S0 on
+    its own; all share the venue, market and timeframe (one panel); the combination's own fields are pinned."""
+    out: list[str] = []
+    if spec.family != "t5":
+        out.append(f"combination: components and a combiner belong to family t5, not {spec.family}")
+    if not spec.components:
+        out.append("combination: family t5 needs components")
+    if not 2 <= len(spec.components) <= MAX_COMPONENTS:
+        out.append(f"combination: takes 2..{MAX_COMPONENTS} components, got {len(spec.components)}")
+    if spec.combiner is None:
+        out.append("combination: needs a combiner")
+    else:
+        out += check_combiner(spec.combiner.kind, spec.combiner.lookback_days, spec.combiner.alpha)
+    seen: set[str] = set()
+    for i, part in enumerate(spec.components):
+        if is_combination(part):
+            out.append(f"component {i}: a combination of combinations is not allowed")
+            continue
+        out += [f"component {i}: {v}" for v in check(part, c)]
+        for name in ("venue", "market", "timeframe"):
+            if getattr(part, name) != getattr(spec, name):
+                out.append(f"component {i}: {name} {getattr(part, name)} differs from the combination's")
+        h = spec_hash(part)
+        if h in seen:
+            out.append(f"component {i}: the same ingredient is listed twice")
+        seen.add(h)
+    if spec.components:
+        expected = combination(spec.components, Combiner(kind="equal"))
+        pinned = ("features", "signal", "entry", "exit", "sizing", "execution", "universe")
+        if any(getattr(spec, name) != getattr(expected, name) for name in pinned):
+            out.append(f"combination: its own {', '.join(pinned)} must be the placeholder of `combination()`")
+    return out
+
+
 def check(spec: StrategySpec, ctx: S0Context | None = None) -> list[str]:
     c = ctx or S0Context()
+    if is_combination(spec):
+        return _check_combination(spec, c)
     out: list[str] = []
     for name, feature in spec.features.items():  # features may not reference features or the signal
         for ref in _refs(feature):

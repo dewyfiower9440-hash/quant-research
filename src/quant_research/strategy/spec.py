@@ -81,6 +81,7 @@ Family = Literal[
     "spot_basis",  # v2.3 step 8
     "combo",  # v2.4 step 6 (ADR-053): a linear combination of the cross-sectional families' signals
     "ridge",  # v2.4 step 7 (ADR-054): the same terms plus fixed auxiliary features, ridge coefficients
+    "t5",  # ADR-073: a combination of ingredient specs (`components`) under a fixed weight rule (`combiner`)
 ]
 Timeframe = Literal["5m", "15m", "1h", "4h", "1d"]
 TIMEFRAME_NS: dict[str, int] = {
@@ -90,6 +91,19 @@ TIMEFRAME_NS: dict[str, int] = {
     "4h": 14_400 * 10**9,
     "1d": 86_400 * 10**9,
 }
+
+
+MAX_COMPONENTS = 8  # ADR-073 decision 3: a pre-check lists at most eight ingredients
+
+
+class Combiner(BaseModel):
+    """ADR-073: the weight rule of a combination (`search/combine.py`). A causal rule fixed before any result:
+    its numbers are registered, nothing in it is fitted to a window."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["equal", "inv_vol", "ridge"]
+    lookback_days: int | None = Field(default=None, ge=2, le=2_000)
+    alpha: float | None = Field(default=None, gt=0, le=1e6)
 
 
 class StrategySpec(BaseModel):
@@ -106,6 +120,36 @@ class StrategySpec(BaseModel):
     exit: Exit = Exit()
     sizing: Sizing
     execution: Execution = Execution()
+    # ADR-073 (family t5): the ingredient specs, each run on its own, and the rule that weighs their daily
+    # returns. Empty / None for every other spec, and then left out of the canonical form (old hashes stay).
+    components: tuple[StrategySpec, ...] = Field(default=(), max_length=MAX_COMPONENTS)
+    combiner: Combiner | None = None
+
+
+COMBINATION_SIGNAL = Node(op="close")  # a combination has no logic of its own: S0 pins this placeholder
+COMBINATION_SIZING = Sizing(method="equal")
+
+
+def combination(components: tuple[StrategySpec, ...], combiner: Combiner) -> StrategySpec:
+    """The one spec of a combination (ADR-073): the ingredients and the weight rule, nothing else. Venue, market
+    and timeframe are the first ingredient's (S0 requires all to agree); the universe is the widest ingredient's
+    (the residual benchmark of the combined return)."""
+    if not components:
+        raise ValueError("a combination needs at least one ingredient spec to take its market from")
+    first = components[0]
+    return StrategySpec(
+        spec_version=1,
+        family="t5",
+        venue=first.venue,
+        market=first.market,
+        universe=Universe(selector="pit_top_liquidity", n=max(c.universe.n for c in components)),
+        timeframe=first.timeframe,
+        signal=COMBINATION_SIGNAL,
+        entry=Entry(),
+        sizing=COMBINATION_SIZING,
+        components=components,
+        combiner=combiner,
+    )
 
 
 def _nesting(value: object) -> int:

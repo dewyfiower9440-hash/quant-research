@@ -268,3 +268,57 @@ def test_lookback_caps_follow_the_ninety_day_warmup_per_timeframe() -> None:
     assert not exceeds_cap("mean_reversion", "1d", {"window": 84.0, "threshold": 2.5})  # thresholds are not windows
     with pytest.raises(ValueError, match="timeframe"):
         window_cap_bars("1w")
+
+
+def test_neighbours_are_one_grid_step_on_each_named_axis_and_keep_everything_else() -> None:
+    """ADR-073 decision 2(c): the plateau neighbours of a registered point, one step either way per axis."""
+    from quant_research.strategy.space import neighbours
+
+    point = Point.of("trend", {"fast": 2, "slow": 4}, {"side": "long_only"})
+    found = neighbours(SMALL, point, ("fast", "slow"))
+    assert [(n.axis, n.step) for n in found] == [("fast", -1), ("fast", 1), ("slow", -1), ("slow", 1)]
+    by = {(n.axis, n.step): n for n in found}
+    down = by[("fast", -1)].point
+    assert down is not None and down.params_dict() == {"fast": 1.0, "slow": 4.0}
+    assert down.struct_dict() == {"side": "long_only"}
+    up = by[("fast", 1)].point
+    assert up is not None and up.params_dict() == {"fast": 3.0, "slow": 4.0}
+    assert by[("slow", 1)].point is None and "grid" in by[("slow", 1)].missing  # slow = 4 is the last step
+    low = by[("slow", -1)].point
+    assert low is not None and low.params_dict() == {"fast": 2.0, "slow": 3.0}
+
+
+def test_a_neighbour_that_breaks_the_constraint_is_missing_with_its_reason() -> None:
+    from quant_research.strategy.space import neighbours
+
+    point = Point.of("trend", {"fast": 2, "slow": 3}, {"side": "long_short"})
+    by = {(n.axis, n.step): n for n in neighbours(SMALL, point, ("fast", "slow"))}
+    assert by[("fast", 1)].point is None and "constraint" in by[("fast", 1)].missing  # fast 3 >= slow 3
+    assert by[("slow", -1)].point is None and "constraint" in by[("slow", -1)].missing
+    assert by[("fast", -1)].point is not None and by[("slow", 1)].point is not None
+
+
+def test_neighbours_refuse_an_axis_that_is_not_a_numeric_axis_of_the_space_and_a_point_off_the_grid() -> None:
+    from quant_research.strategy.space import neighbours
+
+    point = Point.of("trend", {"fast": 2, "slow": 4}, {"side": "long_only"})
+    with pytest.raises(ValueError, match="numeric axis"):
+        neighbours(SMALL, point, ("side",))
+    with pytest.raises(ValueError, match="twice"):
+        neighbours(SMALL, point, ("fast", "fast"))
+    with pytest.raises(ValueError, match="registered axis"):
+        neighbours(SMALL, Point.of("trend", {"fast": 2, "slow": 9}, {"side": "long_only"}), ("fast",))
+    assert neighbours(SMALL, point, ()) == []
+
+
+def test_float_axis_neighbours_land_exactly_on_the_registered_grid() -> None:
+    from quant_research.strategy.space import neighbours
+
+    space = SPACES["momentum"]
+    struct = {"side": "long_short", "smooth": 0, "universe_n": 3, "sizing": "equal", "time_stop": 0}
+    point = Point.of("momentum", {"lookback": 48, "quantile": 0.7}, struct)
+    by = {(n.axis, n.step): n.point for n in neighbours(space, point, ("quantile",))}
+    lo, hi = by[("quantile", -1)], by[("quantile", 1)]
+    assert lo is not None and hi is not None
+    assert lo.params_dict()["quantile"] == 0.65 and hi.params_dict()["quantile"] == 0.75
+    assert check(build_point(space, hi)) == []

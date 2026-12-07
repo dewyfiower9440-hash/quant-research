@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -562,4 +562,42 @@ def generate(space: Space, *, seed: int, count: int) -> list[Candidate]:
         spec = build_point(space, point)
         reasons = tuple(check(spec, s0_context(space)))
         out.append(Candidate(point, None if reasons else spec, reasons))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class Neighbour:
+    """One plateau neighbour of a registered point: `step` grid steps (-1 / +1) along `axis`. `point` is None when
+    there is none (the end of the axis, or the space's constraint), with the reason in `missing`."""
+
+    axis: str
+    step: int
+    point: Point | None
+    missing: str = ""
+
+
+def neighbours(space: Space, point: Point, axes: Sequence[str]) -> list[Neighbour]:
+    """ADR-073 decision 2(c): for every named numeric axis, the points one registered grid step below and above
+    `point`, everything else unchanged. Mechanical: the grid is the space's, no result decides anything."""
+    params, struct = _checked(space, point)
+    if len(set(axes)) != len(axes):
+        raise ValueError(f"{space.family}: an axis is named twice in {list(axes)}")
+    numeric = {a.name: a for a in space.params}
+    out: list[Neighbour] = []
+    for name in axes:
+        axis = numeric.get(name)
+        if axis is None:
+            raise ValueError(f"{space.family}: {name!r} is not a numeric axis of the space ({sorted(numeric)})")
+        values = axis.values()
+        at = values.index(params[name])
+        for step in (-1, 1):
+            k = at + step
+            if not 0 <= k < len(values):
+                out.append(Neighbour(name, step, None, "the end of the registered grid"))
+                continue
+            moved = {**params, name: values[k]}
+            if (why := space.violation(moved)) is not None:
+                out.append(Neighbour(name, step, None, f"constraint: {why}"))
+                continue
+            out.append(Neighbour(name, step, Point.of(space.family, moved, struct)))
     return out

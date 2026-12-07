@@ -70,6 +70,14 @@ def canonical_spec(spec: StrategySpec) -> dict[str, object]:
         else:
             entry[name] = canon
     body["entry"] = entry
+    # ADR-073: a plain spec keeps the canonical form (and hash) it had before these fields existed; a combination
+    # carries its combiner and its ingredients' canonical forms in a fixed order (their listing order is not logic)
+    del body["components"], body["combiner"]
+    if spec.components or spec.combiner is not None:
+        parts = [canonical_spec(c) for c in spec.components]
+        parts.sort(key=lambda p: json.dumps(p, sort_keys=True))
+        body["components"] = parts
+        body["combiner"] = None if spec.combiner is None else spec.combiner.model_dump(mode="json", exclude_none=True)
     return body
 
 
