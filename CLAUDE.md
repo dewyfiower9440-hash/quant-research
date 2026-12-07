@@ -117,6 +117,14 @@ Stack: Python (uv)
   (`m4close`, addenda to ADR-070 / 072 / 074): M4b stopped early by the user, the S1 exposure switch is not adopted
   (default off, no `m4b_judgment` verdict); the repetition (`--repeat`) is on hold until after c3; the probe (seed 64)
   runs after the merge to main under the new hash, before c3 is registered; the bootstrap null has not run at v2 cost
+- ADR-076 addendum 3 (adr076c4, 2026-12-07, a rule chosen AFTER the results; record
+  `docs/measurements/2026-12-07-adr076c4-selection.md`): the lag stress is C4(0.25) in place of option B —
+  `DecisionRule.lag_stress_alpha` 0.05 and `lag_retention` 0.25 (each lag stress: SR > 0, p < 0.05, SR_lag >= 0.25 x
+  the holdout SR; `lag_stress_h0` is gone), `STRESS_VERSION` 4, rule hash `cd87ba40…` (B `6f442c6d…` replaced); M2
+  seed 68 (`M2_SEED_HISTORY` 63, 67), registered seeds 56..68, settings v2 hash `a1ce2b48…`; the M2 report's
+  "lag rule survival" section (`funnel_power.lag_rule_survival`: OLD / B / C4 on the same rows);
+  `tools/rebind_validator_rule.py` now moves an epoch from B (`6f442c6d…`) to the current rule. The corrections of the
+  2026-12-07 audit are "ADR-070~078 정정 보강" at the end of `docs/decisions.md`. Run order: `docs/operations.md` §24 end
 - T5 pre-check (t5impl, 2026-12-07, ADR-073 and its implementation note at the end of `docs/decisions.md`; nothing
   registered, nothing run on real data): a combination is ONE `StrategySpec` of family `t5` (`spec.components`,
   `spec.combiner`, built by `strategy.spec.combination`; plain specs keep their hash), run by `backtest/run.py`

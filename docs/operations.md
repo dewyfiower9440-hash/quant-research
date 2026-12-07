@@ -370,7 +370,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 
 ## 24. 하네스 v2 측정 실행 (2026-12-06, ADR-070~077 등록 보강 2·3·4, 하네스 v2.1, 설정 해시 v2 `e4cade98…`; 이전 `6bc34831…`·`5a44b345…`·`abb55d3b…`는 대체됨)
 - 등록된 v2 실행만 `--trial` 없이 돈다: 비용 `cost-cal-v1:ecb38effb8f1`, 씨앗 66(M4; 62·65는 옛 조건에서 M4-0 불합격)·63(M2 재실행)·64(탐침; 61은 등록 전 3반복을 열람해 교체). 그 밖은 `--trial`(판정에 쓰지 않음).
-- **등록 씨앗(56~66)으로는 시험 실행을 하지 않는다.** 시험은 `--trial --seed 9` 등 따로 쓴다.
+- **등록 씨앗(56~66; 정정 2026-12-07: 지금은 56~68)으로는 시험 실행을 하지 않는다.** 시험은 `--trial --seed 9` 등 따로 쓴다.
 - 실행 전 확인: 예약 작업과 겹치지 않게 하고(research 게이트), 보정표가 읽히는지 본다(`uv run python tools/run_validator.py --check-calibration`).
 - **M4-0(강도 0 검사, ADR-071 결정 5). 통과 전에는 다른 v2 측정을 시작하지 않는다.** 약 9분(강도 0 4,000회 × 2알파, 보정 32회 × 4건, 보정 점검 500회 × 4건), 배치는 돌지 않는다.
   ```
@@ -405,9 +405,34 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - `extend_lookahead`: 기존 규칙대로 `--lookahead-x2`.
     - `invalid`: 결함이 검증기를 통과했다. 측정은 무효이고 검증기를 고친다(ADR-067 결정 6).
     - `valid` / `valid_overfit_unconfirmed`: 이 M2가 기준선이다. 다음 M2부터 `--m2-baseline <이 파일>`로 등록 허용치(0.10 / 0.05 / 0.10 / 0)와 견준다(`--m2-tolerance`는 `--trial` 전용).
-  - 등록 씨앗은 56~67이다. 이 씨앗으로는 시험 실행을 하지 않는다(시험은 씨앗 9; 코드가 막는 것이 아니라 운영 규칙이다).
-- **c3 전 할 일(기록만, 미구현):** (1) 도구가 쓰는 장부 항목에 데이터 버전을 넣는다(ADR-072 결정 6의 데이터 변경 재개 규칙). (2) `tools/run_campaign.py --space-version`이 5를 받게 한다. (3) 등록 v2 실행의 M1 보고(씨앗 59 기준 검사).
-- c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --min-s1-exposure 0.05 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
+  - 등록 씨앗은 56~67이다(정정 2026-12-07: 아래 보강 3 절차로 56~68). 이 씨앗으로는 시험 실행을 하지 않는다(시험은 씨앗 9; 코드가 막는 것이 아니라 운영 규칙이다).
+    - (2026-12-07) 씨앗 67의 M2 재확인(B 규칙)은 끝났다(344행, `funnel-power-m2-v3.jsonl`). 그 행은 ADR-076 보강 3의 확인 자료로 쓰였고 이제 등록 실행이 아니다.
+- **검증기 규칙 C4(0.25) 적용 뒤(ADR-076 보강 3, 2026-12-07, task `adr076c4`, 설정 해시 v2 `a1ce2b48…69cb`, 규칙 해시 `cd87ba40…ce09`, `STRESS_VERSION` 4).** 위 보강 2 절차 중 바뀐 것만 적는다.
+  - **반영 순서(사용자 실행).** 브랜치 `adr076c4`는 `t5impl` 위에 있고, main(t5impl 반영 뒤)을 병합해 두어 main이 그 조상이다(사용자 결정 2026-12-07 (가)). `C:/dev/auto/code`에서 진행 중인 측정이 없을 때:
+    1. `git -C C:/dev/auto/code merge --ff-only adr076c4`(t5impl이 아직 main에 없더라도 이 한 번으로 함께 들어간다)
+    2. 그 폴더에서 게이트
+    3. push
+    4. 대기 요청 확인(아래)
+    5. 재묶기 dry-run
+    6. `--apply`
+    7. 기록 문서 커밋
+    8. M2 재확인(씨앗 68)
+    9. 탐침(씨앗 64)
+    - 2~6 사이에 검증기 예약 작업(`qr-validator`)이 돌면 **거부(예외)로 끝나는 것이 정상이다**: 새 코드의 규칙 해시(`cd87ba40…`)가 예산의 해시(`6f442c6d…`)와 달라 `ensure_budget`가 시작을 막는다(질의·제출은 생기지 않고 재묶기 조건도 깨지지 않는다). 이 실패를 고치려 하지 말고 재묶기를 마친다.
+    - 진행 중인 탐침 측정의 행(`fa42d9e1…`)에는 새 해시의 실행이 이어 쓰지 못한다(ADR-067 보강 2). 탐침을 끝까지 마친 뒤 반영하거나, 반영 뒤 새 상태 파일로 다시 돈다.
+  - **epoch 2 예산 재묶기(두 번째).**
+    - 확인 명령과 조건은 보강 2와 같다. 대기 요청 `(0, 0)`일 때만 진행하고, used 0 · 제출 0 · 판정 0이어야 한다.
+    - 이번에는 저장된 해시가 **`6f442c6d…`(B)**일 때만 바뀐다. 도구의 `OLD_RULE_HASH`이고, `9755de81…`에 묶인 예산은 거부한다.
+    - 새 해시는 `DecisionRule().hash()` = `cd87ba40…`다.
+    - 순서: dry-run `uv run python tools/rebind_validator_rule.py` → `--apply` → `docs/measurements/YYYY-MM-DD-validator-rule-rebind-2.md`. 적는 다섯 가지는 보강 2와 같다.
+  - **M2 재확인(씨앗 68, 새 상태 파일).**
+    - 먼저 강도 0 검사: `uv run python tools/measure_funnel_power.py --m2 precise --source neutral --cost cost-cal-v1:ecb38effb8f1 --seed 68 --strength-zero --state C:/dev/qr-data/run/funnel-power-m2-v4.jsonl`.
+    - `valid: true`면 같은 명령에서 `--strength-zero`를 빼고 `--max-minutes 600`을 붙인다.
+    - 보고서의 "M2 유효 판정"을 읽고 위 분기(`extend_overfit` 등)를 따른다. 다음 절 "ADR-076 lag 규칙별 생존"(OLD·B·C4의 단독 탈락)도 함께 읽는다.
+    - 기준선 규칙(첫 유효 M2)과 허용치는 바뀌지 않았다.
+  - 등록 씨앗은 56~68이다.
+- **c3 전 할 일(기록만, 미구현):** (1) 도구가 쓰는 장부 항목에 데이터 버전을 넣는다(ADR-072 결정 6의 데이터 변경 재개 규칙). (2) `tools/run_campaign.py --space-version`이 5를 받게 한다. (3) 등록 v2 실행의 M1 보고(씨앗 59 기준 검사). (4) ADR-078의 잔차 선택을 c3 기본으로: `--selection-sr residual` 플래그(지금 도구에 없고 `CampaignConfig.selection_sr`의 기본은 `"raw"`). (5) `--stage1-rule` 플래그. (6) 하네스 `--trial`이 등록 씨앗을 거부하게 한다(ADR-070~078 정정 보강 5).
+- c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. `--min-s1-exposure`는 쓰지 않는다(S1 노출 스위치 미채택, ADR-070 보강 2026-12-07; 이 줄의 옛 값 0.05는 2026-12-07에 뺐다). `--harness-recovery`의 z 4 회수는 현행 검증기 규칙(C4(0.25))으로 다시 잰 값을 쓴다(ADR-070~078 정정 보강 1). 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
 
 ## 25. T5 재료 사전 점검 (2026-12-07, ADR-073 구현 메모, task `t5impl`)
 - 도구: `tools/precheck_ingredients.py`. 목록 형식은 `search/precheck.py`의 `PrecheckList`, 예시는 `docs/examples/t5-precheck-list.example.json`(합성 시장용, 등록 목록 아님).
