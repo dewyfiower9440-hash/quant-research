@@ -1,3 +1,5 @@
+import pytest
+
 from quant_research.brain.failure_types import (
     FINE_TYPES,
     MAPPING,
@@ -92,3 +94,31 @@ def test_capacity_and_recurrence() -> None:
     b = classify_batch("sparse", {}, None, direction_share_min=0.3)
     assert recurrence([a, b, b]) == {"validated": 1, "low_exposure": 2}
     assert recurrence([a], key="all") == {"validated": 1, "capacity": 1}
+
+
+def test_the_four_pre_check_types_are_registered_and_read_from_a_pre_check_record() -> None:
+    """ADR-073 decision 6: weak_ingredient and the three combination failures."""
+    from quant_research.brain.failure_types import PRECHECK_TYPES, precheck_findings
+
+    assert set(PRECHECK_TYPES) == {"weak_ingredient", "combo_weak_ingredient", "combo_correlated", "combo_diluted"}
+    assert set(PRECHECK_TYPES) <= set(FINE_TYPES)
+    assert {MAPPING[t][0] for t in PRECHECK_TYPES} == {"any"}  # they refine no campaign batch cause
+    record: list[dict[str, object]] = [
+        {"type": "weak_ingredient", "subject": "px-mr", "detail": "w1: SR after costs -1.4455 is not > 0"},
+        {"type": "combo_correlated", "subject": "t", "detail": "residual correlation above 0.2 left 1"},
+    ]
+    found = precheck_findings(record)
+    assert [(f.fine, f.evidence["subject"]) for f in found] == [("weak_ingredient", "px-mr"), ("combo_correlated", "t")]
+    assert found[0].detail.startswith("w1: SR after costs")
+    assert recurrence([found, found[:1]], key="all") == {"weak_ingredient": 2, "combo_correlated": 1}
+    assert precheck_findings([]) == []
+    with pytest.raises(ValueError, match="not a pre-check failure type"):
+        precheck_findings([{"type": "weak_signal", "subject": "x", "detail": ""}])
+
+
+def test_the_literal_and_the_tuple_of_fine_types_name_the_same_types() -> None:
+    from typing import get_args
+
+    from quant_research.brain.failure_types import FineType
+
+    assert tuple(get_args(FineType)) == FINE_TYPES

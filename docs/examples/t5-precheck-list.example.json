@@ -1,0 +1,46 @@
+{
+  "note": "EXAMPLE for --trial --synthetic only (ADR-073, t5impl). Not a registered list: the spaces are the v1 spaces a six-symbol synthetic market can run, and every number here is an illustration, not a registered value.",
+  "precheck_id": "example-synthetic",
+  "space_version": 1,
+  "top_m": 30,
+  "stage1_rule": "r0",
+  "selection_sr": "residual",
+  "cost_calibration": "",
+  "correlation_limit": 0.2,
+  "diluted_limit": 0.5,
+  "ingredients": [
+    {
+      "id": "px-mom",
+      "source": "price",
+      "space": "momentum",
+      "params": {"lookback": 48, "quantile": 0.7},
+      "struct": {"side": "long_short", "smooth": 0, "universe_n": 3, "sizing": "equal", "time_stop": 0},
+      "axes": ["lookback", "quantile"],
+      "predicted_eligible": 0.2
+    },
+    {
+      "id": "dv-funding",
+      "source": "derivatives",
+      "space": "funding_basis",
+      "params": {"window": 20, "quantile": 0.7},
+      "struct": {"side": "long_short", "smooth": 0, "universe_n": 3, "sizing": "equal", "time_stop": 0},
+      "axes": ["window", "quantile"],
+      "predicted_eligible": 0.2
+    },
+    {
+      "id": "px-trend",
+      "source": "price",
+      "space": "trend",
+      "params": {"fast": 12, "slow": 48},
+      "struct": {"side": "long_short", "smooth": 0, "universe_n": 3, "sizing": "equal", "time_stop": 0},
+      "axes": ["fast"],
+      "predicted_eligible": 0.2
+    }
+  ],
+  "combiners": [
+    {"kind": "equal"},
+    {"kind": "inv_vol", "lookback_days": 5},
+    {"kind": "ridge", "lookback_days": 5, "alpha": 1.0}
+  ],
+  "predicted_r0": 0.05
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import runpy
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -38,3 +39,26 @@ def test_a_resume_must_keep_the_costs_and_a_campaign_without_them_resumes_as_bef
 
 def test_the_tool_registers_the_adr_072_numbers_it_judges_by() -> None:
     assert (TOOL["MAX_UNDETERMINED_SHARE"], TOOL["MIN_ABSENCE_POWER"], TOOL["HOLDOUT_DAYS"]) == (0.3, 0.8, 700)
+
+
+def test_the_trials_of_the_pre_checks_join_the_prior_n_and_an_unreadable_record_is_an_error(tmp_path: Path) -> None:
+    """ADR-073 decision 3: `run/precheck-*.json` records count in every campaign's pooled N; trial runs count 0."""
+    from quant_research.search.campaign_runner import PRECHECK_PRIOR, pooled_n
+    from quant_research.search.precheck import PrecheckError
+
+    precheck_prior = TOOL["precheck_prior"]
+    assert precheck_prior(tmp_path) == 0  # no pre-check ran: the prior N is what it was
+    assert pooled_n([], {"w1": 3, "w2": 4}) == 9
+    (tmp_path / "precheck-a.json").write_text(json.dumps({"precheck_id": "a", "trials": {PRECHECK_PRIOR: 31}}))
+    (tmp_path / "precheck-b.json").write_text(
+        json.dumps({"precheck_id": "b", "trial": True, "trials": {PRECHECK_PRIOR: 0}})
+    )
+    (tmp_path / "precheck-a.md").write_text("the report of a, not a record")
+    assert precheck_prior(tmp_path) == 31
+    assert pooled_n([], {"w1": 3, "w2": 4, PRECHECK_PRIOR: 31}) == 9 + 31
+    (tmp_path / "precheck-c.json").write_text("{not json")
+    with pytest.raises(PrecheckError, match="unreadable pre-check file precheck-c"):
+        precheck_prior(tmp_path)
+    (tmp_path / "precheck-c.json").write_text(json.dumps({"precheck_id": "c"}))
+    with pytest.raises(PrecheckError, match="no trial count"):
+        precheck_prior(tmp_path)

@@ -335,9 +335,13 @@ def stage1_bars(history: Sequence[Mapping[str, object]], prior: Mapping[str, int
     return bars
 
 
+PRECHECK_PRIOR = "precheck"  # ADR-073 decision 3: the key of the T5 pre-check trials in a `prior` mapping
+
+
 def pooled_n(history: Sequence[Mapping[str, object]], prior: Mapping[str, int]) -> int:
-    """The N of the pooled bar for the next batch: every S3 judged on the two splits so far, plus its two."""
-    return sum(prior.get(w, 0) + _judged(history, w) for w in WINDOWS) + 2
+    """The N of the pooled bar for the next batch: every S3 judged on the two splits so far, plus its two, plus
+    (ADR-073 decision 3) the trials of the T5 pre-checks that ran, when `prior` carries them."""
+    return sum(prior.get(w, 0) + _judged(history, w) for w in WINDOWS) + 2 + prior.get(PRECHECK_PRIOR, 0)
 
 
 MODEL_AREA = "models"

@@ -38,6 +38,10 @@ FineType = Literal[
     "validator_low_exposure",
     "validator_too_few_entries",
     "validated",
+    "weak_ingredient",
+    "combo_weak_ingredient",
+    "combo_correlated",
+    "combo_diluted",
 ]
 
 FINE_TYPES: tuple[FineType, ...] = (
@@ -63,6 +67,10 @@ FINE_TYPES: tuple[FineType, ...] = (
     "validator_low_exposure",
     "validator_too_few_entries",
     "validated",
+    "weak_ingredient",
+    "combo_weak_ingredient",
+    "combo_correlated",
+    "combo_diluted",
 )
 
 # fine type -> (campaign cause it refines, Director memory cause code it corresponds to)
@@ -89,6 +97,11 @@ MAPPING: dict[FineType, tuple[str, str]] = {
     "validator_low_exposure": ("candidate", "weak_signal"),
     "validator_too_few_entries": ("candidate", "weak_signal"),
     "validated": ("candidate", "-"),
+    # ADR-073 decision 6 (T5 pre-check): not refinements of a campaign batch cause, so "any"
+    "weak_ingredient": ("any", "weak_signal"),
+    "combo_weak_ingredient": ("any", "weak_signal"),
+    "combo_correlated": ("any", "-"),
+    "combo_diluted": ("any", "-"),
 }
 
 # validator reason prefixes (validator/verdict.py wording) -> fine type
@@ -239,3 +252,19 @@ def recurrence(findings_by_batch: Sequence[Sequence[Finding]], *, key: str = "pr
         for f in chosen:
             counts[f.fine] = counts.get(f.fine, 0) + 1
     return counts
+
+
+PRECHECK_TYPES: tuple[FineType, ...] = ("weak_ingredient", "combo_weak_ingredient", "combo_correlated", "combo_diluted")
+
+
+def precheck_findings(failures: Sequence[Mapping[str, object]]) -> list[Finding]:
+    """ADR-073 decision 6: the failures a T5 pre-check recorded (`search.precheck`: type, subject, detail) as
+    findings, in their order. A type that is not one of the four pre-check types is an error, not a guess."""
+    out: list[Finding] = []
+    for failure in failures:
+        name = failure.get("type")
+        known: list[FineType] = [t for t in PRECHECK_TYPES if t == name]
+        if not known:
+            raise ValueError(f"not a pre-check failure type: {name!r}")
+        out.append(Finding(known[0], str(failure.get("detail", "")), {"subject": failure.get("subject")}))
+    return out

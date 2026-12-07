@@ -1,0 +1,206 @@
+"""tools/precheck_ingredients.py (ADR-073, t5impl): the example list on the synthetic market, and the refusals."""
+
+from __future__ import annotations
+
+import json
+import runpy
+import types
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from quant_research.search.campaign_runner import PRECHECK_PRIOR
+from quant_research.search.precheck import check_confirmation, list_sha, missing_predictions, parse_list
+
+REPO = Path(__file__).resolve().parents[2]
+TOOL = runpy.run_path(str(REPO / "tools" / "precheck_ingredients.py"))
+EXAMPLE = REPO / "docs" / "examples" / "t5-precheck-list.example.json"
+main = cast(Callable[[Sequence[str]], int], TOOL["main"])
+
+
+def refusal(capsys: pytest.CaptureFixture[str]) -> str:
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    body = json.loads(lines[-1])
+    assert isinstance(body, dict)
+    return str(cast(dict[str, object], body)["refused"])
+
+
+def registered(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Stand in for an ADR-073 addendum: put the list's sha256 into the tool's registered set for this test."""
+    shas = frozenset({list_sha(path.read_bytes())})
+    tool_main = TOOL["main"]
+    assert isinstance(tool_main, types.FunctionType)
+    monkeypatch.setitem(tool_main.__globals__, "REGISTERED_LISTS", shas)
+
+
+def test_no_list_is_registered_yet() -> None:
+    assert TOOL["REGISTERED_LISTS"] == frozenset()
+
+
+def test_the_example_list_runs_to_the_end_on_the_synthetic_market(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--list", str(EXAMPLE), "--trial", "--synthetic", "--out", str(tmp_path)]) == 0
+    done = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert done["done"] == "example-synthetic" and done["trial"] is True
+    record = json.loads((tmp_path / "trial-precheck-example-synthetic.json").read_text(encoding="utf-8"))
+    assert record["trial"] is True and record["data"] == "synthetic"
+    assert record["list_sha256"] == list_sha(EXAMPLE.read_bytes())
+    assert record["trials"][PRECHECK_PRIOR] == 0  # a trial run never joins a prior N
+    assert [i["id"] for i in record["ingredients"]] == ["px-mom", "dv-funding", "px-trend"]
+    spec_units = sum(i["trials"] for i in record["ingredients"]) + len(record["combinations"])
+    assert record["trials"]["spec_units"] == spec_units <= 43
+    assert all(set(i["windows"]) == {"w1", "w2"} for i in record["ingredients"])
+    report = (tmp_path / "trial-precheck-example-synthetic.md").read_text(encoding="utf-8")
+    for heading in (
+        "## 1. 재료",
+        "## 2. 잔차 일간 손익의 쌍별 상관",
+        "## 4. 조합",
+        "## 7. trial 회계",
+        "## 8. 사전 예측 대비",
+    ):
+        assert heading in report
+    assert "| px-mom | price | w1 |" in report and "비용 후 SR | 잔차 SR" in report  # decision 7: side by side
+    assert "시험 실행" in report
+
+
+def test_the_example_list_is_complete_and_says_it_is_an_example() -> None:
+    plist = parse_list(EXAMPLE.read_bytes())
+    assert missing_predictions(plist) == []  # the prediction fields of the format are shown filled in
+    assert "EXAMPLE" in plist.note and plist.cost_calibration == ""
+    assert [c.kind for c in plist.combiners] == ["equal", "inv_vol", "ridge"]
+
+
+def test_an_unregistered_list_cannot_run_on_the_lake(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--list", str(EXAMPLE)]) == 3
+    assert "is not registered" in refusal(capsys)
+
+
+@pytest.mark.parametrize("flags", [["--trial"], ["--synthetic"]])
+def test_a_trial_never_reads_the_lake_and_the_lake_takes_no_trial(
+    flags: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--list", str(EXAMPLE), *flags]) == 3
+    assert "go together" in refusal(capsys)
+
+
+def test_a_list_that_cannot_be_read_or_parsed_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--list", str(tmp_path / "missing.json"), "--trial", "--synthetic"]) == 3
+    assert "missing.json" in refusal(capsys)
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"precheck_id": "x"}), encoding="utf-8")
+    assert main(["--list", str(bad), "--trial", "--synthetic"]) == 3
+    assert "pre-check list" in refusal(capsys)
+
+
+def test_a_registered_run_needs_every_prediction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    del body["predicted_r0"]
+    del body["ingredients"][0]["predicted_eligible"]
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registered(monkeypatch, path)
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    assert main(["--list", str(path)]) == 3
+    why = refusal(capsys)
+    assert "ingredient px-mom: predicted_eligible" in why and "predicted_r0" in why
+    assert not (tmp_path / "data").exists()  # refused before anything is opened or written
+
+
+def test_a_registered_run_needs_its_cost_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registered(monkeypatch, path)
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    assert main(["--list", str(path)]) == 3  # the example names no table
+    assert "cost calibration table" in refusal(capsys)
+    body["cost_calibration"] = "cost-cal-v1:000000000000"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registered(monkeypatch, path)
+    assert main(["--list", str(path)]) == 3  # a named table that is not there
+    assert "no table file" in refusal(capsys)
+    assert not (tmp_path / "data" / "meta").exists()  # no database was opened
+
+
+def test_the_synthetic_markets_are_confirmation_panels_and_differ_by_window() -> None:
+    build = TOOL["synthetic_confirmation"]
+    seeds = cast(dict[str, int], TOOL["SYNTHETIC_SEEDS"])
+    w1, bounds1 = build(seeds["w1"])
+    w2, bounds2 = build(seeds["w2"])
+    check_confirmation(w1, bounds1, "w1")
+    check_confirmation(w2, bounds2, "w2")
+    assert w1.evaluate_from_ns == bounds1[0]  # the rows before it are warm-up only
+    assert w1.frame["close"].to_list() != w2.frame["close"].to_list()
+    again, _ = build(seeds["w1"])
+    assert again.frame.equals(w1.frame)  # deterministic for a seed
+
+
+def test_the_tool_reads_the_same_research_windows_as_the_campaign() -> None:
+    campaign = runpy.run_path(str(REPO / "tools" / "run_campaign.py"))
+    assert TOOL["WINDOWS"] == campaign["WINDOWS"]
+
+
+def test_a_trial_needs_its_output_folder_and_never_writes_a_record_a_campaign_reads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review (t5impl): a trial record under the registered name would replace a real record with one that counts
+    0 trials, and lower every later pooled N."""
+    assert main(["--list", str(EXAMPLE), "--trial", "--synthetic"]) == 3
+    assert "--out" in refusal(capsys)
+    assert main(["--list", str(EXAMPLE), "--trial", "--synthetic", "--out", str(tmp_path)]) == 0
+    assert list(tmp_path.glob("precheck-*.json")) == []  # what tools/run_campaign.py counts
+    assert [p.name for p in tmp_path.glob("trial-precheck-*.json")] == ["trial-precheck-example-synthetic.json"]
+    campaign = runpy.run_path(str(REPO / "tools" / "run_campaign.py"))
+    assert campaign["precheck_prior"](tmp_path) == 0
+
+
+def test_a_registered_id_belongs_to_one_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    body["cost_calibration"] = "cost-cal-v1:000000000000"
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registered(monkeypatch, path)
+    run_dir = tmp_path / "data" / "run"
+    run_dir.mkdir(parents=True)
+    earlier = {"precheck_id": body["precheck_id"], "list_sha256": "0" * 64, "trials": {PRECHECK_PRIOR: 43}}
+    (run_dir / f"precheck-{body['precheck_id']}.json").write_text(json.dumps(earlier), encoding="utf-8")
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    assert main(["--list", str(path)]) == 3
+    assert "record of another list" in refusal(capsys)
+    (run_dir / "precheck-broken.json").write_text("{", encoding="utf-8")
+    assert main(["--list", str(path)]) == 1  # an unreadable record: the prior N cannot be counted
+    assert "unreadable pre-check file" in refusal(capsys)
+
+
+def test_a_registered_pre_check_that_has_its_record_is_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Re-review (t5impl): running a finished list again after the lake changed would judge it a second time
+    without adding to the pooled N."""
+    body = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    body["cost_calibration"] = "cost-cal-v1:000000000000"
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registered(monkeypatch, path)
+    run_dir = tmp_path / "data" / "run"
+    run_dir.mkdir(parents=True)
+    record = {
+        "precheck_id": body["precheck_id"],
+        "list_sha256": list_sha(path.read_bytes()),
+        "trials": {PRECHECK_PRIOR: 13},
+    }
+    record_path = run_dir / f"precheck-{body['precheck_id']}.json"
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    assert main(["--list", str(path)]) == 3
+    assert "already ran" in refusal(capsys)
+    assert json.loads(record_path.read_text(encoding="utf-8")) == record  # untouched

@@ -43,6 +43,14 @@ WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}
 TIMEFRAME_S = {"1h": 3_600, "4h": 14_400, "1d": 86_400}
 
 
+def precheck_prior(run_dir: Path) -> int:
+    """ADR-073 decision 3: the trials of the T5 pre-checks that ran (`run/precheck-*.json`), which join the pooled
+    N of every campaign. Raises `PrecheckError` on a file it cannot read (the N would silently drop its trials)."""
+    from quant_research.search.precheck import load_states, prior_precheck_trials
+
+    return prior_precheck_trials(load_states(run_dir))
+
+
 def month_ns(y: int, m: int) -> int:
     return int(datetime(y, m, 1, tzinfo=UTC).timestamp()) * 10**9
 
@@ -173,6 +181,7 @@ def main() -> int:
     from quant_research.catalog.universe_load import PIT_RULE
     from quant_research.config import load_settings
     from quant_research.data.access import PointInTime
+    from quant_research.errors import AppError
     from quant_research.research.guard import research_gate
     from quant_research.research.ledger import TrialLedger
     from quant_research.research.store import ResearchStore
@@ -185,6 +194,7 @@ def main() -> int:
         preregistered_groups_v3,
     )
     from quant_research.search.campaign_runner import (
+        PRECHECK_PRIOR,
         CampaignConfig,
         Rounds,
         SplitRule,
@@ -382,6 +392,13 @@ def main() -> int:
                 print(json.dumps({"refused": f"unreadable campaign file {other.name}: {type(e).__name__}: {e}"}))
                 return 1  # the S3 null N would silently drop its runs
         prior_s3 = judged_s3_counts(earlier_histories(others, a.run_id))
+        try:  # ADR-073 decision 3: the T5 pre-check trials are part of the prior N (bar and N cap)
+            prechecked = precheck_prior(root / "run")
+        except AppError as e:
+            print(json.dumps({"refused": str(e)}))
+            return 1
+        if prechecked:
+            prior_s3 = {**prior_s3, PRECHECK_PRIOR: prechecked}
         print(json.dumps({"prior_s3": prior_s3, "round": state.round}))
         # design v2.3 section 3: the pooled bar and its power at this tick's N (a report; the bar is unchanged)
         pooled_days = 0

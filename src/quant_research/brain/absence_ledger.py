@@ -20,11 +20,12 @@ from typing import Literal, cast
 from quant_research.brain.decisions import AreaEvidence, ExhaustRule, area_state
 from quant_research.brain.power_statement import AggregatePower, PowerStatement, aggregate_power, z_to_daily_sr
 
-ScopeKind = Literal["hypothesis", "family", "dataset", "cell"]
+# "combination" (ADR-073 decision 6): a T5 area = set of information sources x combiner
+ScopeKind = Literal["hypothesis", "family", "dataset", "cell", "combination"]
 # ADR-072 decision 3: `exhausted` = the area's budget is spent with no R0 candidate; NOT an absence conclusion (its
 # power is stated as [per-batch lower bound, independent upper bound]); `absent` = an absence with power
 EntryStatus = Literal["absent", "reopened", "exhausted"]
-_SCOPES: tuple[ScopeKind, ...] = ("hypothesis", "family", "dataset", "cell")
+_SCOPES: tuple[ScopeKind, ...] = ("hypothesis", "family", "dataset", "cell", "combination")
 _STATUSES: tuple[EntryStatus, ...] = ("absent", "reopened", "exhausted")
 _HOLDING: tuple[EntryStatus, ...] = ("absent", "exhausted")  # the statuses a version change reopens
 
@@ -184,11 +185,14 @@ def record_exhausted(
     tested: str,
     recorded: date,
     versions: Versions,
+    scope_kind: ScopeKind = "family",
 ) -> list[Entry]:
     """ADR-072 decision 3 at the end of a campaign tick: every area that `area_state` calls `exhausted` gets one
-    entry (id `X-nnnn`), unless one already stands for it. An area without a per-batch power (`p_lower` None) is
-    not recorded: an exhausted entry always carries its power interval. Nothing else is written (an absence with
-    power needs a usable rho bound, `ExhaustRule.rho_bound_usable`).
+    entry (id `X-nnnn`), unless one already stands for it. `scope_kind`: what the areas are (a campaign's are
+    families; ADR-073 decision 6: a T5 pre-check's are combinations).
+    An area without a per-batch power (`p_lower` None) is not recorded: an exhausted entry always carries its power
+    interval. Nothing else is written (an absence with power needs a usable rho bound,
+    `ExhaustRule.rho_bound_usable`).
     An entry that stands for an area which is no longer exhausted (its budget grew with the measured N growth, or
     it produced an R0 candidate) is marked `reopened` with the reason first: the ledger never says "exhausted" of
     an area the campaign still runs."""
@@ -209,7 +213,7 @@ def record_exhausted(
         entry = exhausted_entry(
             f"X-{n:04d}",
             name,
-            scope_kind="family",
+            scope_kind=scope_kind,
             tested=tested,
             k_batches=evidence.batches,
             strength_z=strength_z,
