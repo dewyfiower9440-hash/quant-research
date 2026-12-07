@@ -315,6 +315,40 @@ def null_gate_pass(rate: float, *, allowed: int, batches: int) -> float:
     return sum(math.comb(batches, i) * rate**i * (1 - rate) ** (batches - i) for i in range(top + 1))
 
 
+def _binomial(n: int, k: int, p: float) -> float:
+    return math.comb(n, k) * p**k * (1 - p) ** (n - k)
+
+
+def _shares(n: int, **shares: float) -> None:
+    if n < 1 or any(not 0.0 <= v <= 1.0 for v in shares.values()):
+        raise ValueError(f"n must be >= 1 and every share in [0, 1], got n={n}, {shares}")
+
+
+def regression_power(*, base: float, true: float, n: int, drop: float) -> float:
+    """P(`calibration_set.detect_regression` flags a planted case) when the baseline rate is `base`, the true rate
+    now is `true` and the case has `n` batches: the rate fell by more than `drop` AND the current Wilson upper
+    bound is below the baseline (exact binomial; the baseline is taken as given)."""
+    _shares(n, base=base, true=true, drop=drop)
+    total = 0.0
+    for k in range(n + 1):
+        iv = wilson_interval(k, n)
+        if iv is not None and base - k / n > drop and iv[1] < base:
+            total += _binomial(n, k, true)
+    return total
+
+
+def false_rise_power(*, base: float, true: float, n: int, rise: float) -> float:
+    """The null side of `regression_power`: the false-candidate rate rose by more than `rise` AND the current
+    Wilson lower bound is above the baseline."""
+    _shares(n, base=base, true=true, rise=rise)
+    total = 0.0
+    for k in range(n + 1):
+        iv = wilson_interval(k, n)
+        if iv is not None and k / n - base > rise and iv[0] > base:
+            total += _binomial(n, k, true)
+    return total
+
+
 SWITCH_GAINS = (0.0, 0.05, 0.10)  # ADR-075 decision 1
 NULL_RATES = (0.002, 0.0045, 0.0099)
 MIN_ADOPT_AT_GAIN = 0.8  # ADR-075 decision 2: P(adopt | gain 0.10) >= 0.8, else "screening only"

@@ -1924,7 +1924,18 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 # 9.6 % of the time by chance, so the RULE was changed after the results (addendum 4, harness v2.1: 4,000 draws, the
 # 99 % interval inside +-0.2, stricter than the old rule against a bias of 0.2) and M4-0 runs once on seed 66. If
 # that fails the v2 source is fixed: no further seed, no further rule.
-V2_SEEDS = {"m4": 66, "m2": 63, "probe": PROBE_SEED}  # M4-0 / M4b / the repetition; the M2 re-run; the probe
+# M4-0 / M4b / the repetition; the M2 after the validator change (ADR-076 addendum 2); the probe.
+# The M2 re-run that chose option B ran on 63 (2026-12-07, finished): it is history, not a registered run any more.
+V2_SEEDS = {"m4": 66, "m2": 67, "probe": PROBE_SEED}
+M2_SEED_HISTORY: dict[str, int] = {"rerun_v21": 63}
+# The settings hash the M4-0, the M2 re-run and the M4b files were registered and measured under (2026-12-06,
+# harness v2.1, the validator rule of ADR-042). `--m4b-report` judges its rows against this value, whatever the
+# current hash is: the hash changed with the validator rule, the M4b measurement did not.
+M4B_SETTINGS_DIGEST = "e4cade98532c95955da420f8d5e53437ad1e83e5af2e233bff75e33770ff0241"
+# ADR-076 addendum 2 (user decision 2026-12-07): the M2 regression tolerance, registered before the baseline M2's
+# rows exist. Recovery drop, false-candidate rise, failed share, and the share of a defect's batches that must reach
+# the validator (0: one batch is enough; none at all is undetermined whatever this number is).
+M2_TOLERANCE = Tolerance(0.10, 0.05, 0.10, 0.0)
 M4_ZERO_HISTORY: dict[str, object] = {
     "failed_seeds": [62, 65],
     "rule_changed_after_results": True,
@@ -1945,9 +1956,10 @@ def v2_registered_problem(
     base_window: bool,
 ) -> str | None:
     """Why a harness v2 command line is not one of the registered runs (None: it is). Registered: the D4-1 cost
-    table; the registered base span; seed 66 for the M4 runs (strength 0, the switch pair, the repetition), 63 for
-    the M2 re-run, 64 and the registered 444 replications for the probe; the probe ignores `--source` (it runs its
-    four nulls), every other run names its null with `--source`. Anything else needs `--trial`."""
+    table; the registered base span; seed 66 for the M4 runs (strength 0, the switch pair, the repetition), 67 for
+    the M2 after the validator change, 64 and the registered 444 replications for the probe; the probe ignores
+    `--source` (it runs its four nulls), every other run names its null with `--source`. Anything else needs
+    `--trial`."""
     problems: list[str] = []
     if cost != V2_COST:
         problems.append(f"--cost {cost} (registered: {V2_COST})")
@@ -2155,11 +2167,28 @@ LagChoice = Literal["A", "B", "A+B", "stop", "extend_lookahead"]
 LOOKAHEAD_EXTENSION = 2  # user decision 2026-12-06 (4): the one-time factor on the lookahead case's replications
 
 
-def m2_reps(case: CalibrationCase, *, lookahead_doubled: bool, lookahead: str = "lookahead") -> int:
-    """The replications of an M2 case: its registered count, and LOOKAHEAD_EXTENSION times it for the lookahead
-    defect case of a doubled run (user decision 2026-12-06, 4). The extra replications continue the numbering."""
-    doubled = lookahead_doubled and case.defect is not None and case.defect.id == lookahead
-    return case.reps * (LOOKAHEAD_EXTENSION if doubled else 1)
+# ADR-076 addendum 2 (user decision 2026-12-07, 3): the one-time factor on the overfit case's replications when
+# none of them reached the validator (8 of 8 fell before it in the re-run of seed 63)
+OVERFIT_EXTENSION = 2
+
+
+def m2_reps(
+    case: CalibrationCase,
+    *,
+    lookahead_doubled: bool,
+    overfit_doubled: bool = False,
+    lookahead: str = "lookahead",
+    overfit: str = "overfit",
+) -> int:
+    """The replications of an M2 case: its registered count, LOOKAHEAD_EXTENSION times it for the lookahead defect
+    case of a run doubled for it (user decision 2026-12-06, 4), OVERFIT_EXTENSION times it for the overfit defect
+    case of a run doubled for that (2026-12-07, 3). The extra replications continue the numbering."""
+    defect = None if case.defect is None else case.defect.id
+    if lookahead_doubled and defect == lookahead:
+        return case.reps * LOOKAHEAD_EXTENSION
+    if overfit_doubled and defect == overfit:
+        return case.reps * OVERFIT_EXTENSION
+    return case.reps
 
 
 def lookahead_doubled_in(
@@ -2169,6 +2198,118 @@ def lookahead_doubled_in(
     from the rows, not from a command-line flag, so a later call without the flag reports the same run."""
     reps = {c.id: c.reps for c in cases if c.defect is not None and c.defect.id == lookahead}
     return any(str(r.get("case")) in reps and int(cast(int, r.get("rep", 0))) >= reps[str(r.get("case"))] for r in rows)
+
+
+def overfit_doubled_in(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], overfit: str = "overfit"
+) -> bool:
+    """`lookahead_doubled_in` for the overfit defect case: read from the rows, never from a flag."""
+    return lookahead_doubled_in(rows, cases, overfit)
+
+
+def _m2_missing(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], *, overfit_doubled: bool
+) -> int:
+    """Batches of the set still to run, with the doublings the rows themselves show (and the overfit one as told)."""
+    lookahead_doubled = lookahead_doubled_in(rows, cases)
+    have = {(str(r.get("case")), int(cast(int, r.get("rep", -1)))) for r in rows}
+    return sum(
+        1
+        for c in cases
+        for rep in range(m2_reps(c, lookahead_doubled=lookahead_doubled, overfit_doubled=overfit_doubled))
+        if (c.id, rep) not in have
+    )
+
+
+def _defect_counts(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase]
+) -> dict[str, tuple[int, int, int]]:
+    """Defect id -> (caught, reached the validator, ran), by the calibration set's own `summarize`."""
+    by_id = {c.id: c for c in cases}
+    outcomes = [
+        outcome_of(str(r.get("case")), int(cast(int, r["rep"])), r) for r in rows if str(r.get("case")) in by_id
+    ]
+    summary = summarize(cases, outcomes)
+    return {
+        c.defect.id: (summary[c.id].hits, summary[c.id].measured, summary[c.id].measured + summary[c.id].not_reached)
+        for c in cases
+        if c.defect is not None
+    }
+
+
+def overfit_x2_problem(
+    rows: Sequence[Mapping[str, object]], cases: Sequence[CalibrationCase], overfit: str = "overfit"
+) -> str | None:
+    """Why the overfit case may NOT be doubled now (None = it may). The registered rule (user decision 2026-12-07,
+    3): once, and only after the whole set ran without an overfit batch at the validator. A run already doubled
+    may be continued."""
+    if overfit_doubled_in(rows, cases, overfit):
+        return None
+    missing = _m2_missing(rows, cases, overfit_doubled=False)
+    if missing:
+        return f"the registered set is not complete yet ({missing} batches missing): no doubling before its result"
+    reached = _defect_counts(rows, cases).get(overfit, (0, 0, 0))[1]
+    if reached:
+        return f"{reached} overfit batches reached the validator: the doubling is for a run without any"
+    return None
+
+
+M2Verdict = Literal[
+    "valid", "valid_overfit_unconfirmed", "invalid", "extend_lookahead", "extend_overfit", "undetermined", "incomplete"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class M2Validity:
+    """Whether an M2 run is a valid calibration measurement (ADR-067 decision 6 with ADR-076 addendum 2)."""
+
+    verdict: M2Verdict
+    why: str
+    defects: Mapping[str, tuple[int, int, int]]  # defect id -> (caught, reached the validator, ran)
+
+
+def m2_validity(
+    rows: Sequence[Mapping[str, object]],
+    cases: Sequence[CalibrationCase],
+    *,
+    lookahead: str = "lookahead",
+    overfit: str = "overfit",
+) -> M2Validity:
+    """The registered reading of an M2 run's planted defects, in this order:
+    - batches still to run (with the doublings the rows show): `incomplete`;
+    - a defect batch that reached the validator and was not caught: `invalid` (ADR-067 decision 6);
+    - no lookahead batch at the validator: `extend_lookahead` once (user decision 2026-12-06, 4), then
+      `undetermined`;
+    - any other judging defect (the short holdout) with no batch at the validator: `undetermined`;
+    - no overfit batch at the validator: `extend_overfit` once, then the overfit case is closed as unconfirmed and
+      the run is `valid_overfit_unconfirmed`, judged by the defects that did reach the validator;
+    - otherwise `valid`.
+    `brain.calibration_set.detect_regression` is unchanged: it still reads a defect that tested nothing as
+    undetermined, so a run closed as `valid_overfit_unconfirmed` is not a clean pass there."""
+    overfit_doubled = overfit_doubled_in(rows, cases, overfit)
+    missing = _m2_missing(rows, cases, overfit_doubled=overfit_doubled)
+    if missing:
+        return M2Validity("incomplete", f"{missing} batches still to run", {})
+    counts = _defect_counts(rows, cases)
+    missed = {d: reached - caught for d, (caught, reached, _ran) in counts.items() if caught < reached}
+    if missed:
+        return M2Validity("invalid", f"planted defects got through the validator: {missed}", counts)
+    if lookahead in counts and counts[lookahead][1] == 0:
+        if not lookahead_doubled_in(rows, cases, lookahead):
+            return M2Validity("extend_lookahead", "no leaked batch reached the validator: double it once", counts)
+        return M2Validity("undetermined", "no leaked batch reached the validator after doubling", counts)
+    silent = [d for d, (_caught, reached, _ran) in counts.items() if reached == 0 and d not in (lookahead, overfit)]
+    if silent:
+        return M2Validity("undetermined", f"no batch at the validator for {silent}", counts)
+    if overfit in counts and counts[overfit][1] == 0:
+        if not overfit_doubled:
+            return M2Validity("extend_overfit", "no overfit batch reached the validator: double it once", counts)
+        return M2Validity(
+            "valid_overfit_unconfirmed",
+            "no overfit batch reached the validator after doubling: closed as unconfirmed, judged by the others",
+            counts,
+        )
+    return M2Validity("valid", "every planted defect that reached the validator was caught", counts)
 
 
 def lookahead_x2_problem(
@@ -2238,7 +2379,14 @@ def m2_report(
     lines = [(s.case_id, s.kind, s.measured, s.hits, s.not_reached, s.failed) for s in summary.values()]
     planted = {c.id: (c.alpha, c.reps) for c in cases if c.kind == "planted"}
     table = lag_option_table(rows, planted, alpha_per_query=alpha_per_query)
-    return render_m2(title, lines, table, alpha_per_query=alpha_per_query, lookahead_doubled=lookahead_doubled)
+    return render_m2(
+        title,
+        lines,
+        table,
+        alpha_per_query=alpha_per_query,
+        lookahead_doubled=lookahead_doubled,
+        validity=m2_validity(rows, cases),
+    )
 
 
 def m2_regression_lines(
@@ -2276,11 +2424,19 @@ def render_m2(
     *,
     alpha_per_query: float,
     lookahead_doubled: bool = False,
+    validity: M2Validity | None = None,
 ) -> str:
     """The M2 report. `cases`: (case id, kind, measured, hits, not reached, failed) per case, from
     `brain.calibration_set.summarize` (planted: validated; null: false candidates; defect: detected of the batches
-    that reached the validator)."""
-    lines = [f"# {title}", "", "## 사례별 결과", ""]
+    that reached the validator). `validity`: the run's `m2_validity`, shown as a section of its own."""
+    lines = [f"# {title}", ""]
+    if validity is not None:
+        lines += ["## M2 유효 판정 (ADR-067 결정 6, ADR-076 보강 2)", ""]
+        lines += [f"- 판정: **{validity.verdict}** ({validity.why})", ""]
+        lines += ["| 결함 | 잡음 | 검증기 도달 | 돈 배치 |", "|---|---|---|---|"]
+        lines += [f"| {d} | {c} | {r} | {n} |" for d, (c, r, n) in validity.defects.items()]
+        lines += [""]
+    lines += ["## 사례별 결과", ""]
     lines += ["| 사례 | 종류 | 잰 배치 | 적중 | 비율 | 검증기 전 탈락 | 실패 |", "|---|---|---|---|---|---|---|"]
     for cid, kind, measured, hits, not_reached, failed in cases:
         rate = "-" if measured == 0 else f"{hits / measured:.3f}"

@@ -25,7 +25,9 @@ from quant_research.validator.store import rule_hash
 F64 = NDArray[np.float64]
 
 
-STRESS_VERSION = 2  # null_pipeline.stress_latencies: lagx2 is at least two bars (B8 review)
+# 2: null_pipeline.stress_latencies, lagx2 is at least two bars (B8 review)
+# 3: a lag stress must also reject H0 on its own holdout (ADR-076 addendum 2, option B)
+STRESS_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,8 +47,14 @@ class DecisionRule:
     min_mean_exposure: float = 0.05  # mean gross exposure / capital over the holdout run
     min_holdout_days: int = 600  # 250 d exceeded 1.5 x alpha/k (docs/measurements/phase5-verdict-calibration.md)
     require_psr: bool = True  # the skew/kurtosis-aware PSR must reject too
-    # the meaning of the lag stresses (null_pipeline.stress_latencies); 2 = lagx2 at least two bars (B8 review)
-    stress_version: int = 2  # STRESS_VERSION
+    # the meaning of the lag stresses (null_pipeline.stress_latencies); 2 = lagx2 at least two bars (B8 review),
+    # 3 = with `lag_stress_h0`
+    stress_version: int = 3  # STRESS_VERSION
+    # ADR-076 addendum 2 (option B): the strategy re-run at each lag stress must reject H0 SR <= 0 at alpha / k
+    # too, by the same `sr_test` as the base verdict (p < alpha / k). A sign alone let a one-bar leak through:
+    # the delay erases the leak and what is left only had to be positive. False = the sign rule of ADR-042, for
+    # comparisons only (it is another rule hash, never the validator's registered rule).
+    lag_stress_h0: bool = True
 
     def __post_init__(self) -> None:
         if self.stress_version != STRESS_VERSION:  # a label the code does not implement would lie
@@ -193,8 +201,9 @@ def decide(
 ) -> Verdict:
     """The one-bit decision. `stressed_sr` maps a stress name (cost x2.0, cost x3.0, lag+1, lagx2) to the SR of the
     re-evaluated strategy on the holdout (None: the re-evaluation was impossible -> counts as not maintained).
-    `stressed_p` (ADR-076 decision 2): the same stresses' one-sided `sr_test` p-values, RECORDED in the detail for
-    the strengthened lag rule's calculation; they decide nothing here (the rule and its hash are unchanged)."""
+    `stressed_p` (ADR-076 decision 2): the same stresses' one-sided `sr_test` p-values, recorded in the detail.
+    With `rule.lag_stress_h0` (addendum 2, option B) each LAG stress must have p < alpha / k as well: a p that is
+    missing or not finite counts as not rejected. The cost stresses are judged by their sign alone, as before."""
     pnl = np.asarray(holdout_pnl, dtype=np.float64)
     missing = preconditions(pnl, rule, entries=entries, mean_exposure=mean_exposure)
     if missing:
@@ -225,6 +234,13 @@ def decide(
         v = stresses.get(name)
         if v is None or not math.isfinite(v) or v <= 0:
             reasons.append(f"stress {name}: SR not maintained ({v})")
+        elif rule.lag_stress_h0 and name in rule.lag_stresses:
+            p = (stressed_p or {}).get(name)
+            if p is None or not math.isfinite(p) or not p < rule.alpha_per_query:
+                shown = "missing" if p is None else f"{p:.4f}"
+                # worded apart from the base test's "H0 SR<=0 ...": brain.failure_types matches reasons by those
+                # words, and a batch that fails only here is a lag-stress failure, not a significance failure
+                reasons.append(f"stress {name}: SR not significant at alpha/k={rule.alpha_per_query:.5f} (p={shown})")
     detail: dict[str, object] = {
         "sr_holdout": test.sr,
         "se_bootstrap": test.se,

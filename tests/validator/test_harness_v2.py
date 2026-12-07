@@ -595,6 +595,122 @@ def test_the_calibration_feedback_compares_an_m2_run_with_its_baseline_case_by_c
     assert "판정: **regression**" in worse and "| slow | regression |" in worse
 
 
+def _defect_set() -> tuple[list[object], Callable[..., dict[str, object]]]:
+    """A small M2 set with the three defects (2 replications each) and a row maker for it."""
+    from quant_research.brain.calibration_set import CalibrationCase, ChangeKind, PlantedDefect
+
+    on: frozenset[ChangeKind] = frozenset({"code"})
+    cases: list[object] = [
+        CalibrationCase("slow", "slow_reversion", 4.0, "mean_reversion", "expressible", 1, on),
+        CalibrationCase(
+            "look", "none", 0.0, "momentum", "null", 2, on,
+            PlantedDefect("lookahead", "next bar leaked", "lag_stress_failed"),
+        ),
+        CalibrationCase(
+            "over", "none", 0.0, "mean_reversion", "null", 2, on,
+            PlantedDefect("overfit", "research-only alpha", "not_validated"),
+        ),
+        CalibrationCase(
+            "short", "cross", 6.0, "low_vol", "expressible", 2, on,
+            PlantedDefect("short_holdout", "holdout too short", "insufficient"),
+        ),
+    ]  # fmt: skip
+    defect_of = {"look": "lookahead", "over": "overfit", "short": "short_holdout"}
+
+    def row(case: str, rep: int, validated: bool | None, **more: object) -> dict[str, object]:
+        base = _m2(case, validated, (0.09, 0.09), (0.001, 0.001), defect=defect_of.get(case))
+        return base | {"rep": rep, "stages": {"candidate": validated is not None}} | more
+
+    return cases, row
+
+
+def test_m2_validity_follows_the_registered_rule_for_a_defect_that_never_reaches_the_validator() -> None:
+    """ADR-076 addendum 2 (user decision 2026-12-07, 3): a missed defect makes the M2 invalid; an overfit case with
+    no batch at the validator is doubled once, and if it still has none it is closed as unconfirmed while the M2 is
+    judged by the lookahead and the short holdout, each of which must reach the validator at least once."""
+    from quant_research.brain.calibration_set import CalibrationCase
+    from quant_research.validator.funnel_power import (
+        OVERFIT_EXTENSION,
+        m2_validity,
+        overfit_doubled_in,
+        overfit_x2_problem,
+    )
+
+    made, row = _defect_set()
+    cases = cast(list[CalibrationCase], made)
+    caught = [
+        row("slow", 0, True),
+        row("look", 0, False, lag_stress_failed=True),
+        row("look", 1, None),
+        row("short", 0, False, insufficient=True),
+        row("short", 1, None),
+    ]
+    over_quiet = [row("over", 0, None), row("over", 1, None)]
+    assert OVERFIT_EXTENSION == 2
+    assert [m2_reps(c, lookahead_doubled=False, overfit_doubled=True) for c in cases] == [1, 2, 4, 2]
+    assert [m2_reps(c, lookahead_doubled=True, overfit_doubled=False) for c in cases] == [1, 4, 2, 2]
+
+    v = m2_validity([*caught, *over_quiet], cases)
+    assert v.verdict == "extend_overfit" and v.defects["overfit"] == (0, 0, 2)  # (caught, reached, ran)
+    assert v.defects["lookahead"] == (1, 1, 2) and v.defects["short_holdout"] == (1, 1, 2)
+    assert overfit_x2_problem([*caught, *over_quiet], cases) is None and not overfit_doubled_in(over_quiet, cases)
+    incomplete = overfit_x2_problem([*caught, over_quiet[0]], cases)
+    assert incomplete is not None and "not complete" in incomplete
+    assert m2_validity([*caught, over_quiet[0]], cases).verdict == "incomplete"
+
+    doubled = [*caught, *over_quiet, row("over", 2, None)]
+    assert overfit_doubled_in(doubled, cases) and overfit_x2_problem(doubled, cases) is None  # may be continued
+    assert m2_validity(doubled, cases).verdict == "incomplete"  # replication 3 of the doubled case is missing
+    closed = m2_validity([*doubled, row("over", 3, None)], cases)
+    assert closed.verdict == "valid_overfit_unconfirmed" and closed.defects["overfit"] == (0, 0, 4)
+
+    reached = [*caught, row("over", 0, False), row("over", 1, None)]
+    assert m2_validity(reached, cases).verdict == "valid"
+    refused = overfit_x2_problem(reached, cases)
+    assert refused is not None and "reached the validator" in refused
+    passed_overfit = [*caught, row("over", 0, True), row("over", 1, None)]
+    assert m2_validity(passed_overfit, cases).verdict == "invalid"  # ADR-067 decision 6: a defect got through
+    leaked = [row("slow", 0, True), row("look", 0, True), row("look", 1, None), *caught[3:], *over_quiet]
+    assert m2_validity(leaked, cases).verdict == "invalid"  # a miss outranks the doubling
+
+    no_leak = [row("slow", 0, True), row("look", 0, None), row("look", 1, None), *caught[3:], *over_quiet]
+    assert m2_validity(no_leak, cases).verdict == "extend_lookahead"  # the older rule comes first
+    still_none = [*no_leak, row("look", 2, None), row("look", 3, None)]
+    assert m2_validity(still_none, cases).verdict == "undetermined"
+    no_short = [*caught[:3], row("short", 0, None), row("short", 1, None), *over_quiet]
+    assert m2_validity(no_short, cases).verdict == "undetermined"  # the judging defects must reach the validator
+
+    text = m2_report([*doubled, row("over", 3, None)], cases, title="M2", alpha_per_query=ALPHA_K)
+    assert "## M2 유효 판정" in text and "**valid_overfit_unconfirmed**" in text
+    assert "| overfit | 0 | 0 | 4 |" in text and "| lookahead | 1 | 1 | 2 |" in text
+
+
+def test_the_m2_recheck_is_registered_with_its_own_seed_and_tolerance() -> None:
+    """ADR-076 addendum 2: the M2 after the validator change runs on seed 67 (63 was the re-run that chose option
+    B), with the tolerance registered before its rows exist (user decision 2026-12-07)."""
+    from quant_research.brain.calibration_set import Tolerance
+    from quant_research.validator.funnel_power import (
+        M2_SEED_HISTORY,
+        M2_TOLERANCE,
+        M4B_SETTINGS_DIGEST,
+        v2_registered_problem,
+    )
+
+    assert V2_SEEDS == {"m4": 66, "m2": 67, "probe": 64} and M2_SEED_HISTORY == {"rerun_v21": 63}
+    assert Tolerance(0.10, 0.05, 0.10, 0.0) == M2_TOLERANCE
+
+    def problem(seed: int) -> str | None:
+        return v2_registered_problem(
+            m2=True, probe=False, source="neutral", cost=V2_COST, seed=seed, reps=None, base_window=False
+        )
+
+    assert problem(67) is None
+    old = problem(63)
+    assert old is not None and "seed 63" in old  # the finished re-run is not a registered run any more
+    # the M4b files were measured under the settings hash of 2026-12-06 and stay judged under it
+    assert M4B_SETTINGS_DIGEST == "e4cade98532c95955da420f8d5e53437ad1e83e5af2e233bff75e33770ff0241"
+
+
 # ---- M4b: the S1 exposure switch off against on (ADR-070 decision 4)
 
 # a small design: 2 rule cells x 12 replications judged, 10 base replications (z 3, model cells), 4 null families x 3
@@ -826,7 +942,12 @@ def test_the_m4b_report_tool_refuses_a_wrong_file_and_writes_the_waiting_report(
     incomplete design is written as waiting, never judged."""
     tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"))
     report = cast(Callable[[Path | None, Path | None, Path | None, Path | None, Path | None], int], tool["m4b_report"])
-    digest = cast(Callable[..., str], tool["settings_digest"])(v2=True)
+    from quant_research.validator.funnel_power import M4B_SETTINGS_DIGEST
+
+    # the hash the M4b runs were measured under, not the current one (ADR-076 addendum 2 changed the current one)
+    digest = M4B_SETTINGS_DIGEST
+    current = cast(Callable[..., str], tool["settings_digest"])(v2=True)
+    assert current != digest
 
     def state(name: str, source: str, switch: str | None, rows: list[Row], **extra: object) -> Path:
         path = tmp_path / name
@@ -851,6 +972,9 @@ def test_the_m4b_report_tool_refuses_a_wrong_file_and_writes_the_waiting_report(
     old = state("old.jsonl", "bootstrap", "s1_exposure", _nulls(0, 0), settings_digest="abb55d3b")
     with pytest.raises(SystemExit, match="settings hash"):
         report(off, on, old, None, None)
+    newer = state("newer.jsonl", "bootstrap", "s1_exposure", _nulls(0, 0), settings_digest=current)
+    with pytest.raises(SystemExit, match="settings hash"):  # rows measured under the new validator rule: another run
+        report(off, on, newer, None, None)
     doubled = state("doubled.jsonl", "bootstrap", "s1_exposure", [*_nulls(0, 0), _nulls(0, 0)[0]])
     with pytest.raises(SystemExit, match="more than once"):
         report(off, on, doubled, None, None)

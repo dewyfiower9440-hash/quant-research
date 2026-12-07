@@ -109,6 +109,8 @@ def settings_v2() -> dict[str, object]:
         LAG_TIE,
         LOOKAHEAD_EXTENSION,
         M1_REPS,
+        M2_SEED_HISTORY,
+        M2_TOLERANCE,
         M4_ZERO_HISTORY,
         M4B_JUDGED_Z,
         M4B_KEEP,
@@ -119,6 +121,7 @@ def settings_v2() -> dict[str, object]:
         M4B_REPS,
         M4B_SPARSE_FAMILY,
         M4B_SPARSE_MAX,
+        OVERFIT_EXTENSION,
         PROBE_MARGIN,
         PROBE_REPS,
         PROBE_SIZING,
@@ -141,7 +144,9 @@ def settings_v2() -> dict[str, object]:
         repeat_cells,
     )
     from quant_research.validator.null_pipeline import STRENGTH_ZERO_LIMIT, STRENGTH_ZERO_Q, WINSOR
+    from quant_research.validator.verdict import DecisionRule
 
+    rule = DecisionRule()  # the validator's registered rule: its hash is part of what a v2 run is judged by
     harness = runpy.run_path(str(Path(__file__).with_name("measure_funnel_power.py")))  # main() is not run
     campaign = runpy.run_path(str(Path(__file__).with_name("run_campaign.py")))
     return {
@@ -237,11 +242,34 @@ def settings_v2() -> dict[str, object]:
             # user decision 2026-12-06 (4): no leaked batch at the validator -> the lookahead reps are doubled once
             # (pre-registered); still none -> option B (the stricter) is applied by default
             "no_leaked_candidate": {"extend_lookahead_reps_once": LOOKAHEAD_EXTENSION, "then": "B"},
+            # ADR-076 addendum 2 (2026-12-07): the registered rule chose B on the M2 re-run of seed 63, and the
+            # validator applies it. The comparison is that of the base test (`sr_test`: p < alpha / k).
+            "applied": {
+                "option": "B",
+                "lag_stress_h0": rule.lag_stress_h0,
+                "stress_version": rule.stress_version,
+                "compare": "p < alpha/k",
+                "alpha_per_query": rule.alpha_per_query,
+                "rule_hash": rule.hash(),
+            },
         },
-        # user decisions 2026-12-06 (6) and its follow-up: no tolerance number is registered now
+        # ADR-076 addendum 2 (user decisions 2026-12-07): the M2 after the validator change, its validity rule for
+        # a defect that never reaches the validator, and the tolerance registered before its rows exist
         "m2_feedback": {
             "baseline": "the first valid M2 after the validator change",
-            "tolerance": "registered before the baseline M2, with the ADR-075 power table",
+            "seed_history": dict(M2_SEED_HISTORY),
+            "tolerance": {
+                "max_recovery_drop": M2_TOLERANCE.max_recovery_drop,
+                "max_false_candidate_rise": M2_TOLERANCE.max_false_candidate_rise,
+                "max_failed_share": M2_TOLERANCE.max_failed_share,
+                "min_defect_candidate_share": M2_TOLERANCE.min_defect_candidate_share,
+            },
+            "validity": {
+                "missed_defect": "invalid",
+                "no_overfit_at_validator": {"extend_overfit_reps_once": OVERFIT_EXTENSION, "then": "unconfirmed"},
+                "judged_by": "every other defect, each with at least one batch at the validator",
+                "direct_injection_test": "tests/validator/test_null_pipeline.py",
+            },
         },
     }
 

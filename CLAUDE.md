@@ -105,6 +105,14 @@ Stack: Python (uv)
   seed (56..66), trials use seed 9; `tools/run_campaign.py` `--n-cap` / `--family-budget` / `--cost-calibration` / `--harness-recovery` (exhausted
   areas go to `run/absence-ledger.json`). The rho_rep bound (exact F) is reported, never used for an absence with
   power (`RHO_UPPER_COVERAGE_OK`). Run order and the M4-0 command: `docs/operations.md` §24
+- ADR-076 applied (adr076impl, 2026-12-07, addenda 1 and 2; verdict record `docs/measurements/2026-12-07-m2v2-verdict.md`):
+  `validator/verdict.py` `DecisionRule.lag_stress_h0` (a lag stress must reject H0 too, `p < alpha / k`; `STRESS_VERSION` 3,
+  rule hash `6f442c6d…`); `tools/rebind_validator_rule.py` (user-run once: binds an untouched epoch budget to the new rule,
+  dry run by default, backup first; `ValidatorStore.rebind_rule`); harness: M2 seed 67 (63 = the finished re-run),
+  `--overfit-x2`, `m2_validity` (the M2 report's first section), `M2_TOLERANCE` (0.10 / 0.05 / 0.10 / 0, `--m2-tolerance`
+  for trials only), `brain.power_statement.regression_power`; settings v2 hash `fa42d9e1…` (`--m4b-report` still checks
+  the M4b rows against `M4B_SETTINGS_DIGEST` = `e4cade98…`; merge to main only after the M4b state files are whole);
+  `capture.run.git_sha` reads a linked work tree (`.git` file). Registered seeds are now 56..67
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -187,5 +195,5 @@ Stack: Python (uv)
 - A commit followed by an abnormal shutdown left `.git/refs/heads/main` filled with NUL bytes ("No commits yet") → after every commit run `git fsck --no-dangling` and compare `git rev-parse HEAD` with `origin/main`; restore the ref file from `refs/remotes/origin/main` (2026-12-02)
 - Another command chained into the gate with `&&` (a check before or after it) or changed gate options (`--cov-report=`) is not credited by the verification hook ("다른 테스트 명령만 실행됨") → run the declared gate verbatim as its own command (a leading `cd <repo> &&` in Bash was credited) (2026-12-04)
 - A test constant named `SECRET` / `*_SECRET` trips ruff S105 (hardcoded password) → name fake credentials `FAKE_*` (e.g. `FAKE_SK`) and keep their values obviously fake (2026-12-04)
-- In a linked worktree (`git worktree add`) `.git` is a file, and `capture/run.py` `git_sha` reads `.git/HEAD` as a folder path: 9 tests fail there with FileNotFoundError (capture orchestration / stale recovery, d0 root guard, run_validator tool) and the local gate cannot pass → the gate's evidence for worktree work is CI on the pushed branch, or a separate clone (2026-12-07)
+- A plan whose `## 변경 범위` names several paths on one bullet (or a bare file name after a full path) had those files counted as out of scope by the approval hook, which stopped the turn at the fifth → one full path per bullet; when it happens, re-present the plan (EnterPlanMode / ExitPlanMode) with the scope rewritten (2026-12-07)
 - `binance.um.book_ticker_1s` repeats (symbol, event_ns) in 8.8 % of rows: the collector polls REST bookTicker about once a second and an unchanged book keeps its exchange `time` → these are 1 s state samples (ADR-077's 3,240 samples per hour counts them); do not dedupe them as duplicates (2026-12-05)

@@ -140,3 +140,36 @@ def test_the_exact_icc_upper_bound_follows_searles_interval() -> None:
     assert icc_upper_exact(0.0, 0.0, groups=43, per_group=5) is None
     with pytest.raises(ValueError):
         icc_upper_exact(0.2, 0.1, groups=1, per_group=5)
+
+
+def test_the_regression_power_of_a_calibration_case_is_the_exact_binomial_of_its_rule() -> None:
+    """ADR-076 addendum 2 (the ADR-075 table of the M2 tolerance): `detect_regression` flags a planted case when
+    its rate fell by more than the tolerance AND the current Wilson upper bound is below the baseline rate."""
+    from quant_research.brain.power_statement import false_rise_power, regression_power, wilson_interval
+
+    def brute(base: float, true: float, n: int, drop: float) -> float:
+        total = 0.0
+        for k in range(n + 1):
+            iv = wilson_interval(k, n)
+            assert iv is not None
+            if base - k / n > drop and iv[1] < base:
+                total += math.comb(n, k) * true**k * (1 - true) ** (n - k)
+        return total
+
+    for base, true in ((0.5, 0.5), (0.5, 0.3), (0.3, 0.1), (0.1, 0.0)):
+        assert regression_power(base=base, true=true, n=30, drop=0.10) == pytest.approx(brute(base, true, 30, 0.10))
+    # at a baseline of 0.5 the Wilson condition binds: 9 / 30 or fewer, not 11 / 30
+    at_most_9 = sum(math.comb(30, k) * 0.3**k * 0.7 ** (30 - k) for k in range(10))
+    assert regression_power(base=0.5, true=0.3, n=30, drop=0.10) == pytest.approx(at_most_9)
+    assert regression_power(base=0.5, true=0.5, n=30, drop=0.10) < 0.03  # a false alarm is rare
+    assert regression_power(base=0.5, true=0.0, n=30, drop=0.10) == pytest.approx(1.0)
+    # a baseline at or below the tolerance cannot regress: nothing can fall by more than 0.10 from 0.10
+    assert regression_power(base=0.10, true=0.0, n=30, drop=0.10) == 0.0
+    assert regression_power(base=0.5, true=0.2, n=30, drop=0.10) > regression_power(base=0.5, true=0.3, n=30, drop=0.10)
+    # the null side: more than `rise` above the baseline AND the Wilson lower bound above it; 3 of 40 at a baseline 0
+    three_or_more = 1 - sum(math.comb(40, k) * 0.1**k * 0.9 ** (40 - k) for k in range(3))
+    assert false_rise_power(base=0.0, true=0.1, n=40, rise=0.05) == pytest.approx(three_or_more)
+    assert false_rise_power(base=0.0, true=0.0, n=40, rise=0.05) == 0.0
+    for bad in ({"base": 1.2}, {"true": -0.1}, {"n": 0}, {"drop": 1.5}):
+        with pytest.raises(ValueError):
+            regression_power(**({"base": 0.5, "true": 0.3, "n": 30, "drop": 0.1} | bad))  # type: ignore[arg-type]

@@ -23,6 +23,7 @@ from quant_research.validator.null_pipeline import (
     EpochResult,
     HarnessResult,
     Replication,
+    Splits,
     SyntheticSpec,
     calibrate_strength,
     families_round_robin,
@@ -503,3 +504,136 @@ def test_the_two_lag_stresses_differ_at_zero_base_latency() -> None:
     assert stress_latencies(0, tf) == {"lag+1": tf, "lagx2": 2 * tf}
     assert stress_latencies(tf, tf) == {"lag+1": 2 * tf, "lagx2": 2 * tf}
     assert stress_latencies(3 * tf, tf) == {"lag+1": 4 * tf, "lagx2": 6 * tf}
+
+
+# ---- ADR-076 addendum 2: the strengthened lag rule on the validator's own path (no funnel in front of it)
+# the 13-day synthetic holdout: the sample preconditions are relaxed, alpha / k and the bootstrap are the real ones
+_SHORT_RULE = DecisionRule(min_holdout_days=3, min_active_days=0, min_entries=0, min_mean_exposure=0.0)
+
+
+def _spec(family: str, feature: dict[str, object], long_above: float, short_below: float) -> object:
+    from quant_research.strategy.spec import StrategySpec
+
+    body = templates()[family].model_dump(mode="json")
+    body["universe"] = {"selector": "pit_top_liquidity", "n": 3, "rebalance": "1d"}
+    name = next(iter(body["features"]))
+    body["features"] = {name: feature}
+    body["entry"]["long"]["args"] = ["signal", long_above]
+    body["entry"]["short"]["args"] = ["signal", short_below]
+    body["sizing"]["vol_window"] = 24
+    return StrategySpec.model_validate(body)
+
+
+def _liquid_splits(base: Panel, spec: SyntheticSpec, seed: int) -> Splits:
+    """`synthetic_splits` on a market liquid enough that an hourly strategy is not eaten by the impact cost (the
+    fixture's own volumes make every trade cost tens of bp)."""
+    days = {"warmup_days": 5, "sel_days": 14, "conf_days": 8}
+    volumes = dict.fromkeys(base.frame["symbol"].unique().to_list(), 5e9)
+
+    def market(latency_ns: int | None = None) -> Splits:
+        panel = synthetic_panel(base, spec, seed=seed, latency_ns=latency_ns, quote_volume=volumes)
+        return split_three(panel, **days)
+
+    sp = market()
+    return Splits(sp.selection, sp.confirmation, sp.holdout, lambda lat: market(lat).holdout)
+
+
+_CLOSE: dict[str, object] = {"op": "close", "args": [], "window": None}
+
+
+def _one_bar_return_rank() -> dict[str, object]:
+    close = _CLOSE
+    return {"op": "rank_xs", "args": [{"op": "ret", "args": [close], "window": 1}], "window": None}
+
+
+def test_a_one_bar_leak_passes_the_base_test_and_is_caught_by_the_lag_stress(
+    env: tuple[Catalog, TrialLedger], base: Panel
+) -> None:
+    """ADR-076 decision 5: a null market whose decisions see the next bar. The base verdict (H0, PSR, floor) is
+    computed with the leak and passes; one bar of delay erases the leak and the lag stresses drop it.
+    On this small hourly market what is left after the delay is negative (costs), so the sign rule of ADR-042
+    catches it as well (48 variants of seed, drift and side were tried: none left a positive remainder). The case
+    that separates the two rules, a positive remainder that is not significant, is the unit test of `decide`
+    (tests/validator/test_verdict.py) and the leaked batch of the first M2 (lag+1 SR +0.062, passed by the sign)."""
+    from quant_research.strategy.spec import StrategySpec
+    from quant_research.validator.null_pipeline import leak_next_bar
+
+    catalog, ledger = env
+    sp = _liquid_splits(base, SyntheticSpec(), seed=4)
+    at = sp.holdout_at_latency
+    assert at is not None
+    spec = cast(StrategySpec, _spec("momentum", _one_bar_return_rank(), 0.75, 0.25))  # long the top, short the bottom
+    v = holdout_evaluation(
+        spec,
+        leak_next_bar(sp.holdout),
+        catalog,
+        ledger,
+        _SHORT_RULE,
+        in_sample_sr=0.0,
+        seed=1,
+        panel_at_latency=lambda lat: leak_next_bar(at(lat)),
+    )
+    assert not v.insufficient and not v.passed
+    assert float(str(v.detail["p_one_sided"])) < _SHORT_RULE.alpha_per_query  # the leak alone rejects H0
+    assert all(r.startswith("stress ") for r in v.reasons), v.reasons  # H0, PSR and the floor are all met
+    assert {r.split(":")[0] for r in v.reasons} >= {"stress lag+1", "stress lagx2"}  # both delays lose the edge
+
+
+def test_a_drift_that_survives_the_delay_still_passes(env: tuple[Catalog, TrialLedger], base: Panel) -> None:
+    """ADR-076 decision 5, the other side: an edge that does not depend on the bar it is read in keeps rejecting
+    H0 at both lag stresses, so the strengthened rule passes it."""
+    from quant_research.strategy.spec import StrategySpec
+
+    catalog, ledger = env
+    drift = SyntheticSpec(alpha="random", strength=0.01)
+    sp = synthetic_splits(base, drift, seed=4, warmup_days=5, sel_days=14, conf_days=8)
+    spec = cast(StrategySpec, _spec("momentum", _one_bar_return_rank(), -1.0, -1.0))  # long every name, never short
+    v = holdout_evaluation(
+        spec, sp.holdout, catalog, ledger, _SHORT_RULE, in_sample_sr=0.1, seed=1, panel_at_latency=sp.holdout_at_latency
+    )
+    assert v.passed, v.reasons
+    ps = cast(dict[str, float | None], v.detail["stressed_p"])
+    assert all(p is not None and p < _SHORT_RULE.alpha_per_query for p in (ps["lag+1"], ps["lagx2"]))
+
+
+def test_an_overfit_spec_handed_straight_to_the_validator_does_not_pass(
+    env: tuple[Catalog, TrialLedger], base: Panel
+) -> None:
+    """ADR-076 addendum 2 (the overfit defect, direct injection): the M2 overfit case plants its alpha in the
+    research markets only, and its batches can all fall before the validator (8 of 8 in the re-run of 2026-12-07).
+    Here the funnel is skipped: a spec that earns on the research market goes to the validator with that in-sample
+    SR, on a holdout without the alpha, and must not pass."""
+    from quant_research.backtest.run import RunConfig, run_backtest
+    from quant_research.strategy.spec import StrategySpec
+    from quant_research.validator.funnel_power import DEFECT_PLANS, market_alpha
+
+    catalog, ledger = env
+    # a strength at which an hourly fade earns more than it pays in costs on this small market
+    plan, strengths = DEFECT_PLANS["overfit"], {"slow_reversion:6": 2.0}
+    research_alpha, strength = market_alpha("none", 0.0, plan, strengths, research=True)
+    assert (research_alpha, strength) == ("slow_reversion", 2.0)
+    assert market_alpha("none", 0.0, plan, strengths, research=False) == ("none", 0.0)  # the holdout has no alpha
+    research = _liquid_splits(base, SyntheticSpec(alpha="slow_reversion", strength=strength), seed=4)
+    holdout = _liquid_splits(base, SyntheticSpec(), seed=4)
+    # the alpha leans against a symbol's last five bars
+    five_bars: dict[str, object] = {"op": "ret", "args": [_CLOSE], "window": 5}
+    fade = cast(StrategySpec, _spec("mean_reversion", five_bars, 0.0, 0.0))  # long the fallen, short the risen
+    found = run_backtest(fade, research.selection, catalog, ledger, RunConfig(engine="event", seed=1), stage="S3")
+    assert found.status == "done"
+    row = ledger.store.conn.execute(
+        "select pnl_daily from backtest_run where trial_id = ?", (found.trial_id,)
+    ).fetchone()
+    in_sample = sharpe(unblob(bytes(row[0])))
+    assert in_sample > 0.3  # the planted alpha is found on the research market
+    v = holdout_evaluation(
+        fade,
+        holdout.holdout,
+        catalog,
+        ledger,
+        _SHORT_RULE,
+        in_sample_sr=in_sample,
+        seed=1,
+        panel_at_latency=holdout.holdout_at_latency,
+    )
+    assert not v.insufficient and not v.passed
+    assert any(r.startswith("H0") for r in v.reasons) and any(r.startswith("point estimate") for r in v.reasons)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -21,6 +22,7 @@ from quant_research.adapters.sqlite import connect, migrate
 from quant_research.errors import AppError
 
 GENESIS = "0" * 64
+_RULE_HASH = re.compile(r"[0-9a-f]{64}")
 
 
 class ValidatorError(AppError):
@@ -117,6 +119,25 @@ class ValidatorStore:
         if row[0] is None:
             raise ValidatorError(f"epoch {epoch} budget has no registered decision rule (call ensure_budget)")
         return str(row[0])
+
+    def rebind_rule(self, epoch: int, *, expected_old: str, new: str) -> bool:
+        """Bind the epoch's budget to another decision rule, once (ADR-076 addendum 2: the validator's rule was
+        strengthened before the first holdout query). Only an untouched budget may move: no query spent, no
+        submission and no verdict of the epoch, and the stored rule is `expected_old`. Anything else is refused
+        (ValidatorError), so a rule can never change under a submission. True: changed; False: already `new`.
+        The database keeps no record of the move (the caller's backup and the ADR do): a row in the access log
+        would be counted as a holdout query by `catalog.calendar.holdout_query_counts`, and a history table is a
+        schema decision of its own (open item of ADR-076 addendum 2)."""
+        if not _RULE_HASH.fullmatch(new):
+            raise ValidatorError(f"a rule hash is 64 lower-case hex digits, got {new!r}")
+        with self.transaction():
+            why = rebind_problem(rebind_state(self.conn, epoch), expected_old=expected_old, new=new)
+            if why is not None:
+                raise ValidatorError(why)
+            if self.budget_rule(epoch) == new:
+                return False
+            self.conn.execute("update query_budget set rule_hash = ? where epoch = ?", (new, epoch))
+        return True
 
     def budget(self, epoch: int) -> tuple[int, int]:
         row = self.conn.execute("select k, used from query_budget where epoch = ?", (epoch,)).fetchone()
@@ -292,6 +313,43 @@ class ValidatorStore:
         """The one bit for a request (None: not judged yet). This is all research ever learns (§9-2)."""
         row = self.conn.execute("select passed from ack where request_id = ?", (request_id,)).fetchone()
         return None if row is None else bool(row[0])
+
+
+@dataclass(frozen=True, slots=True)
+class RebindState:
+    """What `rebind_rule` judges: the epoch's budget row (None: there is none) and what was done under it."""
+
+    epoch: int
+    k: int | None
+    used: int | None
+    rule_hash: str | None
+    submissions: int
+    verdicts: int
+
+
+def rebind_state(conn: sqlite3.Connection, epoch: int) -> RebindState:
+    row = conn.execute("select k, used, rule_hash from query_budget where epoch = ?", (epoch,)).fetchone()
+    submissions = int(conn.execute("select count(*) from submission where epoch = ?", (epoch,)).fetchone()[0])
+    verdicts = int(conn.execute("select count(*) from verdict where epoch = ?", (epoch,)).fetchone()[0])
+    if row is None:
+        return RebindState(epoch, None, None, None, submissions, verdicts)
+    return RebindState(epoch, int(row[0]), int(row[1]), None if row[2] is None else str(row[2]), submissions, verdicts)
+
+
+def rebind_problem(state: RebindState, *, expected_old: str, new: str) -> str | None:
+    """Why the epoch's budget may not be bound to `new` (None: it may, or it already is)."""
+    if state.k is None:
+        return f"no query budget registered for epoch {state.epoch}"
+    if state.used:
+        return f"epoch {state.epoch}: {state.used} queries were already spent under the registered rule"
+    if state.submissions or state.verdicts:
+        return (
+            f"epoch {state.epoch}: {state.submissions} submissions and {state.verdicts} verdicts exist under the "
+            "registered rule"
+        )
+    if state.rule_hash not in (expected_old, new):
+        return f"epoch {state.epoch} is bound to rule {state.rule_hash}, not the expected {expected_old}"
+    return None
 
 
 def open_readonly(path: Path) -> sqlite3.Connection:

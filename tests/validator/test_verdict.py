@@ -4,6 +4,7 @@ break-even cost multiple; null rejection rate ~ alpha; deterministic for a seed.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import TypedDict
 
 import numpy as np
@@ -26,6 +27,9 @@ class _Active(TypedDict):
 
 
 ACTIVE: _Active = {"entries": 200, "mean_exposure": 0.5}  # a holdout run that clearly traded
+# ADR-076 (option B): a lag stress must reject H0 too; these are p-values that do
+OK_P: dict[str, float | None] = {"lag+1": 0.0005, "lagx2": 0.0005}
+OLD_RULE_HASH = "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c"  # ADR-042 v2 (sign only)
 
 
 def test_rule_is_hashed_and_validated() -> None:
@@ -58,27 +62,72 @@ def test_hand_cases_strong_signal_passes_and_noise_fails() -> None:
     assert t_strong.reject and t_strong.p_value < rule.alpha_per_query and t_strong.se > 0
     assert not t_noise.reject
     stresses = {"cost x2": 0.5, "cost x3": 0.3, "lag+1": 0.6, "lagx2": 0.4}
-    v = decide(strong, in_sample_sr=0.8, rule=rule, stressed_sr=stresses, breakeven=7.5, **ACTIVE)
+    v = decide(strong, in_sample_sr=0.8, rule=rule, stressed_sr=stresses, stressed_p=OK_P, breakeven=7.5, **ACTIVE)
     assert v.passed and v.reasons == () and v.detail["breakeven_cost_multiple"] == 7.5
     assert v.detail["rule_hash"] == rule.hash() and v.detail["days"] == 700
     bad = decide(noise, in_sample_sr=0.8, rule=rule, stressed_sr=stresses, **ACTIVE)
     assert not bad.passed and any(r.startswith("H0") for r in bad.reasons)
 
 
-def test_stressed_p_is_recorded_as_given_and_decides_nothing() -> None:
-    """ADR-076 decision 2: the stress p-values go into the detail for later calculation; the verdict, its reasons
-    and the rule hash are the same with and without them, and a caller that gives none keeps the old detail."""
+def test_stressed_p_is_recorded_as_given_and_only_the_lag_stresses_are_judged_by_it() -> None:
+    """ADR-076: the stress p-values go into the detail as given (decision 2). Since addendum 2 (option B) a lag
+    stress must also reject H0 at alpha / k; a cost stress is still judged by its sign alone."""
     rng = np.random.default_rng(5)
     strong = 0.01 + 0.01 * rng.standard_normal(700)
     rule = DecisionRule(bootstrap_reps=400)
     ok = {"cost x2": 0.5, "cost x3": 0.3, "lag+1": 0.6, "lagx2": 0.4}
-    ps: dict[str, float | None] = {"cost x2": 0.001, "cost x3": 0.9, "lag+1": None, "lagx2": 0.5}
+    ps: dict[str, float | None] = {"cost x2": 0.001, "cost x3": 0.9, **OK_P}
+    v = decide(strong, in_sample_sr=0.1, rule=rule, stressed_sr=ok, stressed_p=ps, **ACTIVE)
+    assert v.passed and v.reasons == ()  # cost x3 at p 0.9 decides nothing
+    assert v.detail["stressed_p"] == ps and v.detail["stressed_p"] is not ps  # a copy
     plain = decide(strong, in_sample_sr=0.1, rule=rule, stressed_sr=ok, **ACTIVE)
-    with_p = decide(strong, in_sample_sr=0.1, rule=rule, stressed_sr=ok, stressed_p=ps, **ACTIVE)
-    assert "stressed_p" not in plain.detail
-    assert with_p.detail["stressed_p"] == ps and with_p.detail["stressed_p"] is not ps  # a copy
-    assert (with_p.passed, with_p.reasons) == (plain.passed, plain.reasons) and with_p.passed
-    assert {k: v for k, v in with_p.detail.items() if k != "stressed_p"} == plain.detail
+    assert "stressed_p" not in plain.detail  # a caller that gives none keeps the detail's shape (and cannot pass)
+
+
+def test_a_lag_stress_must_reject_h0_as_the_base_test_does() -> None:
+    """ADR-076 addendum 2 (option B, user decision 2026-12-07): `p < alpha / k`, the comparison of `sr_test`. A
+    positive stress SR is no longer enough; a p that is missing, not finite or not below alpha / k fails."""
+    rng = np.random.default_rng(5)
+    strong = 0.01 + 0.01 * rng.standard_normal(700)
+    rule = DecisionRule(bootstrap_reps=400)
+    a = rule.alpha_per_query
+    ok = {"cost x2": 0.5, "cost x3": 0.3, "lag+1": 0.6, "lagx2": 0.4}
+
+    def run(ps: Mapping[str, float | None] | None, r: DecisionRule = rule) -> tuple[bool, tuple[str, ...]]:
+        v = decide(strong, in_sample_sr=0.1, rule=r, stressed_sr=ok, stressed_p=ps, **ACTIVE)
+        return v.passed, v.reasons
+
+    assert run({"lag+1": math.nextafter(a, 0.0), "lagx2": 0.0005}) == (True, ())  # just below: passes
+    assert run({"lag+1": a, "lagx2": 0.0005}) == (  # equal is not below
+        False,
+        (f"stress lag+1: SR not significant at alpha/k={a:.5f} (p={a:.4f})",),
+    )
+    passed, reasons = run({"lag+1": 0.0005, "lagx2": 0.29})
+    assert not passed and reasons == (f"stress lagx2: SR not significant at alpha/k={a:.5f} (p=0.2900)",)
+    # review: the brain reads validator reasons by their words; a batch failing only here is a lag-stress failure
+    from quant_research.brain.failure_types import ExtraEvidence, classify_batch
+
+    evidence = ExtraEvidence(validator_reasons=reasons, validated=False)
+    found = classify_batch("candidate", {}, evidence, direction_share_min=0.5)
+    assert [f.fine for f in found] == ["validator_lag_stress"]
+    for missing in ({"lag+1": 0.0005}, {"lag+1": 0.0005, "lagx2": None}, {"lag+1": 0.0005, "lagx2": math.nan}, None):
+        passed, reasons = run(missing)
+        assert not passed and any(r.startswith("stress lagx2: SR not significant") for r in reasons), missing
+    assert len(run(None)[1]) == 2  # no p at all: both lag stresses fail, each named once
+    # a stress whose SR is not positive keeps the reason it always had, once
+    weak = {**ok, "lag+1": -0.03}
+    v = decide(strong, 0.1, rule, stressed_sr=weak, stressed_p={"lag+1": 0.78, "lagx2": 0.0005}, **ACTIVE)
+    assert v.reasons == ("stress lag+1: SR not maintained (-0.03)",)
+    sign_only = DecisionRule(bootstrap_reps=400, lag_stress_h0=False)  # the rule of ADR-042, for comparisons
+    assert run(None, sign_only) == (True, ()) and sign_only.hash() != rule.hash()
+
+
+def test_the_rule_hash_names_the_strengthened_lag_stress() -> None:
+    rule = DecisionRule()
+    assert rule.lag_stress_h0 is True and rule.stress_version == 3
+    assert rule.hash() != OLD_RULE_HASH  # the validator's registered rule changed (ADR-076 addendum 2)
+    with pytest.raises(ValueError, match="stress_version"):
+        DecisionRule(stress_version=2)
 
 
 def test_shrinkage_floor_and_stress_gates_are_each_sufficient_to_fail() -> None:
@@ -87,14 +136,15 @@ def test_shrinkage_floor_and_stress_gates_are_each_sufficient_to_fail() -> None:
     rule = DecisionRule(bootstrap_reps=400)
     sr = sharpe(strong)
     ok = {"cost x2": 0.5, "cost x3": 0.3, "lag+1": 0.6, "lagx2": 0.4}
-    assert decide(strong, in_sample_sr=sr / rule.c + 0.01, rule=rule, stressed_sr=ok, **ACTIVE).passed is False  # floor
+    floor = decide(strong, in_sample_sr=sr / rule.c + 0.01, rule=rule, stressed_sr=ok, stressed_p=OK_P, **ACTIVE)
+    assert floor.passed is False and len(floor.reasons) == 1  # the shrinkage floor alone
     missing_lag = {k: v for k, v in ok.items() if k != "lagx2"}
-    v = decide(strong, in_sample_sr=sr, rule=rule, stressed_sr=missing_lag, **ACTIVE)
+    v = decide(strong, in_sample_sr=sr, rule=rule, stressed_sr=missing_lag, stressed_p=OK_P, **ACTIVE)
     assert not v.passed and v.reasons == ("stress lagx2: SR not maintained (None)",)
     negative_cost = {**ok, "cost x3": -0.1}
-    assert not decide(strong, in_sample_sr=sr, rule=rule, stressed_sr=negative_cost, **ACTIVE).passed
+    assert not decide(strong, in_sample_sr=sr, rule=rule, stressed_sr=negative_cost, stressed_p=OK_P, **ACTIVE).passed
     lenient = DecisionRule(bootstrap_reps=400, fail_on_cost_stress=False)
-    assert decide(strong, in_sample_sr=sr, rule=lenient, stressed_sr=negative_cost, **ACTIVE).passed
+    assert decide(strong, in_sample_sr=sr, rule=lenient, stressed_sr=negative_cost, stressed_p=OK_P, **ACTIVE).passed
 
 
 def test_null_rejection_rate_matches_alpha() -> None:
@@ -180,7 +230,7 @@ def test_false_positive_rate_on_null_pnl_stays_near_alpha(kind: str) -> None:
                 x[i] = 0.3 * x[i - 1] + e[i]
         else:
             x = np.where(rng.random(n) < 0.5, 0.01 * rng.standard_normal(n), 0.0)
-        v = decide(x, 0.0, rule, stressed_sr=OK_STRESS, **ACTIVE)
+        v = decide(x, 0.0, rule, stressed_sr=OK_STRESS, stressed_p=OK_P, **ACTIVE)
         hits += int(v.passed)
     rate = hits / sims
     tolerance = 2.5 * math.sqrt(0.05 * 0.95 / sims)  # sampling error of the estimate (~0.027)

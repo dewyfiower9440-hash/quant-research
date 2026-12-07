@@ -96,8 +96,11 @@ def m4b_report(
     harness variant, and the four must be what their names say (neutral without / with the switch, bootstrap with /
     without it): a wrong file would judge another comparison. Every row is checked (`m4b_row_problem`: no trial
     row, m1a, the registered v2 settings hash, seed, cost table and S1 budget, the named source and switch); one
-    row that differs, a batch written twice or one outside the design refuses the judgment."""
+    row that differs, a batch written twice or one outside the design refuses the judgment. The hash is the one
+    the M4b runs were registered and measured under (`M4B_SETTINGS_DIGEST`), not the current one: the settings hash
+    changed with the validator rule (ADR-076 addendum 2) after those rows were written."""
     from quant_research.validator.funnel_power import (
+        M4B_SETTINGS_DIGEST,
         V2_COST,
         V2_SEEDS,
         m4b_judgment,
@@ -108,7 +111,7 @@ def m4b_report(
 
     if off is None or on is None or on_boot is None:
         raise SystemExit("--m4b-report needs --off-state, --on-state and --on-boot-state (--off-boot-state optional)")
-    digest = settings_digest(v2=True)
+    digest = M4B_SETTINGS_DIGEST
 
     def rows_of(path: Path, source: str, switch: str | None) -> list[dict[str, object]]:
         if not path.exists():
@@ -240,7 +243,14 @@ def main() -> int:
     ap.add_argument(
         "--m2-tolerance",
         default=None,
-        help="recovery drop,false-candidate rise,failed share,defect reach share (registered before the baseline M2)",
+        help="--trial only: recovery drop,false-candidate rise,failed share,defect reach share in place of the "
+        "registered tolerance (ADR-076 addendum 2)",
+    )
+    ap.add_argument(
+        "--overfit-x2",
+        action="store_true",
+        help="M2 only (ADR-076 addendum 2): the overfit case's replications doubled once, after a run in which "
+        "none of them reached the validator",
     )
     ap.add_argument(
         "--lookahead-x2",
@@ -251,6 +261,10 @@ def main() -> int:
     a = ap.parse_args()
     if a.lookahead_x2 and a.m2 is None:
         ap.error("--lookahead-x2 extends an M2 run: add --m2")
+    if a.overfit_x2 and a.m2 is None:
+        ap.error("--overfit-x2 extends an M2 run: add --m2")
+    if a.m2_tolerance is not None and not a.trial:
+        ap.error("--m2-tolerance is for --trial: a registered M2 is compared under the registered tolerance")
     if a.probe is not None and a.repeat:
         ap.error("--probe and --repeat are different measurements")
     if (a.probe is not None or a.repeat) and (a.m2 is not None or a.funnel is not None or a.m1 is None):
@@ -358,6 +372,7 @@ def main() -> int:
         M1_REPS,
         M1_SPACE_VERSION,
         M2_SEED,
+        M2_TOLERANCE,
         M4B_REPS,
         MODEL_CELLS,
         NULL_REPS_REMEASURE,
@@ -406,6 +421,8 @@ def main() -> int:
         null_conditions,
         oracle_passes,
         oracle_tail,
+        overfit_doubled_in,
+        overfit_x2_problem,
         paired_conditions,
         paired_null_conditions,
         paired_report_problems,
@@ -465,11 +482,12 @@ def main() -> int:
     state_path = a.state or root / "run" / "funnel-power.jsonl"
     setup_path = a.setup or state_path.with_suffix(".setup.json")
     rows = read_rows(state_path)
-    # the calibration feedback of an M2 run: both or neither (no default tolerance exists)
-    if (a.m2_baseline is None) != (a.m2_tolerance is None) or (a.m2_baseline is not None and a.m2 is None):
-        raise SystemExit("--m2-baseline and --m2-tolerance go together, with --m2")
+    # the calibration feedback of an M2 run: a baseline, compared under the registered tolerance (ADR-076 addendum
+    # 2); a trial may name another one
+    if (a.m2_baseline is None and a.m2_tolerance is not None) or (a.m2_baseline is not None and a.m2 is None):
+        raise SystemExit("--m2-tolerance needs --m2-baseline, and --m2-baseline goes with --m2")
     baseline_rows = None if a.m2_baseline is None else read_rows(a.m2_baseline)
-    m2_tolerance = None
+    m2_tolerance = None if a.m2_baseline is None else M2_TOLERANCE
     if a.m2_tolerance is not None:
         try:
             m2_tolerance = Tolerance(*(float(x) for x in str(a.m2_tolerance).split(",")))
@@ -1178,10 +1196,18 @@ def main() -> int:
             if refused is not None:
                 raise SystemExit(f"--lookahead-x2: {refused}")
         doubled = a.lookahead_x2 or lookahead_doubled_in(rows, m2set.cases)  # a doubled run stays doubled
+        if a.overfit_x2:  # once, and only after the set ran without an overfit batch at the validator
+            try:
+                refused = overfit_x2_problem(rows, m2set.cases)
+            except ValueError as e:
+                raise SystemExit(f"--overfit-x2: {e}") from e
+            if refused is not None:
+                raise SystemExit(f"--overfit-x2: {refused}")
+        over_doubled = a.overfit_x2 or overfit_doubled_in(rows, m2set.cases)
         try:
             for case in m2set.cases:
                 strength = 0.0 if case.alpha == "none" else strengths[f"{case.alpha}:{case.z:g}"]
-                for rep in range(m2_reps(case, lookahead_doubled=doubled)):
+                for rep in range(m2_reps(case, lookahead_doubled=doubled, overfit_doubled=over_doubled)):
                     out_of_budget = a.max_batches is not None and ran >= a.max_batches
                     if (case.id, rep) in m2_done or out_of_budget or time.monotonic() > deadline:
                         continue
@@ -1302,7 +1328,13 @@ def main() -> int:
         line["m2_missing"] = sum(
             1
             for c in m2set.cases
-            for rep in range(m2_reps(c, lookahead_doubled=lookahead_doubled_in(rows, m2set.cases)))
+            for rep in range(
+                m2_reps(
+                    c,
+                    lookahead_doubled=lookahead_doubled_in(rows, m2set.cases),
+                    overfit_doubled=overfit_doubled_in(rows, m2set.cases),
+                )
+            )
             if (c.id, rep) not in have
         )
         if kind == "m2" and line["m2_missing"] == 0:  # the whole registered set: its report (a trial writes none)

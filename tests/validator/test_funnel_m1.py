@@ -367,13 +367,34 @@ def test_the_registered_m1_settings_still_hash_to_the_adr_value() -> None:
     assert tool["digest"]() == M1_SETTINGS_SHA256
 
 
+def test_the_rows_code_sha_is_the_commit_git_names() -> None:
+    """ADR-067 addendum 2: the measuring tool asks git itself for the rows' `code_sha`, so the value is HEAD in a
+    plain clone and in a linked work tree alike (the file reading of `capture.run.git_sha` is not on this path)."""
+    import runpy
+    import shutil
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
+    git = shutil.which("git")
+    assert git is not None
+    head = subprocess.run(  # noqa: S603 - a fixed git command on this checkout
+        [git, "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=30
+    ).stdout.strip()
+    tool = runpy.run_path(str(repo / "tools" / "measure_funnel_power.py"))
+    assert tool["code_sha"](repo).removesuffix("+dirty") == head and len(head) == 40
+
+
 # registered 2026-12-06 (addendum 2). It replaces abb55d3b…0543 of the same day, before any registered v2 run: the
 # probe seed 61 -> 64 (3 replications of 61 had been looked at in a trial), and the M4b judgment was added
 # (5a44b345…db67). Replaced again the same day after M4-0 on seed 62 failed by chance (ADR-071 addendum): the M4 seed
 # 62 -> 65 and the one-re-run rule (6bc34831…f971). Replaced once more after seed 65 failed too (ADR-071 addendum 4,
 # harness v2.1, a rule changed after the results): 4,000 draws and the 99 % interval inside +-0.2, the M4 seed 66,
-# strengths fitted on 32 markets with a recorded calibration check
-M1_SETTINGS_V2_SHA256 = "e4cade98532c95955da420f8d5e53437ad1e83e5af2e233bff75e33770ff0241"
+# strengths fitted on 32 markets with a recorded calibration check (e4cade98…0241: M4-0, the M2 re-run of seed 63 and
+# the M4b files were measured under it and stay judged under it, `M4B_SETTINGS_DIGEST`). Replaced 2026-12-07 (ADR-076
+# addendum 2): the validator applies option B (a lag stress must reject H0, another rule hash), the M2 after that
+# change runs on seed 67, the overfit case may be doubled once, and the M2 tolerance is registered
+M1_SETTINGS_V2_SHA256 = "fa42d9e1e39a35f0d02d270c0eb04820b4f0889e6e0bad3f1d56474058fef657"
+VALIDATOR_RULE_SHA256 = "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f"  # ADR-076 addendum 2
 
 
 def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
@@ -411,7 +432,7 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
     assert adoption["null_max"]["candidates"] == 3 and adoption["null_max"]["final"] == 1
     assert adoption["noninferiority"]["margin"] == 0.05 and adoption["proxy_rank_correlation"]["min"] == 0.5
     assert v2["probe"]["reps"] == 444 and v2["lag_rule"]["tie"] == 0.02
-    assert v2["seeds"] == {"m4": 66, "m2": 63, "probe": 64}
+    assert v2["seeds"] == {"m4": 66, "m2": 67, "probe": 64}
     assert v2["cost"] == {"calibration": "cost-cal-v1:ecb38effb8f1", "s1": "calibrated"}
     assert v2["closing"]["max_undetermined_share"] == 0.3 and v2["closing"]["min_power"] == 0.8
     rep = v2["closing"]["repetition"]
@@ -423,7 +444,28 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
     assert v2["probe"]["point"]["struct"]["sizing"] == "equal_capped"
     assert v2["probe"]["overlap_priority"] == "above_zero" and v2["probe"]["margin"] == 0.2
     assert v2["lag_rule"]["no_leaked_candidate"] == {"extend_lookahead_reps_once": 2, "then": "B"}
-    assert "tolerance" in v2["m2_feedback"] and "baseline" in v2["m2_feedback"]  # a rule, no number yet
+    # ADR-076 addendum 2 (2026-12-07): option B applied, with the comparison of the base test
+    from quant_research.validator.verdict import DecisionRule
+
+    assert v2["lag_rule"]["applied"] == {
+        "option": "B",
+        "lag_stress_h0": True,
+        "stress_version": 3,
+        "compare": "p < alpha/k",
+        "alpha_per_query": 0.0025,
+        "rule_hash": VALIDATOR_RULE_SHA256,
+    }
+    assert DecisionRule().hash() == VALIDATOR_RULE_SHA256  # the validator's registered rule
+    feedback = v2["m2_feedback"]
+    assert feedback["seed_history"] == {"rerun_v21": 63} and "baseline" in feedback
+    assert feedback["tolerance"] == {
+        "max_recovery_drop": 0.10,
+        "max_false_candidate_rise": 0.05,
+        "max_failed_share": 0.10,
+        "min_defect_candidate_share": 0.0,
+    }
+    assert feedback["validity"]["no_overfit_at_validator"] == {"extend_overfit_reps_once": 2, "then": "unconfirmed"}
+    assert feedback["validity"]["missed_defect"] == "invalid"
     assert tool["unregistered_v2"]() == []
     assert tool["digest_v2"]() == M1_SETTINGS_V2_SHA256
     assert tool["digest"]() == M1_SETTINGS_SHA256  # registering v2 changed nothing of v1
@@ -431,7 +473,8 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
 
 def test_only_the_registered_v2_runs_go_without_trial() -> None:
     """The registered harness v2 runs: the D4-1 cost table, the registered base span, seed 66 (M4; 62 and 65 failed
-    M4-0 under the old rule), 63 (the M2 re-run), 64 with 444 replications (the probe)."""
+    M4-0 under the old rule), 67 (the M2 after the validator change; 63 was the re-run that chose option B), 64
+    with 444 replications (the probe)."""
     from quant_research.validator.funnel_power import v2_registered_problem
 
     def problem(**over: object) -> str | None:
@@ -455,7 +498,8 @@ def test_only_the_registered_v2_runs_go_without_trial() -> None:
         )
 
     assert problem() is None and problem(source="bootstrap") is None
-    assert problem(m2=True, seed=63) is None and problem(probe=True, seed=64) is None
+    assert problem(m2=True, seed=67) is None and problem(probe=True, seed=64) is None
+    assert problem(m2=True, seed=63) is not None  # the finished re-run: history, never run again as registered
     assert problem(probe=True, seed=64, reps=444) is None
     for bad in (
         {"cost": "prior"},
