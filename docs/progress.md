@@ -956,6 +956,9 @@
 ## v31amend1 (2026-12-07): v3.1 개정 1 반영
 - `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md` 끝에 "개정 1 (2026-12-07)"을 붙였다(초안 `working/2026-12-07-v31-amendment-1.md`, 계획 `docs/plans/2026-12-07-v31amend1.md`). 기준 숫자는 등록하지 않았고 "등록 필요" 항목은 열린 채로 뒀다. 초안의 숫자를 저장소 근거와 대조해 10곳을 고쳤다(목록은 개정 끝). §24 재묶기 절차에 대기 검증 요청 확인 명령(읽기 전용, `(0, 0)`이어야 진행)을 적었다. 코드 변경 없음, 로컬 게이트는 돌리지 않았다(문서만, 사용자 지시).
 
+## rebindrec (2026-12-07): 검증기 epoch 2 규칙 재묶기 기록
+- 사용자가 2026-12-07 05:39Z에 main `679d322`에서 운영 재묶기를 실행했다(대기 요청 0, used 0·제출 0·판정 0, 규칙 해시 `9755de81…` → `6f442c6d…`). 출력 JSON·백업 경로·SHA-256은 `docs/measurements/2026-12-07-validator-rule-rebind.md`. 백업의 SHA-256은 기록 시점에 다시 계산해 일치했다. 코드 변경 없음, 로컬 게이트는 돌리지 않았다(문서만, 사용자 지시). 다음: M2 재확인(씨앗 67) → 탐침(씨앗 64).
+
 ## t5impl (2026-12-07): ADR-073 구현(T5 재료 사전 점검 경로와 조합 제출 관문) — **구현 끝, 브랜치 `t5impl`(main 반영은 사용자 지시 대기)**
 - 계획 `docs/plans/2026-12-07-t5impl.md`(작업 트리 `C:/dev/auto/code-t5`). 결정과 위험은 `docs/decisions.md` 끝의 "ADR-073 구현 메모", 실행 절차는 `docs/operations.md` §25.
 - 한 것: 결합기 3개(`search/combine.py`), 조합을 하나의 `StrategySpec`으로(계열 `t5`, `components`·`combiner`), 복합 평가(`backtest/composite.py`, `run.py`의 `simulate`), 검증기 holdout 데이터셋의 spec 기준 선택, 이웃 계산(`strategy/space.py`), 사전 점검 본체와 보고(`search/precheck.py`), 도구(`tools/precheck_ingredients.py`), 실패 유형 4개, 장부의 `combination` 범위, 사전 점검 trial의 prior N 합산(`campaign_runner.pooled_n`, `tools/run_campaign.py`), 예시 목록(`docs/examples/`).
@@ -965,7 +968,7 @@
 - 커밋(브랜치 `t5impl`, main `679d322` 기준): `7f9124a` 결합기, `b450178` 복합 spec·이웃, `514d49b` 복합 평가·검증기 경로, `ba79a01` 사전 점검·도구·실패 유형·prior N, `2f76a35` 문서.
 - 검증: 로컬 게이트 `-n 2`(같은 PC에서 M2 재확인 측정 실행 중, 사용자 지시) 2206 passed in 401.26s, 95.34%. CI run 47773293046(push, `2f76a35`) success: 선언 게이트 `-n 4` 2206 passed in 118.03s, 95.23%. 선언된 `-n 4` 게이트는 로컬에서 돌리지 않았다.
 - 리뷰: code-reviewer 3회(전체, 수정 부분, 마지막 수정), security-auditor 1회. 고친 것은 구현 메모의 "리뷰 뒤 고친 것". 고치지 않고 남긴 낮은 등급 1건: `run_registered`가 기록 확인과 이전 N 계산을 `research.lock`을 잡기 전에 한다(다른 연구 프로세스가 그 사이에 끝나면 낡은 상태로 진행). 등록 목록을 처음 넣는 과제에서 잠금을 앞으로 옮긴다. 도구 docstring의 exit 3 목록에 "기록이 이미 있음"이 빠져 있다.
-- main이 이 브랜치를 만든 뒤 두 커밋 앞서갔다(`dc65da8`, `c18d0aa`: `docs/measurements`의 재묶기 기록). 겹치는 파일은 없다.
+- main이 이 브랜치를 만든 뒤 두 커밋 앞서갔고(`dc65da8`, `c18d0aa`: 재묶기 기록), 2026-12-07에 main을 이 브랜치에 병합했다. `docs/progress.md` 끝의 덧붙임이 충돌해(`dc65da8`의 rebindrec 항목과 이 항목) 두 항목을 시간순으로 모두 남겼다. 앞서 적은 "겹치는 파일은 없다"는 틀렸다.
 
 ## adr076c4 (2026-12-07): ADR-076 lag 스트레스를 C4(0.25)로, 감사 권고 정정 보강 — **구현 중, 브랜치 `adr076c4`(t5impl 위, main 반영은 사용자 지시 대기)**
 - 계획 `docs/plans/2026-12-07-adr076c4.md`(작업 트리 `C:/dev/auto/code-v76`). 결정은 `docs/decisions.md` ADR-076 보강 3과 "ADR-070~078 정정 보강 (2026-12-07)", 기록은 `docs/measurements/2026-12-07-adr076c4-selection.md`, 실행 절차는 `docs/operations.md` §24 끝.
@@ -973,3 +976,4 @@
 - 결과를 본 뒤의 변경이다(사전 고정 절차의 결과는 C3(0.25), 사용자가 더 엄격한 C4(0.25)를 고름). 귀무로는 가를 수 없었고 확인 자료에 ridge 셀이 없다.
 - 리뷰(2026-12-07): code-reviewer "fix first"(코드 결함 없음; §24의 `--ff-only t5impl`이 main 기준으로 실패, test-results 테스트 수, 이름표 하드코딩), security-auditor PASS(low 3: `store.rebind_rule` docstring, 보고서 이름표, §24에 재묶기 전 검증기 거부 안내). 모두 고쳤다. 범위 확대(사용자 결정): `validator/store.py` docstring, `lag_option_pass`의 B 비교를 `p < α/k`로(2,000회에서 수치 같음, 테스트).
 - 병합 계획(사용자 결정 (가), 2026-12-07): 사용자가 "main에 t5impl 반영 완료"를 알리면 main을 이 브랜치에 병합(progress.md는 양쪽 다 살림) → 게이트 → 커밋 → push. 그 뒤 사용자는 `git merge --ff-only adr076c4` 한 번으로 반영한다.
+- 병합(2026-12-07): main `8afdb5f`(t5impl 반영, 재묶기 기록 `dc65da8`·`c18d0aa` 포함)를 이 브랜치에 병합했다. `docs/progress.md` 충돌은 t5impl 항목의 마지막 줄(main 쪽이 고친 문장)을 main 것으로 두고 이 항목을 그 뒤에 남겼다.
