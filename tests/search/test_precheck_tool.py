@@ -204,3 +204,59 @@ def test_a_registered_pre_check_that_has_its_record_is_final(
     assert main(["--list", str(path)]) == 3
     assert "already ran" in refusal(capsys)
     assert json.loads(record_path.read_text(encoding="utf-8")) == record  # untouched
+
+
+# --- t5fix1: the records and the prior N are read under the research lock ---
+
+
+def _registered_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    body = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    body["cost_calibration"] = "cost-cal-v1:000000000000"
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    registered(monkeypatch, path)
+    run_dir = tmp_path / "data" / "run"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    return path, run_dir
+
+
+def test_a_held_research_lock_refuses_before_any_record_or_prior_n_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review (t5impl, low): the record check and the prior N were read before the lock, so a campaign or another
+    pre-check finishing in between was not counted. Now nothing is read while another process holds the lock."""
+    from quant_research.capture.lock import InstanceLock
+
+    path, run_dir = _registered_example(tmp_path, monkeypatch)
+    (run_dir / "precheck-broken.json").write_text("{", encoding="utf-8")  # would be exit 1 if it were read
+    (run_dir / "campaign-c9.json").write_text("{", encoding="utf-8")
+    with InstanceLock(run_dir / "research.lock"):
+        assert main(["--list", str(path)]) == 2
+    assert "research.lock" in refusal(capsys)
+    assert main(["--list", str(path)]) == 1  # without the lock the broken record is read and refused
+    assert "unreadable pre-check file" in refusal(capsys)
+
+
+def test_the_lock_is_released_when_opening_a_database_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from quant_research.capture.lock import InstanceLock
+    from quant_research.catalog import store as catalog_store
+    from quant_research.validator import process
+
+    path, run_dir = _registered_example(tmp_path, monkeypatch)
+
+    def no_table(_root: Path, _name: str) -> None:
+        return None
+
+    monkeypatch.setattr(process, "load_validator_calibration", no_table)
+
+    def broken(_path: Path) -> object:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(catalog_store.Catalog, "open", staticmethod(broken))
+    with pytest.raises(OSError, match="disk gone"):
+        main(["--list", str(path)])
+    with InstanceLock(run_dir / "research.lock"):  # free again: the failed run let it go
+        pass

@@ -195,17 +195,40 @@ def unready(root: Path) -> frozenset[str]:
 
 
 def run_registered(plist: PrecheckList, sha: str) -> int:
+    from quant_research.capture.lock import AlreadyRunningError, InstanceLock
+    from quant_research.config import load_settings
+    from quant_research.search.precheck import missing_predictions
+
+    if missing := missing_predictions(plist):  # ADR-075: the predictions exist before the first result
+        return refuse(f"a registered run needs its predictions: {', '.join(missing)}")
+    if not plist.cost_calibration:
+        return refuse("a registered run needs the cost calibration table (ADR-073 decision 2b, ADR-077)")
+    root = load_settings().data_root
+    run_dir = root / "run"
+    # One research process at a time (the campaign's lock). The records, the prior N and the data state are read
+    # under it (t5fix1): a campaign or another pre-check that finishes in between is then counted.
+    lock = InstanceLock(run_dir / "research.lock")
+    try:
+        lock.__enter__()
+    except AlreadyRunningError as e:
+        return refuse(f"another research process holds run/research.lock: {e}", 2)
+    try:  # from here on every exit, an exception included, releases the lock
+        return _run_locked(plist, sha, root, run_dir)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int:
+    """`run_registered` under the research lock."""
     from quant_research.backtest.panel import PanelConfig
     from quant_research.backtest.panel_store import PanelStore, Window, load_universe_panel
     from quant_research.brain.absence_ledger import Versions, record_exhausted
     from quant_research.brain.absence_ledger import load as load_ledger
     from quant_research.brain.absence_ledger import save as save_ledger
     from quant_research.brain.decisions import ExhaustRule, area_state
-    from quant_research.capture.lock import AlreadyRunningError, InstanceLock
     from quant_research.capture.run import git_sha, repo_root
     from quant_research.catalog.store import Catalog
     from quant_research.catalog.universe_load import PIT_RULE
-    from quant_research.config import load_settings
     from quant_research.data.access import PointInTime, SealViolationError
     from quant_research.research.ledger import TrialLedger
     from quant_research.research.store import ResearchStore
@@ -216,7 +239,6 @@ def run_registered(plist: PrecheckList, sha: str) -> int:
         PrecheckError,
         area_evidence,
         load_states,
-        missing_predictions,
         prior_precheck_trials,
         run_precheck,
     )
@@ -225,12 +247,6 @@ def run_registered(plist: PrecheckList, sha: str) -> int:
     from quant_research.validator.process import load_validator_calibration
     from quant_research.validator.store import ValidatorError
 
-    if missing := missing_predictions(plist):  # ADR-075: the predictions exist before the first result
-        return refuse(f"a registered run needs its predictions: {', '.join(missing)}")
-    if not plist.cost_calibration:
-        return refuse("a registered run needs the cost calibration table (ADR-073 decision 2b, ADR-077)")
-    root = load_settings().data_root
-    run_dir = root / "run"
     try:
         states = load_states(run_dir)
     except PrecheckError as e:
@@ -259,12 +275,12 @@ def run_registered(plist: PrecheckList, sha: str) -> int:
     split_rule = SplitRule.of(plist.space_version)
     windows = {w: Window(month_ns(*lo), month_ns(*hi)) for w, (lo, hi) in WINDOWS.items()}
     bounds = {w: split_bounds(window, rule=split_rule)[1:] for w, window in windows.items()}
-    try:  # one research process at a time (the campaign's lock)
-        lock = InstanceLock(run_dir / "research.lock").__enter__()
-    except AlreadyRunningError as e:
-        return refuse(f"another research process holds run/research.lock: {e}", 2)
     catalog = Catalog.open(root / "meta" / "catalog.db")
-    research = ResearchStore.open(root / "meta" / "research.db")
+    try:
+        research = ResearchStore.open(root / "meta" / "research.db")
+    except BaseException:
+        catalog.close()
+        raise
     try:
         ledger = TrialLedger(research, env_id=ENV_ID, code_sha=git_sha(repo_root()))
         pit = PointInTime(catalog)  # the research role: a span that touches a holdout raises SealViolationError
@@ -327,7 +343,6 @@ def run_registered(plist: PrecheckList, sha: str) -> int:
     finally:
         research.close()
         catalog.close()
-        lock.__exit__(None, None, None)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
