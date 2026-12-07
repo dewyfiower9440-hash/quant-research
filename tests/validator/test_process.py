@@ -303,9 +303,10 @@ def test_the_rule_hash_identifies_the_stress_definition() -> None:
     """Re-review 3: lagx2 changed meaning but the rule hash did not; the hash must name the stress definition."""
     from dataclasses import asdict
 
-    assert DecisionRule().stress_version == 3 and "stress_version" in asdict(DecisionRule())  # part of the hash
-    assert "lag_stress_h0" in asdict(DecisionRule())  # ADR-076 addendum 2: the strengthened lag stress, hashed too
-    for old in (1, 2):  # a version the code does not implement
+    assert DecisionRule().stress_version == 4 and "stress_version" in asdict(DecisionRule())  # part of the hash
+    # ADR-076 addendum 3 (C4(0.25)): the lag stress's level and retention are hashed too
+    assert {"lag_stress_alpha", "lag_retention"} <= set(asdict(DecisionRule()))
+    for old in (1, 2, 3):  # a version the code does not implement
         with pytest.raises(ValueError, match="stress_version"):
             DecisionRule(stress_version=old)
 

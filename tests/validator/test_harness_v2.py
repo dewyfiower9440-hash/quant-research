@@ -35,6 +35,7 @@ from quant_research.validator.funnel_power import (
     keep_feasible,
     lag_option_pass,
     lag_option_table,
+    lag_rule_survival,
     lookahead_doubled_in,
     lookahead_x2_problem,
     m2_regression_lines,
@@ -52,6 +53,7 @@ from quant_research.validator.funnel_power import (
     probe_finding,
     probe_summary,
     render_calibration_check,
+    render_lag_rule_survival,
     render_m2,
     render_m4b,
     repeat_cells,
@@ -334,14 +336,24 @@ def _m2(
 
 
 def test_the_lag_options_are_recomputed_from_the_recorded_stress_numbers() -> None:
-    """ADR-076 decision 3: A = both lag SRs >= c x SR_in (inclusive), B = both lag p <= alpha / k (inclusive)."""
+    """ADR-076 decision 3: A = both lag SRs >= c x SR_in (inclusive), B = both lag p < alpha / k (strict since
+    2026-12-07, the comparison of the validator; with 2,000 bootstrap draws the two comparisons agree, below)."""
 
     def passes(row: dict[str, object]) -> tuple[bool, bool, bool]:
         a = lag_option_pass(row, "A", alpha_per_query=ALPHA_K)
         b = lag_option_pass(row, "B", alpha_per_query=ALPHA_K)
         return a, b, lag_option_pass(row, "A+B", alpha_per_query=ALPHA_K)
 
-    assert passes(_m2("c", True, (0.08, 0.09), (0.0025, 0.001))) == (True, True, True)  # both at their bounds
+    assert passes(_m2("c", True, (0.08, 0.09), (0.0024988, 0.001))) == (True, True, True)  # A at its bound, B below
+    assert passes(_m2("c", True, (0.08, 0.09), (0.0025, 0.001))) == (True, False, False)  # p = alpha / k: not below
+    # a bootstrap p of `verdict.sr_test` is (count + 1) / (kept reps + 1); with all 2,000 registered reps kept no such
+    # value equals alpha / k, so "<" (now) and "<=" (ADR-076 addendum 2's words) agree. `sr_test` drops NaN reps
+    # (zero-variance resamples of sparse pnl): a smaller denominator (e.g. 399 kept, p = 1 / 400) can equal it, and
+    # then "<" is the validator's own answer (re-review 2026-12-07)
+    from quant_research.validator.verdict import DecisionRule
+
+    reps = DecisionRule().bootstrap_reps
+    assert reps == 2000 and all((j / (reps + 1) < ALPHA_K) == (j / (reps + 1) <= ALPHA_K) for j in range(1, reps + 2))
     assert passes(_m2("c", True, (0.0799, 0.09), (0.001, 0.001))) == (False, True, False)
     assert passes(_m2("c", True, (0.09, 0.09), (0.0026, 0.001))) == (True, False, False)
     assert passes(_m2("c", False, (0.5, 0.5), (0.0001, 0.0001))) == (False, False, False)  # current rule failed it
@@ -351,6 +363,48 @@ def test_the_lag_options_are_recomputed_from_the_recorded_stress_numbers() -> No
     assert passes(missing) == (False, False, False)
     with pytest.raises(ValueError, match="verdict_detail"):
         lag_option_pass({"validated": True}, "A", alpha_per_query=ALPHA_K)  # a v1 row cannot be recomputed
+
+
+def _judged(
+    lag: tuple[float, float], p: tuple[float, float], sr_h: float, reasons: list[str], **tag: object
+) -> dict[str, object]:
+    """A planted M2 row the validator judged, with the base holdout SR and the verdict's reasons."""
+    row = _m2("slow", not reasons, lag, p, **tag)
+    detail = cast(dict[str, object], row["verdict_detail"])
+    return row | {"reasons": reasons, "verdict_detail": detail | {"sr_holdout": sr_h}}
+
+
+def test_the_lag_rule_survival_shows_what_each_rule_alone_drops() -> None:
+    """ADR-076 addendum 3: the M2 report counts, among the planted batches whose other conditions all held and that
+    the sign rule (OLD) passed, how many survive OLD / B (p < alpha / k) / C4(0.25) (p < 0.05 and SR_lag >= 0.25 x
+    SR_holdout), so the cost of the lag rule cannot hide."""
+    rows = [
+        _judged((0.10, 0.06), (0.01, 0.04), 0.16, []),  # OLD, C4; not B
+        _judged((0.05, -0.01), (0.01, 0.6), 0.16, ["stress lagx2: SR not maintained (-0.01)"]),  # not even OLD
+        _judged((0.12, 0.11), (0.001, 0.001), 0.20, []),  # all three
+        _judged((0.12, 0.11), (0.001, 0.001), 0.20, ["PSR 0.9 <= 1 - alpha/k (skew 0.10, kurtosis 3.00)"]),  # other
+        _judged((0.05, 0.05), (0.06, 0.01), 0.15, ["stress lag+1: SR not significant at alpha=0.05 (p=0.0600)"]),
+        _judged((0.03, 0.03), (0.001, 0.001), 0.20, []),  # OLD, B; keeps 0.15 < 0.25: not C4
+        _judged((0.2, 0.2), (0.001, 0.001), 0.3, [], defect="lookahead"),  # a defect: not counted here
+        _m2("slow", None, (0.0, 0.0), (0.5, 0.5)),  # never judged
+    ]
+    s = lag_rule_survival(rows, {"slow": ("slow_reversion", 120)}, alpha_per_query=ALPHA_K)
+    assert s.old_passes == 4
+    assert dict(s.survivors) == {"OLD": 4, "B": 2, "C4(0.25)": 2}
+    text = render_lag_rule_survival(s)
+    assert (
+        "| C4(0.25) | 2 | 2 | 0.500 |" in text and "| B | 2 | 2 | 0.500 |" in text and "| OLD | 4 | 0 | 1.000 |" in text
+    )
+    # the registered rule's name and words come from its numbers (security review L2)
+    from quant_research.validator.funnel_power import lag_rule_label, lag_rule_text
+    from quant_research.validator.verdict import DecisionRule
+
+    assert lag_rule_label(DecisionRule()) == "C4(0.25)"
+    assert lag_rule_text(DecisionRule()) == "C4(0.25) = 그리고 p < 0.05, SR_lag >= 0.25 x SR_h(등록 규칙)"
+    other = DecisionRule(lag_stress_alpha=None, lag_retention=0.5)
+    assert lag_rule_label(other) == "C4(0.5)" and "p 검사 없음" in lag_rule_text(other)
+    empty = lag_rule_survival([], {"slow": ("slow_reversion", 120)}, alpha_per_query=ALPHA_K)
+    assert empty.old_passes == 0 and "| OLD | 0 | 0 | - |" in render_lag_rule_survival(empty)
 
 
 def _table(leaked: list[dict[str, object]], rows: list[dict[str, object]]) -> LagOptionTable:
@@ -466,6 +520,11 @@ def test_the_m2_report_of_a_run_parses_its_rows_with_the_calibration_sets_own_su
     assert "| null | null | 1 | 0 | 0.000 | 0 | 0 |" in text
     assert "| look | defect | 1 | 1 | 1.000 | 0 | 0 |" in text  # the leak reached the validator and was caught
     assert "심은 알파 배치(분모): 2, 현 규칙 통과: 1" in text
+    # ADR-076 addendum 3: the lag-rule survival section (the fixture row has no holdout SR: C4 cannot keep it)
+    assert "## ADR-076 lag 규칙별 생존" in text and "| OLD | 1 | 0 | 1.000 |" in text
+    assert "- C4(0.25) = 그리고 p < 0.05, SR_lag >= 0.25 x SR_h(등록 규칙)" in text
+    assert "- 안 B의 기준: 스트레스 p < 0.0025(검증기와 같은 비교)" in text
+    assert "| C4(0.25) | 0 | 1 | 0.000 |" in text
     old = [row("slow", 0, True) | {"verdict_detail": None}]
     with pytest.raises(ValueError, match="verdict_detail"):
         m2_report(old, cases, title="M2 test", alpha_per_query=ALPHA_K)
@@ -686,8 +745,8 @@ def test_m2_validity_follows_the_registered_rule_for_a_defect_that_never_reaches
 
 
 def test_the_m2_recheck_is_registered_with_its_own_seed_and_tolerance() -> None:
-    """ADR-076 addendum 2: the M2 after the validator change runs on seed 67 (63 was the re-run that chose option
-    B), with the tolerance registered before its rows exist (user decision 2026-12-07)."""
+    """ADR-076 addendum 2 / 3: the M2 after the validator change runs on seed 68 (63 was the re-run that chose option
+    B, 67 the re-check under B), with the tolerance registered before its rows exist (user decision 2026-12-07)."""
     from quant_research.brain.calibration_set import Tolerance
     from quant_research.validator.funnel_power import (
         M2_SEED_HISTORY,
@@ -696,7 +755,9 @@ def test_the_m2_recheck_is_registered_with_its_own_seed_and_tolerance() -> None:
         v2_registered_problem,
     )
 
-    assert V2_SEEDS == {"m4": 66, "m2": 67, "probe": 64} and M2_SEED_HISTORY == {"rerun_v21": 63}
+    # ADR-076 addendum 3: the M2 after the change to C4(0.25) runs on seed 68; 67 (the re-check under B) is history
+    assert V2_SEEDS == {"m4": 66, "m2": 68, "probe": 64}
+    assert M2_SEED_HISTORY == {"rerun_v21": 63, "recheck_b": 67}
     assert Tolerance(0.10, 0.05, 0.10, 0.0) == M2_TOLERANCE
 
     def problem(seed: int) -> str | None:
@@ -704,9 +765,10 @@ def test_the_m2_recheck_is_registered_with_its_own_seed_and_tolerance() -> None:
             m2=True, probe=False, source="neutral", cost=V2_COST, seed=seed, reps=None, base_window=False
         )
 
-    assert problem(67) is None
-    old = problem(63)
-    assert old is not None and "seed 63" in old  # the finished re-run is not a registered run any more
+    assert problem(68) is None
+    for done in (63, 67):  # the finished re-run and re-check are not registered runs any more
+        old = problem(done)
+        assert old is not None and f"seed {done}" in old
     # the M4b files were measured under the settings hash of 2026-12-06 and stay judged under it
     assert M4B_SETTINGS_DIGEST == "e4cade98532c95955da420f8d5e53437ad1e83e5af2e233bff75e33770ff0241"
 

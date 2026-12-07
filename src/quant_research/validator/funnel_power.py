@@ -1902,7 +1902,7 @@ def repetition_correlation(recovered: Sequence[Sequence[bool]]) -> RepetitionCor
 
 # ADR-074 decision 3 registered seed 61. Replaced by 64 (user decision 2026-12-06, addendum 2): the first 3
 # replications of seed 61 were looked at in a trial run before the registration, so a seed never used anywhere
-# (registered seeds 56..63, trials 9) takes its place, whatever those 3 values were.
+# (registered seeds then 56..63, trials 9; now 56..68) takes its place, whatever those 3 values were.
 PROBE_SEED = 64
 PROBE_REPS = 444
 PROBE_MARGIN = 0.2  # ADR-074 decision 4: the equivalence margin in z
@@ -1924,10 +1924,11 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 # 9.6 % of the time by chance, so the RULE was changed after the results (addendum 4, harness v2.1: 4,000 draws, the
 # 99 % interval inside +-0.2, stricter than the old rule against a bias of 0.2) and M4-0 runs once on seed 66. If
 # that fails the v2 source is fixed: no further seed, no further rule.
-# M4-0 / M4b / the repetition; the M2 after the validator change (ADR-076 addendum 2); the probe.
-# The M2 re-run that chose option B ran on 63 (2026-12-07, finished): it is history, not a registered run any more.
-V2_SEEDS = {"m4": 66, "m2": 67, "probe": PROBE_SEED}
-M2_SEED_HISTORY: dict[str, int] = {"rerun_v21": 63}
+# M4-0 / M4b / the repetition; the M2 after the validator change (ADR-076 addendum 3); the probe.
+# The M2 re-run that chose option B ran on 63, and the M2 re-check under option B on 67 (2026-12-07, both finished):
+# history, not registered runs any more. Registered seeds are 56..68.
+V2_SEEDS = {"m4": 66, "m2": 68, "probe": PROBE_SEED}
+M2_SEED_HISTORY: dict[str, int] = {"rerun_v21": 63, "recheck_b": 67}
 # The settings hash the M4-0, the M2 re-run and the M4b files were registered and measured under (2026-12-06,
 # harness v2.1, the validator rule of ADR-042). `--m4b-report` judges its rows against this value, whatever the
 # current hash is: the hash changed with the validator rule, the M4b measurement did not.
@@ -1956,8 +1957,9 @@ def v2_registered_problem(
     base_window: bool,
 ) -> str | None:
     """Why a harness v2 command line is not one of the registered runs (None: it is). Registered: the D4-1 cost
-    table; the registered base span; seed 66 for the M4 runs (strength 0, the switch pair, the repetition), 67 for
-    the M2 after the validator change, 64 and the registered 444 replications for the probe; the probe ignores
+    table; the registered base span; seed 66 for the M4 runs (strength 0, the switch pair, the repetition), 68 for
+    the M2 after the validator change (ADR-076 addendum 3), 64 and the registered 444 replications for the probe;
+    the probe ignores
     `--source` (it runs its four nulls), every other run names its null with `--source`. Anything else needs
     `--trial`."""
     problems: list[str] = []
@@ -2078,8 +2080,12 @@ LAG_TIE = 0.02  # ADR-076 decision 4 (3): within this loss difference the strict
 def lag_option_pass(row: Mapping[str, object], option: LagOption, *, alpha_per_query: float) -> bool:
     """Whether a batch the CURRENT rule passed (`validated` True) would still pass under an option of ADR-076
     decision 3, from the row's recorded verdict numbers. A: both lag stress SRs >= c x SR_in (the recorded floor);
-    B: both lag stresses reject H0 (p <= alpha / k). A missing stress number fails the option; a row without the
-    recorded verdict (a v1 row) cannot be recomputed and is refused."""
+    B: both lag stresses reject H0 (p < alpha / k, the comparison of `sr_test` and of the validator; ADR-076
+    addendum 2 recorded "p <= alpha / k". With 2,000 bootstrap draws and no draw dropped p is j / 2001 and never
+    equals 0.0025, so the two then agree; `sr_test` drops NaN draws (zero-variance resamples of sparse pnl), and a
+    smaller denominator can hit 0.0025 exactly, where "<" is the validator's answer. Changed 2026-12-07, adr076c4).
+    A missing stress number fails the option; a row without the recorded verdict (a v1 row) cannot be recomputed
+    and is refused."""
     if row.get("validated") is not True:
         return False
     detail = row.get("verdict_detail")
@@ -2102,7 +2108,7 @@ def lag_option_pass(row: Mapping[str, object], option: LagOption, *, alpha_per_q
         return all((sr := number(s, "sr")) is not None and sr >= float(floor) for s in LAG_STRESSES)
 
     def b_ok() -> bool:
-        return all((p := number(s, "p")) is not None and p <= alpha_per_query for s in LAG_STRESSES)
+        return all((p := number(s, "p")) is not None and p < alpha_per_query for s in LAG_STRESSES)
 
     if option == "A":
         return a_ok()
@@ -2161,6 +2167,87 @@ def lag_option_table(
         lookahead_reached=len(leaked),
         lookahead_caught=caught,
     )
+
+
+def lag_rule_label(rule: DecisionRule) -> str:
+    """The name of the registered lag rule in the M2 report, from the rule's own numbers (security review L2: a
+    hard-coded name would drift from the computation when a number changes): C4(r) of ADR-076 addendum 3."""
+    return f"C4({rule.lag_retention:g})"
+
+
+def lag_rule_text(rule: DecisionRule) -> str:
+    """What the registered lag rule asks of each lag stress, in the M2 report's words, from the rule's numbers."""
+    level = "p 검사 없음" if rule.lag_stress_alpha is None else f"p < {rule.lag_stress_alpha:g}"
+    return f"{lag_rule_label(rule)} = 그리고 {level}, SR_lag >= {rule.lag_retention:g} x SR_h(등록 규칙)"
+
+
+@dataclass(frozen=True, slots=True)
+class LagRuleSurvival:
+    """ADR-076 addendum 3: among the planted batches the validator judged whose other conditions all held and that
+    the sign rule passed (`old_passes`), how many each lag rule keeps. OLD = both lag SRs > 0 (ADR-042); B = and
+    both p < alpha / k (addendum 2); C4(0.25) = and both p < `DecisionRule().lag_stress_alpha` and SR_lag >=
+    `lag_retention` x the holdout SR (addendum 3, the registered rule)."""
+
+    old_passes: int
+    survivors: Mapping[str, int]
+
+
+def _stress_number(cells: Mapping[str, object], name: str, key: str) -> float | None:
+    """One recorded stress number (`verdict_detail.stress[name][key]`), None when missing or not a number."""
+    cell = cells.get(name)
+    v = cast(Mapping[str, object], cell).get(key) if isinstance(cell, Mapping) else None
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+def lag_rule_survival(
+    rows: Sequence[Mapping[str, object]],
+    planted: Mapping[str, tuple[str, int]],
+    *,
+    alpha_per_query: float,
+) -> LagRuleSurvival:
+    """From the rows' recorded verdict numbers and reasons (a reason starting "stress lag" is the lag rule's; any
+    other reason means a condition outside the lag rule failed and the batch is not counted)."""
+    rule = DecisionRule()
+    registered = lag_rule_label(rule)
+    old = 0
+    kept: dict[str, int] = dict.fromkeys(("OLD", "B", registered), 0)
+    for r in rows:
+        if r.get("defect") is not None or str(r.get("case")) not in planted or r.get("validated") is None:
+            continue
+        reasons = r.get("reasons")
+        listed = [str(x) for x in cast(Sequence[object], reasons)] if isinstance(reasons, list | tuple) else []
+        if any(not x.startswith("stress lag") for x in listed):
+            continue
+        detail = r.get("verdict_detail")
+        if not isinstance(detail, Mapping):
+            raise ValueError("a judged row without verdict_detail (recorded before ADR-076 decision 2)")
+        d = cast(Mapping[str, object], detail)
+        stress = d.get("stress")
+        empty: Mapping[str, object] = {}
+        cells = cast(Mapping[str, object], stress) if isinstance(stress, Mapping) else empty
+        base = d.get("sr_holdout")
+        srs = [_stress_number(cells, s, "sr") for s in LAG_STRESSES]
+        ps = [_stress_number(cells, s, "p") for s in LAG_STRESSES]
+        if not all(sr is not None and sr > 0 for sr in srs):
+            continue
+        old += 1
+        kept["OLD"] += 1
+        kept["B"] += all(p is not None and p < alpha_per_query for p in ps)
+        level, share = rule.lag_stress_alpha, rule.lag_retention
+        significant = level is None or all(p is not None and p < level for p in ps)
+        h = float(base) if isinstance(base, int | float) and not isinstance(base, bool) else math.nan
+        retained = share == 0 or (math.isfinite(h) and h > 0 and all(sr is not None and sr >= share * h for sr in srs))
+        kept[registered] += significant and retained
+    return LagRuleSurvival(old_passes=old, survivors=kept)
+
+
+def render_lag_rule_survival(s: LagRuleSurvival) -> str:
+    """The table under the ADR-076 section of the M2 report."""
+    lines = ["| 규칙 | 생존 | 단독 탈락 | 생존 비율 |", "|---|---|---|---|"]
+    for name, kept in s.survivors.items():  # OLD, B, then the registered rule
+        rate = "-" if s.old_passes == 0 else f"{kept / s.old_passes:.3f}"
+        lines.append(f"| {name} | {kept} | {s.old_passes - kept} | {rate} |")
+    return "\n".join(lines)
 
 
 LagChoice = Literal["A", "B", "A+B", "stop", "extend_lookahead"]
@@ -2386,6 +2473,7 @@ def m2_report(
         alpha_per_query=alpha_per_query,
         lookahead_doubled=lookahead_doubled,
         validity=m2_validity(rows, cases),
+        survival=lag_rule_survival(rows, planted, alpha_per_query=alpha_per_query),
     )
 
 
@@ -2425,10 +2513,12 @@ def render_m2(
     alpha_per_query: float,
     lookahead_doubled: bool = False,
     validity: M2Validity | None = None,
+    survival: LagRuleSurvival | None = None,
 ) -> str:
     """The M2 report. `cases`: (case id, kind, measured, hits, not reached, failed) per case, from
     `brain.calibration_set.summarize` (planted: validated; null: false candidates; defect: detected of the batches
-    that reached the validator). `validity`: the run's `m2_validity`, shown as a section of its own."""
+    that reached the validator). `validity`: the run's `m2_validity`, shown as a section of its own. `survival`
+    (ADR-076 addendum 3): what each lag rule alone drops of the planted batches, so its cost cannot hide."""
     lines = [f"# {title}", ""]
     if validity is not None:
         lines += ["## M2 유효 판정 (ADR-067 결정 6, ADR-076 보강 2)", ""]
@@ -2444,7 +2534,7 @@ def render_m2(
     choice, why = choose_lag_option(table, lookahead_doubled=lookahead_doubled)
     lines += ["", "## ADR-076 안 A·B (같은 행으로 계산, 판정 아님)", ""]
     lines += [f"- 심은 알파 배치(분모): {table.planted_batches}, 현 규칙 통과: {table.current_passes}"]
-    lines += [f"- 안 B의 기준: 스트레스 p ≤ {alpha_per_query:g}", ""]
+    lines += [f"- 안 B의 기준: 스트레스 p < {alpha_per_query:g}(검증기와 같은 비교)", ""]
     lines += ["| 안 | 통과 | 손실 | 현 통과 중 탈락 비율 | lookahead 잡음 / 후보 |", "|---|---|---|---|---|"]
     for o in ("A", "B", "A+B"):
         dropped = "-" if table.current_passes == 0 else f"{1 - table.passes[o] / table.current_passes:.3f}"
@@ -2463,6 +2553,12 @@ def render_m2(
         lines.append(f"| {alpha} | {n} | {c['current']} | {c['A']} | {c['B']} | {c['A+B']} | {loss_a} | {loss_b} |")
     lines += ["", f"- 등록된 선택 규칙(ADR-076 결정 4)의 결과: **{choice}** ({why})"]
     lines += ["- 이 표는 계산이다. 안의 선택과 검증기 적용은 result-verifier 재계산 뒤 별도 단계에서 한다."]
+    if survival is not None:
+        lines += ["", "## ADR-076 lag 규칙별 생존 (보강 3, 같은 행으로 계산)", ""]
+        lines += [f"- 대상: lag 밖의 조건을 모두 채우고 부호 규칙(OLD)을 통과한 심은 알파 배치 {survival.old_passes}개"]
+        lines += ["- OLD = 두 lag SR > 0, B = 그리고 p < alpha/k"]
+        lines += [f"- {lag_rule_text(DecisionRule())}"]
+        lines += ["", render_lag_rule_survival(survival)]
     return "\n".join(lines) + "\n"
 
 

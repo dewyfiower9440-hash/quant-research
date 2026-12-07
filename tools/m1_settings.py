@@ -152,9 +152,8 @@ def settings_v2() -> dict[str, object]:
     return {
         "v1": digest(),  # the M1 / M2 settings the v2 runs still read (cells, the calibration set)
         "harness": HARNESS_V2,
-        "seeds": dict(
-            V2_SEEDS
-        ),  # M4 65 (it replaced 62 after the failed M4-0), the M2 re-run 63, the probe 64 (it replaced 61)
+        # M4 66 (62 and 65 failed M4-0), the M2 after the validator change 68 (63 and 67 finished), the probe 64
+        "seeds": dict(V2_SEEDS),
         "source": {  # ADR-071
             "name": SOURCE_NAMES["neutral"],
             "winsor": WINSOR,
@@ -242,14 +241,17 @@ def settings_v2() -> dict[str, object]:
             # user decision 2026-12-06 (4): no leaked batch at the validator -> the lookahead reps are doubled once
             # (pre-registered); still none -> option B (the stricter) is applied by default
             "no_leaked_candidate": {"extend_lookahead_reps_once": LOOKAHEAD_EXTENSION, "then": "B"},
-            # ADR-076 addendum 2 (2026-12-07): the registered rule chose B on the M2 re-run of seed 63, and the
-            # validator applies it. The comparison is that of the base test (`sr_test`: p < alpha / k).
+            # ADR-076 addendum 2 (2026-12-07): the registered rule chose B on the M2 re-run of seed 63. Addendum 3
+            # (user decision 2026-12-07, after the results: adr076rev): the validator applies C4(0.25) instead, each
+            # lag stress significant at 0.05 (`sr_test`: p < alpha) and keeping a quarter of the holdout SR.
             "applied": {
-                "option": "B",
-                "lag_stress_h0": rule.lag_stress_h0,
+                "option": "C4(0.25)",
+                "replaces": "B",
+                "lag_stress_alpha": rule.lag_stress_alpha,
+                "lag_retention": rule.lag_retention,
                 "stress_version": rule.stress_version,
-                "compare": "p < alpha/k",
-                "alpha_per_query": rule.alpha_per_query,
+                "compare": "p < alpha and SR_lag >= r x SR_holdout",
+                "rule_changed_after_results": True,
                 "rule_hash": rule.hash(),
             },
         },

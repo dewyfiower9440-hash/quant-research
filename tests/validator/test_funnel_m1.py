@@ -392,9 +392,12 @@ def test_the_rows_code_sha_is_the_commit_git_names() -> None:
 # strengths fitted on 32 markets with a recorded calibration check (e4cade98…0241: M4-0, the M2 re-run of seed 63 and
 # the M4b files were measured under it and stay judged under it, `M4B_SETTINGS_DIGEST`). Replaced 2026-12-07 (ADR-076
 # addendum 2): the validator applies option B (a lag stress must reject H0, another rule hash), the M2 after that
-# change runs on seed 67, the overfit case may be doubled once, and the M2 tolerance is registered
-M1_SETTINGS_V2_SHA256 = "fa42d9e1e39a35f0d02d270c0eb04820b4f0889e6e0bad3f1d56474058fef657"
-VALIDATOR_RULE_SHA256 = "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f"  # ADR-076 addendum 2
+# change runs on seed 67, the overfit case may be doubled once, and the M2 tolerance is registered (fa42d9e1…f657:
+# the M2 re-check of seed 67 ran under it). Replaced 2026-12-07 (ADR-076 addendum 3, a rule chosen after the results):
+# the validator applies C4(0.25) (another rule hash), the M2 after that change runs on seed 68, 67 joins the history
+M1_SETTINGS_V2_SHA256 = "a1ce2b4858838eb191c152404b34a972341c0890499889d3c193ba68aa4969cb"
+VALIDATOR_RULE_SHA256 = "cd87ba40a31843a377ddbf6f5e52a1e9328f82e0b83b42b24b04071bdecfce09"  # ADR-076 addendum 3
+B_RULE_SHA256 = "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f"  # ADR-076 addendum 2 (replaced)
 
 
 def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
@@ -432,7 +435,7 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
     assert adoption["null_max"]["candidates"] == 3 and adoption["null_max"]["final"] == 1
     assert adoption["noninferiority"]["margin"] == 0.05 and adoption["proxy_rank_correlation"]["min"] == 0.5
     assert v2["probe"]["reps"] == 444 and v2["lag_rule"]["tie"] == 0.02
-    assert v2["seeds"] == {"m4": 66, "m2": 67, "probe": 64}
+    assert v2["seeds"] == {"m4": 66, "m2": 68, "probe": 64}
     assert v2["cost"] == {"calibration": "cost-cal-v1:ecb38effb8f1", "s1": "calibrated"}
     assert v2["closing"]["max_undetermined_share"] == 0.3 and v2["closing"]["min_power"] == 0.8
     rep = v2["closing"]["repetition"]
@@ -444,20 +447,23 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
     assert v2["probe"]["point"]["struct"]["sizing"] == "equal_capped"
     assert v2["probe"]["overlap_priority"] == "above_zero" and v2["probe"]["margin"] == 0.2
     assert v2["lag_rule"]["no_leaked_candidate"] == {"extend_lookahead_reps_once": 2, "then": "B"}
-    # ADR-076 addendum 2 (2026-12-07): option B applied, with the comparison of the base test
+    # ADR-076 addendum 3 (2026-12-07): C4(0.25) applied in place of option B, a choice made after the results
     from quant_research.validator.verdict import DecisionRule
 
     assert v2["lag_rule"]["applied"] == {
-        "option": "B",
-        "lag_stress_h0": True,
-        "stress_version": 3,
-        "compare": "p < alpha/k",
-        "alpha_per_query": 0.0025,
+        "option": "C4(0.25)",
+        "replaces": "B",
+        "lag_stress_alpha": 0.05,
+        "lag_retention": 0.25,
+        "stress_version": 4,
+        "compare": "p < alpha and SR_lag >= r x SR_holdout",
+        "rule_changed_after_results": True,
         "rule_hash": VALIDATOR_RULE_SHA256,
     }
     assert DecisionRule().hash() == VALIDATOR_RULE_SHA256  # the validator's registered rule
+    assert VALIDATOR_RULE_SHA256 != B_RULE_SHA256
     feedback = v2["m2_feedback"]
-    assert feedback["seed_history"] == {"rerun_v21": 63} and "baseline" in feedback
+    assert feedback["seed_history"] == {"rerun_v21": 63, "recheck_b": 67} and "baseline" in feedback
     assert feedback["tolerance"] == {
         "max_recovery_drop": 0.10,
         "max_false_candidate_rise": 0.05,
@@ -473,8 +479,8 @@ def test_the_registered_v2_settings_hash_and_hold_the_decided_numbers() -> None:
 
 def test_only_the_registered_v2_runs_go_without_trial() -> None:
     """The registered harness v2 runs: the D4-1 cost table, the registered base span, seed 66 (M4; 62 and 65 failed
-    M4-0 under the old rule), 67 (the M2 after the validator change; 63 was the re-run that chose option B), 64
-    with 444 replications (the probe)."""
+    M4-0 under the old rule), 68 (the M2 after the validator change of ADR-076 addendum 3; 63 was the re-run that
+    chose option B, 67 the re-check under option B), 64 with 444 replications (the probe)."""
     from quant_research.validator.funnel_power import v2_registered_problem
 
     def problem(**over: object) -> str | None:
@@ -498,8 +504,9 @@ def test_only_the_registered_v2_runs_go_without_trial() -> None:
         )
 
     assert problem() is None and problem(source="bootstrap") is None
-    assert problem(m2=True, seed=67) is None and problem(probe=True, seed=64) is None
+    assert problem(m2=True, seed=68) is None and problem(probe=True, seed=64) is None
     assert problem(m2=True, seed=63) is not None  # the finished re-run: history, never run again as registered
+    assert problem(m2=True, seed=67) is not None  # the finished re-check under option B: history too
     assert problem(probe=True, seed=64, reps=444) is None
     for bad in (
         {"cost": "prior"},

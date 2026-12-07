@@ -27,9 +27,17 @@ class _Active(TypedDict):
 
 
 ACTIVE: _Active = {"entries": 200, "mean_exposure": 0.5}  # a holdout run that clearly traded
-# ADR-076 (option B): a lag stress must reject H0 too; these are p-values that do
+# ADR-076: a lag stress must be significant too (addendum 3: p < 0.05); these are p-values that are
 OK_P: dict[str, float | None] = {"lag+1": 0.0005, "lagx2": 0.0005}
 OLD_RULE_HASH = "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c"  # ADR-042 v2 (sign only)
+B_RULE_HASH = "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f"  # ADR-076 addendum 2 (option B)
+
+
+def series_with_sr(sr: float, n: int = 700, seed: int = 21) -> np.ndarray:
+    """Daily pnl whose sample SR (ddof 1) is `sr` up to rounding: standardised noise, scaled and shifted."""
+    z = np.random.default_rng(seed).standard_normal(n)
+    z = (z - z.mean()) / z.std(ddof=1)
+    return 0.01 * z + 0.01 * sr
 
 
 def test_rule_is_hashed_and_validated() -> None:
@@ -84,13 +92,14 @@ def test_stressed_p_is_recorded_as_given_and_only_the_lag_stresses_are_judged_by
     assert "stressed_p" not in plain.detail  # a caller that gives none keeps the detail's shape (and cannot pass)
 
 
-def test_a_lag_stress_must_reject_h0_as_the_base_test_does() -> None:
-    """ADR-076 addendum 2 (option B, user decision 2026-12-07): `p < alpha / k`, the comparison of `sr_test`. A
-    positive stress SR is no longer enough; a p that is missing, not finite or not below alpha / k fails."""
+def test_a_lag_stress_must_be_significant_at_its_own_level() -> None:
+    """ADR-076 addendum 3 (C4(0.25), user decision 2026-12-07): each lag stress needs p < 0.05 (the comparison of
+    `sr_test`). A positive stress SR is not enough; a p that is missing, not finite or not below 0.05 fails."""
     rng = np.random.default_rng(5)
     strong = 0.01 + 0.01 * rng.standard_normal(700)
     rule = DecisionRule(bootstrap_reps=400)
-    a = rule.alpha_per_query
+    a = rule.lag_stress_alpha
+    assert a is not None and a == 0.05
     ok = {"cost x2": 0.5, "cost x3": 0.3, "lag+1": 0.6, "lagx2": 0.4}
 
     def run(ps: Mapping[str, float | None] | None, r: DecisionRule = rule) -> tuple[bool, tuple[str, ...]]:
@@ -98,12 +107,13 @@ def test_a_lag_stress_must_reject_h0_as_the_base_test_does() -> None:
         return v.passed, v.reasons
 
     assert run({"lag+1": math.nextafter(a, 0.0), "lagx2": 0.0005}) == (True, ())  # just below: passes
+    assert run({"lag+1": 0.01, "lagx2": 0.04}) == (True, ())  # option B would fail both (p >= alpha / k)
     assert run({"lag+1": a, "lagx2": 0.0005}) == (  # equal is not below
         False,
-        (f"stress lag+1: SR not significant at alpha/k={a:.5f} (p={a:.4f})",),
+        ("stress lag+1: SR not significant at alpha=0.05 (p=0.0500)",),
     )
     passed, reasons = run({"lag+1": 0.0005, "lagx2": 0.29})
-    assert not passed and reasons == (f"stress lagx2: SR not significant at alpha/k={a:.5f} (p=0.2900)",)
+    assert not passed and reasons == ("stress lagx2: SR not significant at alpha=0.05 (p=0.2900)",)
     # review: the brain reads validator reasons by their words; a batch failing only here is a lag-stress failure
     from quant_research.brain.failure_types import ExtraEvidence, classify_batch
 
@@ -118,16 +128,94 @@ def test_a_lag_stress_must_reject_h0_as_the_base_test_does() -> None:
     weak = {**ok, "lag+1": -0.03}
     v = decide(strong, 0.1, rule, stressed_sr=weak, stressed_p={"lag+1": 0.78, "lagx2": 0.0005}, **ACTIVE)
     assert v.reasons == ("stress lag+1: SR not maintained (-0.03)",)
-    sign_only = DecisionRule(bootstrap_reps=400, lag_stress_h0=False)  # the rule of ADR-042, for comparisons
+    # the rule of ADR-042 (sign only), for comparisons: another hash, never the validator's registered rule
+    sign_only = DecisionRule(bootstrap_reps=400, lag_stress_alpha=None, lag_retention=0.0)
     assert run(None, sign_only) == (True, ()) and sign_only.hash() != rule.hash()
+    # option B of addendum 2 is the same machinery at alpha / k and no retention: the short-lived signal fails it
+    option_b = DecisionRule(bootstrap_reps=400, lag_stress_alpha=rule.alpha_per_query, lag_retention=0.0)
+    assert run({"lag+1": 0.01, "lagx2": 0.04}, option_b)[0] is False
 
 
-def test_the_rule_hash_names_the_strengthened_lag_stress() -> None:
+def test_a_lag_stress_must_keep_a_quarter_of_the_holdout_sr() -> None:
+    """ADR-076 addendum 3: SR_lag >= 0.25 x SR_holdout (the base point estimate), on both lag stresses; equal
+    passes. The base SR is the one `decide` computes, so the boundary is built from `sharpe` of the same pnl."""
+    pnl = series_with_sr(0.2)
+    rule = DecisionRule(bootstrap_reps=400)
+    assert rule.lag_retention == 0.25
+    edge = rule.lag_retention * sharpe(pnl)
+
+    def run(lag1: float, lag2: float) -> tuple[bool, tuple[str, ...]]:
+        stresses = {"cost x2": 0.1, "cost x3": 0.05, "lag+1": lag1, "lagx2": lag2}
+        v = decide(pnl, 0.1, rule, stressed_sr=stresses, stressed_p=OK_P, **ACTIVE)
+        return v.passed, v.reasons
+
+    assert run(edge, edge) == (True, ())  # exactly a quarter: kept
+    passed, reasons = run(edge, math.nextafter(edge, 0.0))
+    assert not passed and len(reasons) == 1 and reasons[0].startswith("stress lagx2: SR ")
+    assert "below 0.25 x the holdout SR" in reasons[0]
+    from quant_research.brain.failure_types import ExtraEvidence, classify_batch
+
+    evidence = ExtraEvidence(validator_reasons=reasons, validated=False)
+    found = classify_batch("candidate", {}, evidence, direction_share_min=0.5)
+    assert [f.fine for f in found] == ["validator_lag_stress"]
+    no_ratio = DecisionRule(bootstrap_reps=400, lag_retention=0.0)  # off: only sign and significance
+    tiny = {"cost x2": 0.1, "cost x3": 0.05, "lag+1": 0.001, "lagx2": 0.001}
+    assert decide(pnl, 0.1, no_ratio, stressed_sr=tiny, stressed_p=OK_P, **ACTIVE).passed
+
+
+def test_the_retention_needs_a_positive_holdout_sr() -> None:
+    """A holdout SR that is not positive gives no ratio to keep: every lag stress fails (the base test fails too)."""
+    pnl = series_with_sr(-0.05)
+    v = decide(pnl, 0.1, DecisionRule(bootstrap_reps=400), stressed_sr=OK_STRESS, stressed_p=OK_P, **ACTIVE)
+    lag = [r for r in v.reasons if r.startswith("stress lag")]
+    assert not v.passed and len(lag) == 2 and all("holdout SR" in r for r in lag)
+
+
+def test_the_one_bar_leak_that_passed_the_sign_rule_fails() -> None:
+    """The v1 M2 lookahead case rep 0 (docs/measurements/2026-12-05-m1c-m2-verdict.md:106): leaked holdout SR 0.240,
+    lag+1 +0.062, lag x2 +0.048. Its stress p-values were not recorded; these are the normal approximations
+    (1 - Phi(SR sqrt(700))) used in the adr076rev review. The sign rule of ADR-042 passed it."""
+    pnl = series_with_sr(0.24)
+    stresses = {"cost x2": 0.22, "cost x3": 0.21, "lag+1": 0.062, "lagx2": 0.048}
+    ps: dict[str, float | None] = {"cost x2": 0.0005, "cost x3": 0.0005, "lag+1": 0.0505, "lagx2": 0.102}
+    rule = DecisionRule(bootstrap_reps=400)
+    v = decide(pnl, 0.158, rule, stressed_sr=stresses, stressed_p=ps, **ACTIVE)
+    assert not v.passed
+    assert v.reasons == (
+        "stress lag+1: SR not significant at alpha=0.05 (p=0.0505)",
+        "stress lagx2: SR not significant at alpha=0.05 (p=0.1020)",
+    )
+    sign_only = DecisionRule(bootstrap_reps=400, lag_stress_alpha=None, lag_retention=0.0)
+    assert decide(pnl, 0.158, sign_only, stressed_sr=stresses, stressed_p=ps, **ACTIVE).passed  # the old gap
+    ratio_only = DecisionRule(bootstrap_reps=400, lag_stress_alpha=None)  # C3(0.25): caught by lag x2 alone
+    caught = decide(pnl, 0.158, ratio_only, stressed_sr=stresses, stressed_p=ps, **ACTIVE)
+    assert [r.split(":")[0] for r in caught.reasons] == ["stress lagx2"]
+
+
+def test_a_short_lived_real_signal_passes() -> None:
+    """A real alpha whose edge fades after a day or two (a 5-bar reversion): holdout SR 0.16, lag+1 0.10 (p 0.01),
+    lag x2 0.06 (p 0.04). It keeps more than a quarter and stays significant at 0.05: it passes. Option B (p <
+    alpha / k on both lags) failed such signals (32 -> 5 on the M4b-off rows, adr076rev)."""
+    pnl = series_with_sr(0.16)
+    stresses = {"cost x2": 0.13, "cost x3": 0.1, "lag+1": 0.10, "lagx2": 0.06}
+    ps: dict[str, float | None] = {"cost x2": 0.0005, "cost x3": 0.004, "lag+1": 0.01, "lagx2": 0.04}
+    v = decide(pnl, 0.2, DecisionRule(bootstrap_reps=400), stressed_sr=stresses, stressed_p=ps, **ACTIVE)
+    assert v.passed and v.reasons == ()
+
+
+def test_the_rule_hash_names_the_lag_stress_of_addendum_3() -> None:
     rule = DecisionRule()
-    assert rule.lag_stress_h0 is True and rule.stress_version == 3
-    assert rule.hash() != OLD_RULE_HASH  # the validator's registered rule changed (ADR-076 addendum 2)
-    with pytest.raises(ValueError, match="stress_version"):
-        DecisionRule(stress_version=2)
+    assert rule.stress_version == 4 and rule.lag_stress_alpha == 0.05 and rule.lag_retention == 0.25
+    assert rule.hash() not in (OLD_RULE_HASH, B_RULE_HASH)  # the registered rule changed again (addendum 3)
+    for old in (2, 3):
+        with pytest.raises(ValueError, match="stress_version"):
+            DecisionRule(stress_version=old)
+    for alpha in (0.0, 1.0, -0.1):
+        with pytest.raises(ValueError):
+            DecisionRule(lag_stress_alpha=alpha)
+    for r in (-0.01, 1.01, math.nan):
+        with pytest.raises(ValueError):
+            DecisionRule(lag_retention=r)
 
 
 def test_shrinkage_floor_and_stress_gates_are_each_sufficient_to_fail() -> None:

@@ -121,9 +121,11 @@ class ValidatorStore:
         return str(row[0])
 
     def rebind_rule(self, epoch: int, *, expected_old: str, new: str) -> bool:
-        """Bind the epoch's budget to another decision rule, once (ADR-076 addendum 2: the validator's rule was
-        strengthened before the first holdout query). Only an untouched budget may move: no query spent, no
-        submission and no verdict of the epoch, and the stored rule is `expected_old`. Anything else is refused
+        """Bind the epoch's budget to another decision rule, once per rule change before the first holdout query
+        (ADR-076 addendum 2: the rule of ADR-042 -> option B; addendum 3: B -> C4(0.25)); the caller names the rule
+        it moves from (`tools/rebind_validator_rule.py` `OLD_RULE_HASH`). Only an untouched budget may move: no
+        query spent, no submission and no verdict of the epoch, and the stored rule is `expected_old`. Anything
+        else is refused
         (ValidatorError), so a rule can never change under a submission. True: changed; False: already `new`.
         The database keeps no record of the move (the caller's backup and the ADR do): a row in the access log
         would be counted as a holdout query by `catalog.calendar.holdout_query_counts`, and a history table is a

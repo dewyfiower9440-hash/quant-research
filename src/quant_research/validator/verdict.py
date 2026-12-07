@@ -5,7 +5,9 @@ A submission passes only when ALL hold on the sealed holdout:
      standard error from a stationary block bootstrap (autocorrelated daily pnl, no iid assumption);
   2. the point estimate is >= c * SR_in_sample (pre-registered shrinkage factor, ADR-022: 0.5);
   3. stress: the sign of the SR survives cost x2 / x3 and lag +1 bar / x2 re-evaluations (§9-5: "lag +1봉과
-     lag x2를 적용해도 결과가 유지되지 않으면 탈락"); the break-even cost multiple is reported.
+     lag x2를 적용해도 결과가 유지되지 않으면 탈락"); since ADR-076 addendum 3 each lag stress must also be
+     significant at `lag_stress_alpha` and keep `lag_retention` of the holdout SR; the break-even cost multiple is
+     reported.
 The rule's parameters are hashed (`DecisionRule.hash`) and pre-registered with the submission BEFORE the
 holdout is read. Research receives one bit; the detail stays inside the validator."""
 
@@ -27,7 +29,8 @@ F64 = NDArray[np.float64]
 
 # 2: null_pipeline.stress_latencies, lagx2 is at least two bars (B8 review)
 # 3: a lag stress must also reject H0 on its own holdout (ADR-076 addendum 2, option B)
-STRESS_VERSION = 3
+# 4: a lag stress must be significant at 0.05 and keep a quarter of the holdout SR (ADR-076 addendum 3, C4(0.25))
+STRESS_VERSION = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,17 +51,25 @@ class DecisionRule:
     min_holdout_days: int = 600  # 250 d exceeded 1.5 x alpha/k (docs/measurements/phase5-verdict-calibration.md)
     require_psr: bool = True  # the skew/kurtosis-aware PSR must reject too
     # the meaning of the lag stresses (null_pipeline.stress_latencies); 2 = lagx2 at least two bars (B8 review),
-    # 3 = with `lag_stress_h0`
-    stress_version: int = 3  # STRESS_VERSION
-    # ADR-076 addendum 2 (option B): the strategy re-run at each lag stress must reject H0 SR <= 0 at alpha / k
-    # too, by the same `sr_test` as the base verdict (p < alpha / k). A sign alone let a one-bar leak through:
-    # the delay erases the leak and what is left only had to be positive. False = the sign rule of ADR-042, for
-    # comparisons only (it is another rule hash, never the validator's registered rule).
-    lag_stress_h0: bool = True
+    # 3 = option B (p < alpha / k), 4 = `lag_stress_alpha` and `lag_retention` (ADR-076 addendum 3)
+    stress_version: int = 4  # STRESS_VERSION
+    # ADR-076 addendum 3 (C4(0.25), user decision 2026-12-07; replaces option B of addendum 2): the strategy re-run
+    # at each lag stress must (a) reject H0 SR <= 0 at this level by the same `sr_test` as the base verdict
+    # (p < lag_stress_alpha) and (b) keep at least `lag_retention` of the base holdout SR (SR_lag >= r x SR_h).
+    # A one-bar leak is erased by the delay, so what is left after it is small next to the leaked SR and rarely
+    # significant; a real short-lived alpha keeps part of its edge for a day or two. On daily bars the lags are 1
+    # and 2 days, not a realistic execution delay. None / 0.0 switch (a) / (b) off: the sign rule of ADR-042 and
+    # option B are reproduced that way for comparisons only (other rule hashes, never the registered rule).
+    lag_stress_alpha: float | None = 0.05
+    lag_retention: float = 0.25
 
     def __post_init__(self) -> None:
         if self.stress_version != STRESS_VERSION:  # a label the code does not implement would lie
             raise ValueError(f"stress_version {self.stress_version} is not implemented (only {STRESS_VERSION})")
+        if self.lag_stress_alpha is not None and not 0 < self.lag_stress_alpha < 1:
+            raise ValueError(f"lag_stress_alpha {self.lag_stress_alpha} is not in (0, 1)")
+        if not 0 <= self.lag_retention <= 1:  # NaN fails too
+            raise ValueError(f"lag_retention {self.lag_retention} is not in [0, 1]")
         if (
             not 0 < self.alpha < 1
             or self.k < 1
@@ -202,8 +213,10 @@ def decide(
     """The one-bit decision. `stressed_sr` maps a stress name (cost x2.0, cost x3.0, lag+1, lagx2) to the SR of the
     re-evaluated strategy on the holdout (None: the re-evaluation was impossible -> counts as not maintained).
     `stressed_p` (ADR-076 decision 2): the same stresses' one-sided `sr_test` p-values, recorded in the detail.
-    With `rule.lag_stress_h0` (addendum 2, option B) each LAG stress must have p < alpha / k as well: a p that is
-    missing or not finite counts as not rejected. The cost stresses are judged by their sign alone, as before."""
+    Each LAG stress must also (addendum 3) have p < `rule.lag_stress_alpha` (a p that is missing or not finite
+    counts as not rejected) and an SR of at least `rule.lag_retention` x the holdout SR (a holdout SR that is not
+    positive gives nothing to keep: fails). One reason per stress, the first condition it misses (sign, then
+    significance, then retention). The cost stresses are judged by their sign alone, as before."""
     pnl = np.asarray(holdout_pnl, dtype=np.float64)
     missing = preconditions(pnl, rule, entries=entries, mean_exposure=mean_exposure)
     if missing:
@@ -234,13 +247,21 @@ def decide(
         v = stresses.get(name)
         if v is None or not math.isfinite(v) or v <= 0:
             reasons.append(f"stress {name}: SR not maintained ({v})")
-        elif rule.lag_stress_h0 and name in rule.lag_stresses:
+            continue
+        if name not in rule.lag_stresses:
+            continue
+        # worded apart from the base test's "H0 SR<=0 ...": brain.failure_types matches reasons by those words, and
+        # a batch that fails only here is a lag-stress failure ("stress lag..."), not a significance failure
+        if rule.lag_stress_alpha is not None:
             p = (stressed_p or {}).get(name)
-            if p is None or not math.isfinite(p) or not p < rule.alpha_per_query:
+            if p is None or not math.isfinite(p) or not p < rule.lag_stress_alpha:
                 shown = "missing" if p is None else f"{p:.4f}"
-                # worded apart from the base test's "H0 SR<=0 ...": brain.failure_types matches reasons by those
-                # words, and a batch that fails only here is a lag-stress failure, not a significance failure
-                reasons.append(f"stress {name}: SR not significant at alpha/k={rule.alpha_per_query:.5f} (p={shown})")
+                reasons.append(f"stress {name}: SR not significant at alpha={rule.lag_stress_alpha:g} (p={shown})")
+                continue
+        if rule.lag_retention > 0:
+            base = test.sr
+            if not (math.isfinite(base) and base > 0 and v >= rule.lag_retention * base):
+                reasons.append(f"stress {name}: SR {v:.4f} below {rule.lag_retention:g} x the holdout SR ({base:.4f})")
     detail: dict[str, object] = {
         "sr_holdout": test.sr,
         "se_bootstrap": test.se,
