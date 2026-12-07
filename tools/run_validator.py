@@ -58,7 +58,7 @@ def main() -> int:
     from quant_research.research.ledger import TrialLedger
     from quant_research.research.store import ResearchStore
     from quant_research.search.campaign_runner import MAX_WARMUP_BARS
-    from quant_research.search.pipeline import panel_datasets
+    from quant_research.search.pipeline import spec_panel_datasets
     from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
     from quant_research.validator.process import (
         H_FWD,
@@ -109,7 +109,8 @@ def main() -> int:
     cache: dict[tuple[str, str, int, tuple[str, ...]], Panel] = {}
 
     def holdout(spec: StrategySpec, role: HoldoutRole, latency_ns: int) -> Panel:
-        datasets = panel_datasets(spec.family)  # v2.3: metrics / spot for the families that read them
+        # v2.3: metrics / spot for the families that read them; ADR-073: for a combination, of every ingredient
+        datasets = spec_panel_datasets(spec)
         key = (spec.timeframe, role, latency_ns, datasets)
         if key not in cache:
             cache.clear()  # one holdout panel in memory at a time (the research side's rule)

@@ -38,7 +38,7 @@ from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
 from quant_research.research.store import ResearchStore
 from quant_research.search.campaign import candidate_trials
-from quant_research.search.pipeline import panel_datasets
+from quant_research.search.pipeline import spec_panel_datasets
 from quant_research.strategy.spec import StrategySpec
 from quant_research.validator.null_pipeline import holdout_evaluation, validator_run_config
 from quant_research.validator.store import Submission, ValidatorError, ValidatorStore
@@ -235,8 +235,9 @@ def process_request(
     except (ValidatorError, ValueError) as e:  # pydantic's ValidationError is a ValueError
         return close(f"unreadable request: {e}")
     # every dataset the holdout provider reads for this spec is logged: its ops, the default panel, and the panel
-    # datasets of its family (tools/run_validator.py builds holdout panels with panel_datasets; review step 9)
-    datasets = sorted(set(spec_datasets(spec)) | set(datasets_read) | set(panel_datasets(spec.family)))
+    # datasets of its family (tools/run_validator.py builds holdout panels with spec_panel_datasets; review step 9).
+    # ADR-073: for a combination, the families of all its ingredients
+    datasets = sorted(set(spec_datasets(spec)) | set(datasets_read) | set(spec_panel_datasets(spec)))
     k, used = store.budget(EPOCH)
     if req.rule_hash != rule.hash():
         return close(f"request rule {req.rule_hash} is not the epoch's rule {rule.hash()}")

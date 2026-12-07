@@ -17,11 +17,12 @@ import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import polars as pl
 
+from quant_research.backtest.composite import NOT_CHARGED, NOT_NETTED, Part, combine_parts, same_days
 from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.costs import CostModel, cost_config
 from quant_research.backtest.engines import EngineResult, EngineUnsupported, run_event, run_vector
@@ -39,6 +40,7 @@ from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
 
 Engine = Literal["vector", "event"]
 HOUR_NS = 3_600 * 10**9
+DAY_NS = 86_400 * 10**9
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,14 +212,58 @@ def _evaluate(
     if violations:
         trial.reject("S0: " + "; ".join(violations))
         return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
+    if spec.components:  # ADR-073: one trial, the ingredients simulated inside it
+        return _evaluate_combination(spec, panel, ledger, config, trial, run_config)
+    try:
+        sim = simulate(spec, panel, config)
+    except Refused as e:
+        trial.reject(str(e))
+        return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
+    res, decisions, frame = sim.res, sim.decisions, sim.frame
+    metrics = _metrics(spec, sim, config)
+    # ADR-057 (T1-3): the residual against the equal-weight market of the universe (the engine's eligibility)
+    eligible = "selected" if spec.universe.selector == "pit_top_liquidity" and "selected" in frame.columns else "member"
+    market_frame = frame
+    if spec.universe.selector == "fixed":
+        market_frame = frame.filter(pl.col("symbol").is_in(list(spec.universe.symbols)))
+    daily = daily_returns(decisions, res.equity, config.capital)
+    resid, beta = residual_series(daily, benchmark_daily(market_frame, decisions, eligible))
+    resid_sr = sr_of(resid)
+    metrics["sr_residual_daily"] = math.nan if resid_sr is None else resid_sr
+    metrics["beta"] = beta
+    trial.metrics = metrics
+    _record_run(ledger, trial.trial_id, config, run_config, res, decisions, resid)
+    late = late_refusal(res, metrics)
+    if late is not None:
+        trial.reject(late)
+    status: Literal["done", "rejected"] = "rejected" if trial.rejected_reason else "done"
+    return RunOutcome(trial.trial_id, status, trial.rejected_reason, metrics, res)
+
+
+class Refused(Exception):
+    """A spec the engines cannot evaluate on this panel (the trial is closed as rejected with this reason)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Simulation:
+    """One spec through the engine on one panel, cut to the evaluated decisions (warm-up rows dropped)."""
+
+    res: EngineResult
+    decisions: np.ndarray
+    targets: Targets
+    frame: pl.DataFrame  # the panel rows of the spec's universe
+    funding_known: bool
+
+
+def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
+    """Universe, compile, market and engine for one plain spec (S0 is the caller's). No trial, no ledger."""
+    frame = panel.frame
     if TIMEFRAME_NS[spec.timeframe] != panel.config.timeframe_ns:
-        trial.reject(
+        raise Refused(
             f"timeframe: the spec is {spec.timeframe} but the panel bars are {panel.config.timeframe_ns // 10**9} s"
         )
-        return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
     if uses_reference(spec) and REFERENCE_SYMBOL not in set(frame["symbol"].unique().to_list()):
-        trial.reject(f"reference: the spec's regime gate reads {REFERENCE_SYMBOL}, which the panel does not hold")
-        return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
+        raise Refused(f"reference: the spec's regime gate reads {REFERENCE_SYMBOL}, which the panel does not hold")
     if spec.universe.selector == "pit_top_liquidity":
         frame = select_top_liquidity(frame, spec.universe.n)
     stateless = spec.exit.time_stop_bars is None and spec.exit.stop_loss_atr is None
@@ -258,8 +304,7 @@ def _evaluate(
                 min_trade_weight=spec.execution.min_trade_weight,
             )
     except (FidelityUnavailable, EngineUnsupported) as e:
-        trial.reject(str(e))
-        return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
+        raise Refused(str(e)) from e
     decisions = market.decisions
     if panel.evaluate_from_ns is not None:  # warm-up rows: features only, no orders, not in the metrics
         start = int(np.searchsorted(decisions, panel.evaluate_from_ns, side="left"))
@@ -268,36 +313,99 @@ def _evaluate(
         targets = Targets(targets.weight[start:], targets.desire[start:])
         if abs(float(res.equity[0]) - config.capital) > 1e-6:
             raise RuntimeError(f"equity moved during warm-up ({float(res.equity[0])} != {config.capital})")
-    metrics = summary(decisions, res, config.capital, TIMEFRAME_NS[spec.timeframe])
-    metrics.update(exposure_metrics(targets.weight))  # MAP-Elites descriptors (search.archive)
-    metrics["probe"] = probe_vector(targets.weight)
+    return Simulation(res, decisions, targets, frame, market.funding_known)
+
+
+def _metrics(spec: StrategySpec, sim: Simulation, config: RunConfig) -> dict[str, object]:
+    metrics = summary(sim.decisions, sim.res, config.capital, TIMEFRAME_NS[spec.timeframe])
+    metrics.update(exposure_metrics(sim.targets.weight))  # MAP-Elites descriptors (search.archive)
+    metrics["probe"] = probe_vector(sim.targets.weight)
     flags: list[str] = []
-    if config.fidelity == "L1" and spec.market == "usdm_futures" and not market.funding_known:
+    if config.fidelity == "L1" and spec.market == "usdm_futures" and not sim.funding_known:
         flags.append("funding_not_modelled: no funding data loaded (OPS-003/006)")
     if config.fidelity == "L0":
         flags.append("L0: close fills without costs, research upper bound only")
-    flags += res.notes
+    flags += sim.res.notes
     metrics["flags"] = flags
-    # ADR-057 (T1-3): the residual against the equal-weight market of the universe (the engine's eligibility)
-    eligible = "selected" if spec.universe.selector == "pit_top_liquidity" and "selected" in frame.columns else "member"
-    market_frame = frame
-    if spec.universe.selector == "fixed":
-        market_frame = frame.filter(pl.col("symbol").is_in(list(spec.universe.symbols)))
-    daily = daily_returns(decisions, res.equity, config.capital)
-    resid, beta = residual_series(daily, benchmark_daily(market_frame, decisions, eligible))
+    return metrics
+
+
+def late_refusal(res: EngineResult, metrics: Mapping[str, object]) -> str | None:
+    """Refusals known only after the run: an unmodelled liquidation, or a holding time that needs L2."""
+    if res.liquidation_unmodelled:
+        return "vector engine: a liquidation was possible; evaluate with the event engine"
+    holding = metrics["avg_holding_hours"]
+    if isinstance(holding, float) and holding < 1.0:
+        return f"average holding {holding:.2f} h < 1 h needs L2 fidelity (aggTrades not collected)"
+    return None
+
+
+def _evaluate_combination(
+    spec: StrategySpec,
+    panel: Panel,
+    ledger: TrialLedger,
+    config: RunConfig,
+    trial: TrialHandle,
+    run_config: dict[str, object],
+) -> RunOutcome:
+    """ADR-073: every ingredient through the engine on this panel, their daily returns weighed by the
+    combination's rule. One trial (this one); an ingredient that cannot be evaluated refuses the combination."""
+
+    def refuse(why: str) -> RunOutcome:
+        trial.reject(why)
+        return RunOutcome(trial.trial_id, "rejected", trial.rejected_reason, {}, None)
+
+    if spec.combiner is None:  # S0 refused it already; kept for the type checker
+        return refuse("combination: needs a combiner")
+    if TIMEFRAME_NS[spec.timeframe] != panel.config.timeframe_ns:
+        return refuse(
+            f"timeframe: the spec is {spec.timeframe} but the panel bars are {panel.config.timeframe_ns // 10**9} s"
+        )
+    parts: list[Part] = []
+    flags: list[str] = [NOT_NETTED]
+    decisions: np.ndarray | None = None
+    for i, component in enumerate(spec.components):
+        try:
+            sim = simulate(component, panel, config)
+        except Refused as e:
+            return refuse(f"component {i}: {e}")
+        metrics = _metrics(component, sim, config)
+        late = late_refusal(sim.res, metrics)
+        if late is not None:
+            return refuse(f"component {i}: {late}")
+        daily = daily_returns(sim.decisions, sim.res.equity, config.capital)
+        worst = daily_returns(sim.decisions, sim.res.equity - np.cumsum(sim.res.gap_loss), config.capital)
+        parts.append(Part(daily, worst, np.unique(sim.decisions // DAY_NS), metrics))
+        own = metrics["flags"]
+        flags += [f"component {i}: {f}" for f in (cast(list[object], own) if isinstance(own, list) else [])]
+        decisions = sim.decisions if decisions is None else decisions
+    if decisions is None or not same_days(parts):
+        return refuse("combination: the ingredients cover different days on this panel")
+    lookback = spec.combiner.lookback_days
+    if lookback is not None:
+        flags.append(NOT_CHARGED)
+        if lookback >= len(parts[0].daily):
+            # the rule would never leave equal weights: the same run as the equal-weight spec under another hash
+            return refuse(
+                f"combination: lookback {lookback} days is not shorter than the {len(parts[0].daily)} evaluated "
+                "days, so the rule never applies (use equal weights)"
+            )
+    combined = combine_parts(parts, spec.combiner, config.capital)
+    metrics = combined.metrics
+    metrics["flags"] = flags
+    frame = select_top_liquidity(panel.frame, spec.universe.n)
+    eligible = "selected" if "selected" in frame.columns else "member"
+    resid, beta = residual_series(combined.daily, benchmark_daily(frame, decisions, eligible))
     resid_sr = sr_of(resid)
     metrics["sr_residual_daily"] = math.nan if resid_sr is None else resid_sr
     metrics["beta"] = beta
     trial.metrics = metrics
-    _record_run(ledger, trial.trial_id, config, run_config, res, decisions, resid)
-    if res.liquidation_unmodelled:
-        trial.reject("vector engine: a liquidation was possible; evaluate with the event engine")
-    else:
-        holding = metrics["avg_holding_hours"]
-        if isinstance(holding, float) and holding < 1.0:
-            trial.reject(f"average holding {holding:.2f} h < 1 h needs L2 fidelity (aggTrades not collected)")
-    status: Literal["done", "rejected"] = "rejected" if trial.rejected_reason else "done"
-    return RunOutcome(trial.trial_id, status, trial.rejected_reason, metrics, res)
+    _record_daily(
+        ledger, trial.trial_id, config, run_config, combined.daily, combined.worst, resid, decisions[0], decisions[-1]
+    )
+    equity: F64 = np.asarray(config.capital * np.cumprod(1.0 + combined.daily), dtype=np.float64)
+    res = EngineResult(equity=equity, notes=list(flags))  # one value per day: the combination has no bar path
+    return RunOutcome(trial.trial_id, "done", None, metrics, res)
 
 
 def _record_run(
@@ -312,7 +420,21 @@ def _record_run(
     daily = daily_returns(decisions, res.equity, config.capital)
     worst_equity = res.equity - np.cumsum(res.gap_loss)
     worst = daily_returns(decisions, worst_equity, config.capital)
-    lo, hi = int(decisions[0]), int(decisions[-1])
+    _record_daily(ledger, trial_id, config, run_config, daily, worst, resid, decisions[0], decisions[-1])
+
+
+def _record_daily(
+    ledger: TrialLedger,
+    trial_id: int,
+    config: RunConfig,
+    run_config: dict[str, object],
+    daily: F64,
+    worst: F64,
+    resid: F64,
+    first_ns: int,
+    last_ns: int,
+) -> None:
+    lo, hi = int(first_ns), int(last_ns)
     ledger.store.conn.execute(
         "insert into backtest_run(trial_id, engine, fidelity, data_version, lag_versions_json, seal_epochs_json, "
         "cost_json, window_from_ns, window_to_ns, pnl_daily, worst_case_pnl_daily, resid_daily, created_ns) "

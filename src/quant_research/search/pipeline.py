@@ -44,7 +44,7 @@ from quant_research.search.s2_stage import S2Scored, run_s2, s2_engine_config
 from quant_research.strategy.canonical import spec_hash
 from quant_research.strategy.ops import METRICS, SPOT
 from quant_research.strategy.space import Point, build_point, space_of
-from quant_research.strategy.spec import TIMEFRAME_NS
+from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
 from quant_research.strategy.templates import REQUIRED_DATA
 
 
@@ -168,6 +168,14 @@ def panel_datasets(template_family: str) -> tuple[str, ...]:
     panel built without them has no such column, so the family would stay data_missing after the data arrived)."""
     extra = [DATA_COLUMNS[n][1] for n in REQUIRED_DATA.get(template_family, ()) if n in DATA_COLUMNS]
     return tuple(dict.fromkeys([*DEFAULT_DATASETS, *extra]))
+
+
+def spec_panel_datasets(spec: StrategySpec) -> tuple[str, ...]:
+    """The datasets the panel of one spec must read: its family's, or (ADR-073) for a combination the union of
+    its ingredients' families, since every ingredient runs on the combination's one panel."""
+    if not spec.components:
+        return panel_datasets(spec.family)
+    return tuple(dict.fromkeys(d for c in spec.components for d in panel_datasets(c.family)))
 
 
 MIN_INPUT_COVERAGE = 0.8  # share of member rows with a value (pre-registered, ADR-049 addendum 2)
