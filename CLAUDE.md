@@ -117,6 +117,19 @@ Stack: Python (uv)
   (`m4close`, addenda to ADR-070 / 072 / 074): M4b stopped early by the user, the S1 exposure switch is not adopted
   (default off, no `m4b_judgment` verdict); the repetition (`--repeat`) is on hold until after c3; the probe (seed 64)
   runs after the merge to main under the new hash, before c3 is registered; the bootstrap null has not run at v2 cost
+- T5 pre-check (t5impl, 2026-12-07, ADR-073 and its implementation note at the end of `docs/decisions.md`; nothing
+  registered, nothing run on real data): a combination is ONE `StrategySpec` of family `t5` (`spec.components`,
+  `spec.combiner`, built by `strategy.spec.combination`; plain specs keep their hash), run by `backtest/run.py`
+  (`simulate` per ingredient, `backtest/composite.py` weighs the daily returns; one trial, costs not netted and
+  weight moves not charged, `entries` = the smallest ingredient's) and
+  re-run by the validator through the unchanged outbox path (holdout datasets by `search.pipeline.spec_panel_datasets`);
+  `search/combine.py` (causal weight rules equal / inv_vol / ridge, residual correlation, the composition rule),
+  `strategy/space.py` `neighbours`, `search/precheck.py` (list format `PrecheckList`, confirmation splits only,
+  eligibility, the gate at a pooled N that includes its own trials, cap 43, report), `tools/precheck_ingredients.py`
+  (`REGISTERED_LISTS` is empty: only `--trial --synthetic` runs; example `docs/examples/t5-precheck-list.example.json`),
+  failure types `weak_ingredient` / `combo_*`, ledger scope kind `combination`; the pre-check trials join every
+  campaign's pooled N (`campaign_runner.PRECHECK_PRIOR`, read by `tools/run_campaign.py`). Runbook:
+  `docs/operations.md` §25
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -201,3 +214,6 @@ Stack: Python (uv)
 - A test constant named `SECRET` / `*_SECRET` trips ruff S105 (hardcoded password) → name fake credentials `FAKE_*` (e.g. `FAKE_SK`) and keep their values obviously fake (2026-12-04)
 - A plan whose `## 변경 범위` names several paths on one bullet (or a bare file name after a full path) had those files counted as out of scope by the approval hook, which stopped the turn at the fifth → one full path per bullet; when it happens, re-present the plan (EnterPlanMode / ExitPlanMode) with the scope rewritten (2026-12-07)
 - `binance.um.book_ticker_1s` repeats (symbol, event_ns) in 8.8 % of rows: the collector polls REST bookTicker about once a second and an unchanged book keeps its exchange `time` → these are 1 s state samples (ADR-077's 3,240 samples per hour counts them); do not dedupe them as duplicates (2026-12-05)
+- A plan approved in a session started in `C:/dev/auto/code` whose `## 변경 범위` lists relative paths has them resolved against that folder, so edits in another work tree (`C:/dev/auto/code-t5`) counted as out of scope and the turn stopped at the fifth file → write the scope as absolute paths of the work tree, one per bullet (a folder glob such as `.../tests/search/*.py` is accepted) (2026-12-07)
+- `runpy.run_path` returns a COPY of the tool's globals: setting `TOOL["CONSTANT"]` does not change what the tool's functions read → patch through the function (`monkeypatch.setitem(TOOL["main"].__globals__, ...)` after `assert isinstance(TOOL["main"], types.FunctionType)`) (2026-12-07)
+- pyright does not narrow `object` to a `Literal` in a `match` / `case "a" | "b"` → pick the typed value out of the registered tuple (`[t for t in TYPES if t == name]`) (2026-12-07)

@@ -955,3 +955,10 @@
 
 ## v31amend1 (2026-12-07): v3.1 개정 1 반영
 - `docs/plans/2026-12-04-autonomous-quant-research-v3.1.md` 끝에 "개정 1 (2026-12-07)"을 붙였다(초안 `working/2026-12-07-v31-amendment-1.md`, 계획 `docs/plans/2026-12-07-v31amend1.md`). 기준 숫자는 등록하지 않았고 "등록 필요" 항목은 열린 채로 뒀다. 초안의 숫자를 저장소 근거와 대조해 10곳을 고쳤다(목록은 개정 끝). §24 재묶기 절차에 대기 검증 요청 확인 명령(읽기 전용, `(0, 0)`이어야 진행)을 적었다. 코드 변경 없음, 로컬 게이트는 돌리지 않았다(문서만, 사용자 지시).
+
+## t5impl (2026-12-07): ADR-073 구현(T5 재료 사전 점검 경로와 조합 제출 관문) — **구현 끝, 브랜치 `t5impl`(main 반영은 사용자 지시 대기)**
+- 계획 `docs/plans/2026-12-07-t5impl.md`(작업 트리 `C:/dev/auto/code-t5`). 결정과 위험은 `docs/decisions.md` 끝의 "ADR-073 구현 메모", 실행 절차는 `docs/operations.md` §25.
+- 한 것: 결합기 3개(`search/combine.py`), 조합을 하나의 `StrategySpec`으로(계열 `t5`, `components`·`combiner`), 복합 평가(`backtest/composite.py`, `run.py`의 `simulate`), 검증기 holdout 데이터셋의 spec 기준 선택, 이웃 계산(`strategy/space.py`), 사전 점검 본체와 보고(`search/precheck.py`), 도구(`tools/precheck_ingredients.py`), 실패 유형 4개, 장부의 `combination` 범위, 사전 점검 trial의 prior N 합산(`campaign_runner.pooled_n`, `tools/run_campaign.py`), 예시 목록(`docs/examples/`).
+- 하지 않은 것: 재료 목록 등록, 사전 점검 실행(실데이터), 검증기 제출. 등록 숫자를 새로 만들지 않았다.
+- 계획과 달라진 점: ridge 식(구현 메모에 적음, 다시 올린 계획에서 승인). 승인 hook이 상대 경로 범위를 세션 폴더 기준으로 풀어 5번째 파일에서 멈춰, 범위를 절대 경로로 바꿔 다시 승인받았다.
+- 열린 것(사용자 결정·다음 과제): 실제 재료 목록과 예측의 등록(ADR-073 보강), 조합 영역의 닫기 숫자, 조합 제출 명령, 다른 주기 재료의 조합, 실데이터 경로의 첫 확인(등록 뒤 작은 목록으로).

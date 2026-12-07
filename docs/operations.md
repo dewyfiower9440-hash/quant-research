@@ -408,3 +408,22 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 등록 씨앗은 56~67이다. 이 씨앗으로는 시험 실행을 하지 않는다(시험은 씨앗 9; 코드가 막는 것이 아니라 운영 규칙이다).
 - **c3 전 할 일(기록만, 미구현):** (1) 도구가 쓰는 장부 항목에 데이터 버전을 넣는다(ADR-072 결정 6의 데이터 변경 재개 규칙). (2) `tools/run_campaign.py --space-version`이 5를 받게 한다. (3) 등록 v2 실행의 M1 보고(씨앗 59 기준 검사).
 - c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --min-s1-exposure 0.05 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
+
+## 25. T5 재료 사전 점검 (2026-12-07, ADR-073 구현 메모, task `t5impl`)
+- 도구: `tools/precheck_ingredients.py`. 목록 형식은 `search/precheck.py`의 `PrecheckList`, 예시는 `docs/examples/t5-precheck-list.example.json`(합성 시장용, 등록 목록 아님).
+- **지금 돌 수 있는 것은 시험 실행뿐이다.** 등록된 목록이 없다(`REGISTERED_LISTS`가 빈 집합).
+  ```
+  cd C:/dev/auto/code
+  uv run python tools/precheck_ingredients.py --list docs/examples/t5-precheck-list.example.json --trial --synthetic --out C:/dev/qr-data/run/trial-precheck
+  ```
+  - 합성 시장(6종목, 40일, 확인 14일 × 2), 임시 저장소, 사전값 비용. `qr-data`의 데이터베이스와 장부를 건드리지 않는다. 기록의 `trials.precheck`는 0이라 어느 prior N에도 들어가지 않는다.
+  - `--out`은 필수다. 기록은 `trial-precheck-<id>.json` / `.md`로 쓰여 캠페인 도구가 세는 `precheck-*.json`과 겹치지 않는다.
+- **등록 실행(재료 목록 보강 뒤).** 순서: (1) 목록 JSON을 쓴다(재료 8개 이하, 축 2개 이하, 결합기 3개 이하, 예측 칸 전부). (2) ADR-073 보강으로 목록의 sha256과 예측을 등록하고 `REGISTERED_LISTS`에 넣는다(코드 변경, 게이트·CI). (3) `uv run python tools/precheck_ingredients.py --list <목록>`.
+  - 읽는 것: `run/cost-calibration/`의 보정표(목록의 `cost_calibration`), `run/campaign-*.json`과 `run/precheck-*.json`(이전 N), `run/data-queue-state.json`(끝나지 않은 tier의 데이터는 거부).
+  - 쓰는 것: `run/precheck-<id>.json`(기록), `run/precheck-<id>.md`(보고), 연구 장부의 trial, 영역 숫자가 목록에 있으면 `run/absence-ledger.json`.
+  - 잠금 `run/research.lock`을 캠페인과 같이 쓴다. 캠페인 tick과 겹치면 exit 2다.
+  - 종료 코드: 0 끝, 3 거부(미등록 목록, 예측 누락, 보정표 없음, 끝나지 않은 tier, 연구 창 밖 읽기, trial 상한), 2 잠금, 1 읽지 못하는 상태 파일.
+  - **실데이터 경로는 아직 한 번도 돌지 않았다.** 첫 실행 전에 작은 목록(재료 1개, 이웃 없음)으로 등록 절차까지 포함해 한 번 확인한다.
+- 기록(`run/precheck-<id>.json`)은 끝에 한 번 쓰인다. 기록이 있는 사전 점검은 끝난 것이라 다시 돌리면 거부한다(exit 3). 기록 없이 중단된 실행만 같은 명령으로 잇고, 같은 실험(spec·데이터 버전·창·비용)의 끝난 trial은 다시 평가하지 않는다.
+- 사전 점검이 끝나면 그 trial 수가 다음 캠페인 tick의 `prior_s3` 출력에 `precheck`로 보인다. `run/precheck-*.json`이 깨져 있으면 캠페인 도구가 시작 전에 exit 1로 멈춘다.
+- 검증기 제출은 이 도구가 하지 않는다. 보고 5절의 S3 trial id가 제출 대상이다(명령은 목록 등록 때 정한다, ADR-075의 α 재검토가 먼저다).
