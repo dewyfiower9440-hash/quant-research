@@ -682,7 +682,8 @@ def holdout_evaluation(
     base = run_backtest(spec, holdout, catalog, ledger, base_cfg, stage="reference", fold="holdout")
     pnl = _pnl(ledger, base) if base.status == "done" else np.zeros(0)
     stressed: dict[str, float | None] = {}
-    stressed_p: dict[str, float | None] = {}  # ADR-076 decision 2: recorded, not judged
+    # ADR-076 decision 2: recorded for every stress; since addendum 2 the lag stresses are judged by it (`decide`)
+    stressed_p: dict[str, float | None] = {}
 
     def book(name: str, out: RunOutcome) -> None:
         if out.status != "done":
