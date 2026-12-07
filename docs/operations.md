@@ -416,7 +416,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     5. 재묶기 dry-run
     6. `--apply`
     7. 기록 문서 커밋
-    8. M2 재확인(씨앗 68)
+    8. M2 재확인(씨앗 68) — **완료(2026-12-08, valid; `docs/measurements/2026-12-08-m2v4-verdict.md`)**
     9. ~~탐침(씨앗 64)~~ (정정 2026-12-07) 탐침은 다시 돌리지 않는다. 이미 끝났고(not_reproduced), 탐침 모드는 검증기 판정을 쓰지 않아(`tools/measure_funnel_power.py:877` "no search, no verdict") 규칙 변경과 무관하다.
     - (2026-12-07) 1~7은 실행됐다: main `1272166`, 재묶기 12:47Z, 기록 `docs/measurements/2026-12-07-validator-rule-rebind-2.md`.
     - 2~6 사이에 검증기 예약 작업(`qr-validator`)이 돌면 **거부(예외)로 끝나는 것이 정상이다**: 새 코드의 규칙 해시(`cd87ba40…`)가 예산의 해시(`6f442c6d…`)와 달라 `ensure_budget`가 시작을 막는다(질의·제출은 생기지 않고 재묶기 조건도 깨지지 않는다). 이 실패를 고치려 하지 말고 재묶기를 마친다.
@@ -431,6 +431,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - `valid: true`면 같은 명령에서 `--strength-zero`를 빼고 `--max-minutes 600`을 붙인다.
     - 보고서의 "M2 유효 판정"을 읽고 위 분기(`extend_overfit` 등)를 따른다. 다음 절 "ADR-076 lag 규칙별 생존"(OLD·B·C4의 단독 탈락)도 함께 읽는다.
     - 기준선 규칙(첫 유효 M2)과 허용치는 바뀌지 않았다.
+    - **(2026-12-08) 완료.** 344행(`funnel-power-m2-v4.jsonl`, 행 `code_sha` `4a31bc8`), 강도 0 유효, M2 유효 판정 `valid`(lookahead 8/8, overfit 1/1, short_holdout 5/5), 귀무 후보 0/80, 심은 신호 통과 27/240, lag 규칙별 생존 OLD 28 / B 21 / C4 27. 판정 기록 `docs/measurements/2026-12-08-m2v4-verdict.md`. 현행 규칙의 첫 유효 M2이므로 다음 M2는 `--m2-baseline C:/dev/qr-data/run/funnel-power-m2-v4.jsonl`로 견준다. 씨앗 68로 다시 돌리지 않는다.
   - 등록 씨앗은 56~68이다.
 - **c3 전 할 일(기록만, 미구현):** (1) 도구가 쓰는 장부 항목에 데이터 버전을 넣는다(ADR-072 결정 6의 데이터 변경 재개 규칙). (2) `tools/run_campaign.py --space-version`이 5를 받게 한다. (3) 등록 v2 실행의 M1 보고(씨앗 59 기준 검사). (4) ADR-078의 잔차 선택을 c3 기본으로: `--selection-sr residual` 플래그(지금 도구에 없고 `CampaignConfig.selection_sr`의 기본은 `"raw"`). (5) `--stage1-rule` 플래그. (6) 하네스 `--trial`이 등록 씨앗을 거부하게 한다(ADR-070~078 정정 보강 5).
 - c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. `--min-s1-exposure`는 쓰지 않는다(S1 노출 스위치 미채택, ADR-070 보강 2026-12-07; 이 줄의 옛 값 0.05는 2026-12-07에 뺐다). `--harness-recovery`의 z 4 회수는 현행 검증기 규칙(C4(0.25))으로 다시 잰 값을 쓴다(ADR-070~078 정정 보강 1). 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
