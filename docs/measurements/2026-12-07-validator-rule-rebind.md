@@ -17,9 +17,9 @@
 
 ## 3. dry-run 출력 (`uv run python tools/rebind_validator_rule.py`, 한 줄 그대로)
 ```
-{"db": "C:\\dev\\qr-data\\meta\\validator.db", "epoch": 2, "expected_old": "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c", "new": "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f", "state": {"epoch": 2, "k": 20, "used": 0, "rule_hash": "9755de81…", "submissions": 0, "verdicts": 0}, "would_change": true, "problem": null, "applied": false, "backup": null}
+{"db": "C:\\dev\\qr-data\\meta\\validator.db", "epoch": 2, "expected_old": "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c", "new": "6f442c6dd2a6c0d492b1982527f0f03cc79779f270acd957e456b0e4b0decb8f", "state": {"epoch": 2, "k": 20, "used": 0, "rule_hash": "9755de81269ab9340f2a49378b2700080cadb21e10b23b2f822f1a8bdc87ad5c", "submissions": 0, "verdicts": 0}, "would_change": true, "problem": null, "applied": false, "backup": null}
 ```
-- `state.rule_hash`는 전달받은 문자열이 `9755de81…`로 줄여져 있었다. 도구가 낸 전체 값은 이 기록에 없다. `expected_old`와 같은 값이어야 `problem`이 `null`이므로(다르면 거부한다) 전체 값은 `expected_old`의 것으로 읽는다 [추론].
+- `state.rule_hash`는 `expected_old`와 같은 값이다(터미널 원본 출력 기준. 처음 전달받은 문자열에는 `9755de81…`로 줄여져 있었고, 사용자가 전체 값을 다시 알려 줘 바로잡았다).
 
 ## 4. `--apply` 출력 (`uv run python tools/rebind_validator_rule.py --apply`, 한 줄 그대로)
 ```
