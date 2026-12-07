@@ -112,7 +112,10 @@ Stack: Python (uv)
   `--overfit-x2`, `m2_validity` (the M2 report's first section), `M2_TOLERANCE` (0.10 / 0.05 / 0.10 / 0, `--m2-tolerance`
   for trials only), `brain.power_statement.regression_power`; settings v2 hash `fa42d9e1…` (`--m4b-report` still checks
   the M4b rows against `M4B_SETTINGS_DIGEST` = `e4cade98…`; merge to main only on the user's word, after M4a / M4b / M4c are all measured under the old rule; the re-binding only right after that merge);
-  `capture.run.git_sha` reads a linked work tree (`.git` file). Registered seeds are now 56..67
+  `capture.run.git_sha` reads a linked work tree (`.git` file). Registered seeds are now 56..67. M4 closed 2026-12-07
+  (`m4close`, addenda to ADR-070 / 072 / 074): M4b stopped early by the user, the S1 exposure switch is not adopted
+  (default off, no `m4b_judgment` verdict); the repetition (`--repeat`) is on hold until after c3; the probe (seed 64)
+  runs after the merge to main under the new hash, before c3 is registered; the bootstrap null has not run at v2 cost
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

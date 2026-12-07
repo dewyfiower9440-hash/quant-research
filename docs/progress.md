@@ -924,3 +924,31 @@
 - **셀 간·실행 간 비교에 주는 영향.** 씨앗이 다른 두 실행의 같은 셀(예: M2 재실행 대 M4b 끔의 mean_reversion, low_vol)을 견줄 때 차이에는 실행 단위 탐색 효과가 섞인다. 정확 검정의 p는 이 효과를 무시한 값이다. 같은 실행 안의 끔/켬 짝 비교(M4b)는 두 팔이 같은 60점을 쓰므로 이 효과가 상쇄되지만, 결론은 "그 60점에서의 차이"에 한정된다. M2 기준선 대비 회귀 판정(`detect_regression`)도 기준선과 다음 M2의 씨앗이 같으면 같은 점을, 다르면 다른 점을 쓴다는 점을 읽을 때 적는다.
 - **이미 있는 장치.** ADR-072 결정 5의 같은 시장 반복(43시장 × 5씨앗, `--repeat`)이 재는 것이 이 효과(ρ_rep)다. 그 측정 결과가 탐색 변동의 크기를 준다.
 - **이번에 하지 않은 것.** 반복마다 탐색 씨앗을 달리하는 변경(등록 설계와 설정 해시를 바꾸는 일), 구간 보정. 다음 하네스 버전의 과제로 남긴다. 그때까지 M2·M4의 셀 회수율은 (셀, 실측 z, 씨앗)과 함께 적는다.
+
+## m4close (2026-12-07): M4b 조기 종료, M4c 결정, main 반영 준비 — **사용자 실행 대기(main 반영, 재묶기, M2 재확인, 탐침)**
+- 계획 `docs/plans/2026-12-07-m4close.md`, 결정 `docs/decisions.md` ADR-070·072·074 보강(2026-12-07), 절차 `docs/operations.md` §24. 브랜치 `m2v2verdict`(작업트리 `C:\dev\auto\code-wt`). 코드 변경 없음(문서만).
+- **상태 확인(읽기만).** `funnel-power-m4b-on.jsonl`은 548행(지시문의 544가 아니라 반복 하나가 더 끝난 548: 귀무 4계열 × 반복 0~136), 마지막 줄 온전, 깨진 줄 0, 전부 귀무·오류 0, 출처 f61e996 / `e4cade98…`. 측정 프로세스 없음(수집기 supervisor와 언어 서버뿐). 파일은 고치지 않았다.
+- **M4b 조기 종료(사용자 결정).** 스위치 S1 노출 미채택, 기본 꺼짐 유지. `m4b_judgment` 판정이 아니라 사용자 중단 결정이다. 사유 셋과 단서((a)의 켬 값은 미확인), 보존 파일의 행 수·SHA-256, 재개 조건(f61e996에서만)은 ADR-070 보강에 있다.
+- **M4a.** M4b 끔 실행(1,404행)이 v2 원본의 M1a 회수 측정을 겸한다(사용자 결정). 저장소에 M4a의 내용을 정한 문장은 없었고 반대 근거도 없었다. z 2는 재지 않았다.
+- **M4c 판단표와 결정.**
+
+  | | 같은 시장 반복 (`--repeat`, ADR-072 결정 5) | 탐침 (`--probe low_vol`, 씨앗 64, ADR-074) |
+  |---|---|---|
+  | 재는 것 | z 4 규칙 2셀의 회수(검증기 통과)의 같은 시장 내 상관 ρ_rep | low_vol 격자 중앙 spec의 자기 z, 귀무 4변형 × 444(판정 없음) |
+  | c3와의 연결 | ρ_rep 상한은 `absent_with_power`에만 쓰이고 그 판정은 닫혀 있다(`RHO_UPPER_COVERAGE_OK = False`, `tools/run_campaign.py`는 ρ 없이 `exhausted`만 기록). 이 측정 없이 c3 등록 가능 | c3 규칙·N 상한과 무관. H5면 low_vol·`equal_capped` 실데이터 후보에 β·잔차 경고 |
+  | 지금 얻을 정보 | 대표 셀 회수 1/43·0/43이라 추정이 안 나오거나 구간이 매우 넓다[추론] | v2 귀무 0/888(켬 0/548)은 neutral 원본까지만 답한다. bootstrap 원본의 치우침 구조는 남는다 |
+  | 검증기 규칙 의존 | 의존(회수 = `validated`) | 의존하지 않음(`probe_z`는 판정 경로를 타지 않음) |
+  | main 반영 뒤 실행 | 해시 `fa42d9e1…`, 씨앗 66, 새 상태 파일, `--setup M4`는 읽기만(코드 읽기로 확인, 실행은 미확인). 뜻이 "새 규칙의 ρ_rep"로 바뀐다 | 해시만 `fa42d9e1…`로 바뀌고 의미는 같다. 씨앗 64, 새 상태 파일 |
+  | **사용자 결정** | **c3 전 보류**(ADR-072 보강). `absent_with_power`를 열 때 새 규칙으로 잰다 | **main 반영 뒤 실행, c3 등록 전에 끝냄**(ADR-074 보강) |
+
+- **열린 항목.** v2 비용에서 bootstrap 귀무는 아직 한 번도 돌지 않았다. 이후 R1·선택 규칙 확인 측정의 사전 등록에 bootstrap 귀무를 포함한다(ADR-071 결정 4, ADR-070 보강에 기록).
+- **지난 결정 미반영분.** 없다. 재묶기 기록 절차와 "재묶기는 main 반영 직후에만"(§24), `null_pipeline.py`의 주석은 adr076impl에서 이미 반영됐다(커밋 4b71a6e, 2112136).
+- **main 반영 준비.** `C:\dev\auto\code`는 main = origin/main = f61e996이고 미커밋은 `docs/plans/2026-12-07-causesim.md`(추적 안 됨, causesim 세션 소유) 하나다. 이 브랜치에는 그 경로가 없어 fast-forward와 충돌하지 않는다.
+- **사용자 실행 순서(`C:/dev/auto/code`에서).**
+  1. `git status --short`(causesim 계획 파일만 보여야 한다) → `git merge --ff-only m2v2verdict`
+  2. 게이트 `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest -q --cov -n 4` → `git push` → CI 확인
+  3. `uv run python tools/run_validator.py --check-calibration`, 대기 검증 요청 수 확인 → `uv run python tools/rebind_validator_rule.py`(dry-run)
+  4. `uv run python tools/rebind_validator_rule.py --apply` → 백업 파일의 SHA-256
+  5. `docs/measurements/2026-12-07-validator-rule-rebind.md` 작성·커밋(§24의 다섯 항목)
+  6. M2 재확인(씨앗 67): `--strength-zero` 먼저, `valid: true`면 본 실행(§24)
+  7. 탐침(씨앗 64, 약 41분): `uv run python tools/measure_funnel_power.py --m1 m1a --probe low_vol --cost cost-cal-v1:ecb38effb8f1 --seed 64 --z 4 --state C:/dev/qr-data/run/funnel-power-m4c-probe.jsonl`
