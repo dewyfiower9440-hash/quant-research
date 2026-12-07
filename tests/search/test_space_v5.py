@@ -57,7 +57,9 @@ def test_the_cross_sectional_families_are_those_whose_template_ranks_the_univers
 
 
 def test_every_v4_space_has_a_v5_twin_that_differs_in_equal_sizing_and_the_cross_sectional_side_only() -> None:
-    assert len(SPACES_V5) == len(SPACES_V4) > 0
+    # t5fix1 (ADR-073 addendum): `taker_share@1d/v5` is the one v5 space without a v4 twin
+    assert set(SPACES_V5) - {n.removesuffix("/v4") + "/v5" for n in SPACES_V4} == {"taker_share@1d/v5"}
+    assert len(SPACES_V5) == len(SPACES_V4) + 1 and len(SPACES_V4) > 0
     for name, v4 in SPACES_V4.items():
         v5 = SPACES_V5[name.removesuffix("/v4") + "/v5"]
         assert (v5.params, v5.timeframe, v5.warmup_bars, v5.template_family) == (

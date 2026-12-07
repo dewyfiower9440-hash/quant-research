@@ -79,6 +79,7 @@ Family = Literal[
     "oi_positioning",
     "taker_flow",
     "spot_basis",  # v2.3 step 8
+    "taker_share",  # t5fix1 (ADR-073 addendum): klines taker buy share, space v5 1d only, not drawn by campaigns
     "combo",  # v2.4 step 6 (ADR-053): a linear combination of the cross-sectional families' signals
     "ridge",  # v2.4 step 7 (ADR-054): the same terms plus fixed auxiliary features, ridge coefficients
     "t5",  # ADR-073: a combination of ingredient specs (`components`) under a fixed weight rule (`combiner`)

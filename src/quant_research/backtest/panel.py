@@ -23,7 +23,7 @@ import polars as pl
 from quant_research.catalog.universe_load import split_multiplier
 from quant_research.data.access import PointInTime
 from quant_research.data.lake import load_bulk
-from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT
+from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT, TAKER_BUY_QUOTE
 
 MINUTE_NS = 60 * 10**9
 DAY_NS = 86_400 * 10**9
@@ -65,6 +65,13 @@ def bars(minutes: pl.DataFrame, timeframe_ns: int, *, offset_ns: int = 0, prefix
     for extra in ("volume", "quote_volume"):
         if extra in minutes.columns:
             aggs.append(pl.col(extra).sum().alias(f"{prefix}{extra}"))
+    if TAKER_BUY_QUOTE in minutes.columns:  # t5fix1: the klines' taker buy notional (flow family `taker_share`)
+        # a bar whose minutes carry no value stays null: polars sums an all-null group to 0, which the input rule
+        # (`pipeline.missing_inputs`) would count as data
+        taker = pl.col(TAKER_BUY_QUOTE)
+        aggs.append(
+            pl.when(taker.is_not_null().any()).then(taker.sum()).otherwise(None).alias(f"{prefix}{TAKER_BUY_QUOTE}")
+        )
     if "available_ns" in minutes.columns:
         aggs.append(pl.col("available_ns").max().alias(f"{prefix}available_ns"))
     return (

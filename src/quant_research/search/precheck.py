@@ -53,7 +53,7 @@ from quant_research.search.multiplicity import expected_max_sr
 from quant_research.search.pipeline import existing_trial, missing_inputs
 from quant_research.search.residual import sr_of
 from quant_research.strategy.canonical import spec_hash
-from quant_research.strategy.ops import KLINES, MARK
+from quant_research.strategy.ops import KLINES, MARK, OPS, TAKER_BUY_QUOTE
 from quant_research.strategy.s0 import check
 from quant_research.strategy.space import Point, build_point, neighbours, s0_context, space_of
 from quant_research.strategy.spec import MAX_COMPONENTS, Combiner, StrategySpec, combination
@@ -64,8 +64,12 @@ WINDOWS = ("w1", "w2")  # both confirmation splits (decision 2b); w2 is the comb
 OWN, CROSS = "w2", "w1"
 Source = Literal["price", "derivatives", "liquidation", "flow", "cross_exchange", "event", "onchain"]
 BASE_DATASETS = frozenset({KLINES, MARK})  # what every backtest reads: prices only
+# t5fix1: the columns of the price datasets a price ingredient may read, and the order-flow columns
+PRICE_COLUMNS = frozenset({"open", "high", "low", "close", "volume", "quote_volume", "atr", "mark_close"})
+FLOW_COLUMNS = frozenset({TAKER_BUY_QUOTE, "taker_ls"})
 Json = dict[str, object]
 PanelSource = Callable[[str, StrategySpec], Panel]  # (window, spec) -> the confirmation panel of that window
+NO_DATA = "no_data"  # t5fix1: a run the input rule stopped before any trial
 
 
 class PrecheckError(AppError):
@@ -158,12 +162,26 @@ class Planned:
         return 1 + len(self.neighbours)
 
 
+def data_columns(spec: StrategySpec) -> frozenset[str]:
+    """The panel columns the spec's data operators read (the way `backtest.run.spec_datasets` finds them)."""
+    text = spec.model_dump_json()
+    return frozenset(
+        op.column for name, op in OPS.items() if op.kind == "data" and op.column and f'"op":"{name}"' in text
+    )
+
+
 def _source_problem(entry: Ingredient, spec: StrategySpec) -> str | None:
+    """The sources the spec can show: price reads price columns of the price datasets only, derivatives reads
+    another dataset, flow reads a flow column (t5fix1: the taker share lives in the klines dataset, so a dataset
+    check could not tell it from a price spec). The other sources are what the list states."""
     extra = set(spec_datasets(spec)) - BASE_DATASETS
-    if entry.source == "price" and extra:
-        return f"source price, but the spec reads {sorted(extra)}"
+    columns = data_columns(spec)
+    if entry.source == "price" and (extra or columns - PRICE_COLUMNS):
+        return f"source price, but the spec reads {sorted(extra or columns - PRICE_COLUMNS)}"
     if entry.source == "derivatives" and not extra:
         return "source derivatives, but the spec reads prices only"
+    if entry.source == "flow" and not columns & FLOW_COLUMNS:
+        return f"source flow, but the spec reads no flow column ({sorted(FLOW_COLUMNS)})"
     return None
 
 
@@ -239,10 +257,11 @@ def check_confirmation(panel: Panel, bounds: tuple[int, int], window: str) -> No
 
 @dataclass(frozen=True, slots=True)
 class Run:
-    """One spec on one confirmation split: the trial and what the report needs from it."""
+    """One spec on one confirmation split: the trial and what the report needs from it. Status `no_data` (t5fix1):
+    the panel missed an input of the spec, nothing was evaluated and no trial was written (`trial_id` None)."""
 
     window: str
-    trial_id: int
+    trial_id: int | None
     status: str
     reason: str | None
     pnl: F64
@@ -252,6 +271,10 @@ class Run:
     @property
     def done(self) -> bool:
         return self.status == "done"
+
+    @property
+    def no_data(self) -> bool:
+        return self.status == NO_DATA
 
     @property
     def sr_net(self) -> float | None:  # the run's SR: after the calibrated taker costs
@@ -333,13 +356,15 @@ def missing_data(spec: StrategySpec, panel: Panel, *, require_funding: bool) -> 
 def evaluate(env: Env, spec: StrategySpec, window: str, *, stage: Stage, fold: str) -> Run:
     """One trial: `spec` on the confirmation split of `window`. A finished trial of the SAME experiment (spec,
     panel data, window, costs) in this fold is reused, so a re-run evaluates nothing twice; another panel or
-    another cost table is another experiment and is evaluated."""
+    another cost table is another experiment and is evaluated. A panel that misses an input of the spec (the
+    campaigns' input rule) gives a `no_data` run and no trial (t5fix1): the caller records it and goes on."""
     if window not in env.bounds:
         raise PrecheckError(f"unknown window {window!r}: a pre-check reads {sorted(env.bounds)}")
     panel = env.panels(window, spec)
     check_confirmation(panel, env.bounds[window], window)
     if missing := missing_data(spec, panel, require_funding=env.require_funding):
-        raise PrecheckError(f"{window}: the panel does not cover {list(missing)} for the spec (no judgement on it)")
+        why = f"{window}: the panel does not cover {list(missing)} for the spec (no judgement on it)"
+        return Run(window, None, NO_DATA, why, np.zeros(0), np.zeros(0), 0.0)
     h, conf = experiment_config(spec, panel, env.catalog, env.config())
     prior = existing_trial(env.ledger, experiment_key(h, conf), stage, fold)
     if prior is None:
@@ -372,6 +397,12 @@ class IngredientResult:
     eligible: bool
     reasons: tuple[str, ...]
 
+    @property
+    def no_data(self) -> bool:
+        """t5fix1: the ingredient or one of its neighbours missed an input on some split."""
+        runs = [*self.runs.values(), *(r for _, per in self.neighbour_runs for r in per.values())]
+        return any(r.no_data for r in runs)
+
 
 def eligibility(runs: Mapping[str, Run], neighbour_runs: Sequence[tuple[str, Mapping[str, Run]]]) -> list[str]:
     """Decision 2(e): why an ingredient does NOT qualify (empty: it does). On both confirmation splits the SR
@@ -387,7 +418,11 @@ def eligibility(runs: Mapping[str, Run], neighbour_runs: Sequence[tuple[str, Map
             if sr is None or not sr > 0:
                 out.append(f"{window}: {name} {_fmt(sr)} is not > 0")
         for label, per_window in neighbour_runs:
-            sr = per_window[window].sr_net
+            neighbour = per_window[window]
+            if neighbour.no_data:  # t5fix1: a neighbour without data cannot show the plateau
+                out.append(f"{window}: neighbour {label} not evaluated ({neighbour.reason})")
+                continue
+            sr = neighbour.sr_net
             if sr is None or not sr > 0:
                 out.append(f"{window}: neighbour {label} SR {_fmt(sr)} is not > 0")
     return out
@@ -464,20 +499,44 @@ def _off_weight(chosen: Sequence[IngredientResult], combiner: Combiner) -> float
     return total / days if days else None
 
 
+def _combo_fold(plist: PrecheckList, combiner: Combiner) -> str:
+    return f"precheck:{plist.precheck_id}:combo:{combiner.kind}"
+
+
 def evaluate_combinations(env: Env, plist: PrecheckList, chosen: Sequence[IngredientResult]) -> list[ComboResult]:
     """Decision 4: the chosen ingredients under every registered combiner, one spec each, on both confirmation
-    splits (own = w2 as an S3 trial, cross = w1 in fold `...:x`, as the campaigns do)."""
+    splits (own = w2, cross = w1 in fold `...:x`, as the campaigns do). These are `reference` trials (t5fix1): which
+    combiner is judged is known only after all of them ran, and a finished trial's stage cannot change, so only
+    `confirm_judged` writes the S3 trials the validator's outbox accepts."""
     out: list[ComboResult] = []
     specs = tuple(r.planned.spec for r in chosen)
     for combiner in plist.combiners:
         spec = combination(specs, combiner)
         if violations := check(spec):
             raise PrecheckError(f"combination {combiner.kind}: S0: {'; '.join(violations)}")
-        fold = f"precheck:{plist.precheck_id}:combo:{combiner.kind}"
-        own = evaluate(env, spec, OWN, stage="S3", fold=fold)
-        cross = evaluate(env, spec, CROSS, stage="S3", fold=f"{fold}:x")
+        fold = _combo_fold(plist, combiner)
+        own = evaluate(env, spec, OWN, stage="reference", fold=fold)
+        cross = evaluate(env, spec, CROSS, stage="reference", fold=f"{fold}:x")
         out.append(ComboResult(combiner, spec, own, cross, _off_weight(chosen, combiner)))
     return out
+
+
+def confirm_judged(env: Env, plist: PrecheckList, combo: ComboResult) -> tuple[Run, Run]:
+    """t5fix1 (user decision 2026-12-08): the judged combination evaluated again as S3, own and cross, in the folds
+    of its reference trials. The same spec: the pooled N's spec units do not change, the ledger gets two rows. The
+    run is deterministic, so a result that differs from the reference trial's is an error, not a second chance."""
+    fold = _combo_fold(plist, combo.combiner)
+    own = evaluate(env, combo.spec, OWN, stage="S3", fold=fold)
+    cross = evaluate(env, combo.spec, CROSS, stage="S3", fold=f"{fold}:x")
+    for s3, ref in ((own, combo.own), (cross, combo.cross)):
+        if s3.status != ref.status or not np.array_equal(s3.pnl, ref.pnl):
+            raise PrecheckError(
+                f"combination {combo.combiner.kind} {s3.window}: the S3 run (trial {s3.trial_id}, {s3.status}) differs "
+                f"from its reference run (trial {ref.trial_id}, {ref.status}). A run resumed after the engine code "
+                "changed reuses the old reference trials (the experiment key holds no code version): such a list "
+                "needs a new precheck_id"
+            )
+    return own, cross
 
 
 def stage1_bar(rule: Stage1Rule, n: int, days: int) -> float:
@@ -527,7 +586,10 @@ def judge(plist: PrecheckList, combos: Sequence[ComboResult], pooled_n: int) -> 
         "pooled_sr_residual": combo.pooled("residual")[0],
         "cause": cause,
         "passed": cause == "candidate",
-        "s3_trial_id": combo.own.trial_id,  # what a submission would name; the pre-check does not submit
+        "reference_trial_id": combo.own.trial_id,
+        # what a submission would name (filled by `run_precheck` from `confirm_judged`); the pre-check does not submit
+        "s3_trial_id": None,
+        "s3_cross_trial_id": None,
         "off_weight": combo.off_weight,
     }
 
@@ -537,7 +599,11 @@ def failures(
 ) -> list[Json]:
     """Decision 6: the failure types of this pre-check (`brain.failure_types`)."""
     out: list[Json] = [
-        {"type": "weak_ingredient", "subject": r.planned.entry.id, "detail": "; ".join(r.reasons)}
+        {
+            "type": "ingredient_no_data" if r.no_data else "weak_ingredient",
+            "subject": r.planned.entry.id,
+            "detail": "; ".join(r.reasons),
+        }
         for r in results
         if not r.eligible
     ]
@@ -581,7 +647,19 @@ def run_precheck(env: Env, plist: PrecheckList, *, prior_n: int, trial: bool) ->
     spec_units = sum(r.planned.trials for r in results) + len(combos)
     pooled_n = prior_n + spec_units  # the combination is judged against every trial of this pre-check too
     judgement = judge(plist, combos, pooled_n) if combos else None
-    rows = 2 * spec_units  # each spec on both confirmation splits
+    if judgement is not None:
+        judged = next(c for c in combos if c.combiner.kind == judgement["combiner"])
+        s3_own, s3_cross = confirm_judged(env, plist, judged)
+        judgement["s3_trial_id"], judgement["s3_cross_trial_id"] = s3_own.trial_id, s3_cross.trial_id
+    # the trials written (review, t5fix1): each spec on both confirmation splits, the judged combination once more
+    # as S3 (the same spec); a `no_data` run wrote none, a reused trial counts once
+    runs = [
+        run for r in results for run in (*r.runs.values(), *(n for _, per in r.neighbour_runs for n in per.values()))
+    ] + [run for c in combos for run in (c.own, c.cross)]
+    written = {run.trial_id for run in runs if run.trial_id is not None}
+    if judgement is not None:
+        written |= {t for t in (judgement["s3_trial_id"], judgement["s3_cross_trial_id"]) if isinstance(t, int)}
+    rows = len(written)
     sources = [by_id[i].planned.entry.source for i in selection.chosen]
     return {
         "precheck_id": plist.precheck_id,
@@ -804,7 +882,10 @@ def render_report(state: Mapping[str, object]) -> str:
             f"- 문턱 {_cell(judgement.get('bar'))} = 규칙 {judgement.get('rule')}, N {judgement.get('pooled_n')}, "
             f"{judgement.get('pooled_days')}일",
             f"- 결과: {'통과(후보)' if judgement.get('passed') else '미달'} ({judgement.get('cause')}), "
-            f"S3 trial {judgement.get('s3_trial_id')}, 영역 {state.get('area')}",
+            f"S3 trial {judgement.get('s3_trial_id')} (교차 {judgement.get('s3_cross_trial_id')}), "
+            f"영역 {state.get('area')}",
+            "- 결합기는 모두 reference trial로 평가하고, 판정된 조합만 같은 spec을 S3로 한 번 더 평가한다"
+            "(결과가 같아야 한다. 판정되지 않은 결합기는 제출 경로에 오르지 않는다).",
             "- 이 도구는 검증기에 제출하지 않는다.",
         ]
     else:
@@ -819,7 +900,7 @@ def render_report(state: Mapping[str, object]) -> str:
         "## 7. trial 회계",
         "",
         f"- spec 단위 {trials.get('spec_units')} (상한 {trials.get('cap')}), 장부 줄 {trials.get('ledger_rows')} "
-        "(spec마다 두 확인 분할)",
+        "(spec마다 두 확인 분할, 판정된 조합의 S3 두 줄 포함)",
         f"- 이전 N {trials.get('prior_n')} + 이번 {trials.get('spec_units')} = 판정 N {trials.get('pooled_n')}",
         f"- 이후 캠페인의 prior N에 더해지는 수: {trials.get(PRECHECK_PRIOR)}",
         "",

@@ -22,6 +22,7 @@ from quant_research.search.precheck import (
     MAX_PRECHECK_TRIALS,
     ComboResult,
     Env,
+    IngredientResult,
     PrecheckError,
     PrecheckList,
     Run,
@@ -77,7 +78,9 @@ def body(**changes: object) -> Body:
         "cost_calibration": "",
         "correlation_limit": 1.0,
         "diluted_limit": 0.5,
-        "ingredients": [momentum("px-mom", "price", 48), momentum("fl-mom", "flow", 96, ("lookback",))],
+        # t5fix1: the second ingredient stands for another source with a price spec; `event` is a source the list
+        # declares (not checked), `flow` would need a flow column (`_source_problem`)
+        "ingredients": [momentum("px-mom", "price", 48), momentum("fl-mom", "event", 96, ("lookback",))],
         "combiners": [{"kind": "equal"}, {"kind": "inv_vol", "lookback_days": 3}],
     }
     out.update(changes)
@@ -201,7 +204,7 @@ def test_ingredients_of_different_timeframes_cannot_share_a_combination() -> Non
     space = space_of("momentum@4h")
     slow: Body = {
         "id": "slow",
-        "source": "flow",
+        "source": "event",
         "space": "momentum@4h",
         "params": {a.name: a.values()[0] for a in space.params},
         "struct": {a.name: a.values()[0] for a in space.struct},
@@ -309,9 +312,11 @@ def test_the_report_numbers_of_a_run_follow_their_definitions() -> None:
 # --- the whole pre-check ---
 
 
-def test_ingredients_are_reference_trials_and_a_combination_is_one_s3_spec_on_both_splits(
+def test_ingredients_are_reference_trials_and_only_the_judged_combination_is_an_s3_spec_on_both_splits(
     env: tuple[Catalog, TrialLedger], pairs: dict[str, tuple[Panel, Panel]]
 ) -> None:
+    """t5fix1: every combiner is evaluated as a `reference` trial; only the judged one is evaluated again as S3
+    (own and cross), so an unjudged combiner can never reach the validator's outbox."""
     result = run_precheck(make_env(env, pairs), listed(), prior_n=100, trial=False)
     ingredients = cast(list[dict[str, object]], result["ingredients"])
     assert [i["eligible"] for i in ingredients] == [True, True]  # the fixture's two momentum ingredients qualify
@@ -319,16 +324,43 @@ def test_ingredients_are_reference_trials_and_a_combination_is_one_s3_spec_on_bo
     trials = section(result, "trials")
     assert trials["spec_units"] == 5 + 3 + 2  # two ingredients with their neighbours, two combiners
     stored = rows(env[1])
-    assert len(stored) == trials["ledger_rows"] == 2 * 10  # every spec on both confirmation splits
+    # every spec on both confirmation splits, plus the judged combination's S3 pair
+    assert len(stored) == trials["ledger_rows"] == 2 * 10 + 2
     assert {s for s, f, _ in stored if ":combo:" not in f} == {"reference"}
-    assert sorted(f for s, f, _ in stored if s == "S3") == [
+    assert sorted(f for s, f, _ in stored if ":combo:" in f and s == "reference") == [
         "precheck:t:combo:equal",
         "precheck:t:combo:equal:x",
         "precheck:t:combo:inv_vol",
         "precheck:t:combo:inv_vol:x",
     ]
+    kind = str(section(result, "judgement")["combiner"])
+    assert sorted(f for s, f, _ in stored if s == "S3") == [f"precheck:t:combo:{kind}", f"precheck:t:combo:{kind}:x"]
     assert all(status == "done" for _, _, status in stored)
-    assert result["area"] == combo_area(["price", "flow"], str(section(result, "judgement")["combiner"]))
+    assert result["area"] == combo_area(["price", "event"], kind)
+
+
+def test_the_judged_combinations_s3_trials_repeat_its_reference_result(
+    env: tuple[Catalog, TrialLedger], pairs: dict[str, tuple[Panel, Panel]]
+) -> None:
+    result = run_precheck(make_env(env, pairs), listed(), prior_n=100, trial=False)
+    judgement = section(result, "judgement")
+    combo = next(
+        c
+        for c in cast(list[dict[str, object]], result["combinations"])
+        if cast(dict[str, object], c["combiner"])["kind"] == judgement["combiner"]
+    )
+    own, cross = cast(dict[str, object], combo["own"]), cast(dict[str, object], combo["cross"])
+    conn = env[1].store.conn
+    stage = {int(r[0]): str(r[1]) for r in conn.execute("select trial_id, stage from trial").fetchall()}
+    assert stage[cast(int, own["trial_id"])] == stage[cast(int, cross["trial_id"])] == "reference"
+    s3_own, s3_cross = judgement["s3_trial_id"], judgement["s3_cross_trial_id"]
+    assert isinstance(s3_own, int) and isinstance(s3_cross, int)
+    assert stage[s3_own] == stage[s3_cross] == "S3"
+    sr = {
+        int(r[0]): json.loads(str(r[1]))["sr_daily"]
+        for r in conn.execute("select trial_id, metrics_json from trial").fetchall()
+    }
+    assert sr[s3_own] == sr[cast(int, own["trial_id"])] and sr[s3_cross] == sr[cast(int, cross["trial_id"])]
 
 
 def test_the_combination_is_judged_against_every_trial_of_its_own_pre_check(
@@ -340,7 +372,7 @@ def test_the_combination_is_judged_against_every_trial_of_its_own_pre_check(
     judgement, trials = section(result, "judgement"), section(result, "trials")
     assert trials == {
         "spec_units": 10,
-        "ledger_rows": 20,
+        "ledger_rows": 22,  # 2 x 10 specs + the judged combination's S3 pair (same spec: no new spec unit)
         "prior_n": 100,
         "pooled_n": 110,
         "cap": 43,
@@ -601,13 +633,16 @@ def test_a_trial_is_reused_only_for_the_same_experiment_another_panel_is_evaluat
 def test_an_evaluation_on_a_panel_that_lacks_the_specs_inputs_is_refused(
     env: tuple[Catalog, TrialLedger], pairs: dict[str, tuple[Panel, Panel]], panels: tuple[Panel, Panel]
 ) -> None:
-    """The campaigns' input rule: no judgement on a panel whose funding (ADR-052) or family inputs are missing."""
+    """The campaigns' input rule: no judgement on a panel whose funding (ADR-052) or family inputs are missing.
+    t5fix1: the evaluation is not an error any more but a `no_data` run without a trial."""
     catalog, ledger = env
     bare = {"w1": panels, "w2": panels}  # the plain walk: no premium, no funding
     spec = plan(listed())[0].spec
     strict = Env(lambda w, _s: bare[w][1], {"w1": BOUNDS, "w2": BOUNDS}, catalog, ledger, None, require_funding=True)
-    with pytest.raises(PrecheckError, match="does not cover"):
-        evaluate(strict, spec, "w2", stage="reference", fold="f")
+    run = evaluate(strict, spec, "w2", stage="reference", fold="f")
+    assert (run.status, run.trial_id, run.done) == ("no_data", None, False)
+    assert run.reason is not None and "does not cover" in run.reason
+    assert run.json()["sr_net"] is None and run.off_share is None
     assert rows(ledger) == []
     assert missing_data(spec, bare["w2"][1], require_funding=False) == ()  # momentum itself reads prices only
     funded = pairs["w2"][1]
@@ -628,3 +663,53 @@ def test_an_evaluation_on_a_panel_that_lacks_the_specs_inputs_is_refused(
     assert missing_data(funding_spec, bare["w2"][1], require_funding=False) != ()  # its own input is missing
     both = combination((spec, funding_spec), Combiner(kind="equal"))
     assert missing_data(both, bare["w2"][1], require_funding=False) != ()  # a combination needs every ingredient's
+
+
+# --- t5fix1: an ingredient without data is recorded and the pre-check goes on ---
+
+
+def test_an_ingredient_without_data_is_ineligible_and_the_pre_check_goes_on(
+    env: tuple[Catalog, TrialLedger], panels: tuple[Panel, Panel]
+) -> None:
+    catalog, ledger = env
+    funding = {
+        "id": "dv-fb",
+        "source": "derivatives",
+        "space": "funding_basis",
+        "params": {"window": 20, "quantile": 0.7},
+        "struct": STRUCT,
+        "axes": ["window"],
+    }
+    plist = listed(ingredients=[funding, momentum("px-mom", "price", 48)])
+    bare = Env(lambda _w, _s: panels[1], {"w1": BOUNDS, "w2": BOUNDS}, catalog, ledger, None)  # no funding column
+    result = run_precheck(bare, plist, prior_n=0, trial=False)
+    first, second = cast(list[dict[str, object]], result["ingredients"])
+    assert first["eligible"] is False
+    windows = cast(dict[str, dict[str, object]], first["windows"])
+    assert {w: (r["status"], r["trial_id"]) for w, r in windows.items()} == {
+        "w1": ("no_data", None),
+        "w2": ("no_data", None),
+    }
+    assert all("not evaluated" in str(r) for r in cast(list[object], first["reasons"]))
+    assert cast(dict[str, dict[str, object]], second["windows"])["w2"]["status"] == "done"  # the next one ran
+    stored = rows(ledger)
+    assert stored and all(":dv-fb:" not in fold for _, fold, _ in stored)  # no trial without data
+    failures = cast(list[dict[str, object]], result["failures"])
+    assert (failures[0]["type"], failures[0]["subject"]) == ("ingredient_no_data", "dv-fb")
+    assert "weak_ingredient" not in [f["type"] for f in failures if f["subject"] == "dv-fb"]
+    # the pooled N counts the planned specs, the ones without data too (conservative: N only grows)
+    assert section(result, "trials")["spec_units"] == planned_trials(plist, plan(plist)) - len(plist.combiners)
+    # review (t5fix1): the ledger rows are the trials written, not the planned ones
+    assert section(result, "trials")["ledger_rows"] == len(stored)
+
+
+def test_a_neighbour_without_data_takes_the_ingredients_eligibility() -> None:
+    good = {"w1": run_of("w1", GOOD), "w2": run_of("w2", GOOD)}
+    blank = Run("w1", None, "no_data", "w1: the panel does not cover ['x']", np.zeros(0), np.zeros(0), 0.0)
+    reasons = eligibility(good, [("a+1", {"w1": blank, "w2": run_of("w2", GOOD)})])
+    assert reasons == ["w1: neighbour a+1 not evaluated (w1: the panel does not cover ['x'])"]
+    listed_ = listed()
+    planned = plan(listed_)
+    result = IngredientResult(planned[0], good, (("a+1", {"w1": blank, "w2": good["w2"]}),), False, tuple(reasons))
+    found = failures(listed_, [result], Selection((), (), (), ()), None)
+    assert found[0]["type"] == "ingredient_no_data"

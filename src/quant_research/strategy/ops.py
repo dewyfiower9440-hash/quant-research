@@ -19,6 +19,7 @@ PREMIUM = "binance.um.bulk.premium_klines_1m"
 FUNDING = "binance.um.bulk.funding"
 METRICS = "binance.um.bulk.metrics_5m"  # v2.3 step 7: open interest, top-trader and taker long/short ratios
 SPOT = "binance.spot.bulk.klines_1m"  # v2.3 step 7: the spot pair's 1m close (basis = contract / spot - 1)
+TAKER_BUY_QUOTE = "taker_buy_quote_volume"  # t5fix1: the futures klines' taker buy notional (panel column)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,7 @@ OPS: dict[str, OpSpec] = {
     "close": _data("close", KLINES),
     "volume": _data("volume", KLINES),
     "quote_volume": _data("quote_volume", KLINES),
+    TAKER_BUY_QUOTE: _data(TAKER_BUY_QUOTE, KLINES),  # t5fix1: taker buy quote volume of the bar (flow)
     "mark_close": _data("mark_close", MARK),
     "premium_close": _data("premium_close", PREMIUM),
     "funding_rate": _data("funding_rate", FUNDING),

@@ -39,6 +39,7 @@ FineType = Literal[
     "validator_too_few_entries",
     "validated",
     "weak_ingredient",
+    "ingredient_no_data",
     "combo_weak_ingredient",
     "combo_correlated",
     "combo_diluted",
@@ -68,6 +69,7 @@ FINE_TYPES: tuple[FineType, ...] = (
     "validator_too_few_entries",
     "validated",
     "weak_ingredient",
+    "ingredient_no_data",
     "combo_weak_ingredient",
     "combo_correlated",
     "combo_diluted",
@@ -99,6 +101,8 @@ MAPPING: dict[FineType, tuple[str, str]] = {
     "validated": ("candidate", "-"),
     # ADR-073 decision 6 (T5 pre-check): not refinements of a campaign batch cause, so "any"
     "weak_ingredient": ("any", "weak_signal"),
+    # t5fix1: an ingredient (or a neighbour) whose panel misses an input under the campaigns' input rule
+    "ingredient_no_data": ("data_missing", "missing_data"),
     "combo_weak_ingredient": ("any", "weak_signal"),
     "combo_correlated": ("any", "-"),
     "combo_diluted": ("any", "-"),
@@ -254,12 +258,18 @@ def recurrence(findings_by_batch: Sequence[Sequence[Finding]], *, key: str = "pr
     return counts
 
 
-PRECHECK_TYPES: tuple[FineType, ...] = ("weak_ingredient", "combo_weak_ingredient", "combo_correlated", "combo_diluted")
+PRECHECK_TYPES: tuple[FineType, ...] = (
+    "weak_ingredient",
+    "ingredient_no_data",
+    "combo_weak_ingredient",
+    "combo_correlated",
+    "combo_diluted",
+)
 
 
 def precheck_findings(failures: Sequence[Mapping[str, object]]) -> list[Finding]:
     """ADR-073 decision 6: the failures a T5 pre-check recorded (`search.precheck`: type, subject, detail) as
-    findings, in their order. A type that is not one of the four pre-check types is an error, not a guess."""
+    findings, in their order. A type that is not one of `PRECHECK_TYPES` is an error, not a guess."""
     out: list[Finding] = []
     for failure in failures:
         name = failure.get("type")

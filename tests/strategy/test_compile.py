@@ -18,6 +18,7 @@ COLUMNS = (
     "close",
     "volume",
     "quote_volume",
+    "taker_buy_quote_volume",
     "mark_close",
     "premium_close",
     "funding_rate",
@@ -45,6 +46,7 @@ def panel(values: dict[str, list[float]], *, members: dict[str, list[bool]] | No
                     "close": c,
                     "volume": 1.0,
                     "quote_volume": c,
+                    "taker_buy_quote_volume": c / 2,  # t5fix1: the klines' taker buy notional
                     "mark_close": c,
                     "premium_close": c / 1000,
                     "funding_rate": c / 10000,

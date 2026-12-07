@@ -96,13 +96,24 @@ def test_capacity_and_recurrence() -> None:
     assert recurrence([a], key="all") == {"validated": 1, "capacity": 1}
 
 
-def test_the_four_pre_check_types_are_registered_and_read_from_a_pre_check_record() -> None:
-    """ADR-073 decision 6: weak_ingredient and the three combination failures."""
+def test_the_five_pre_check_types_are_registered_and_read_from_a_pre_check_record() -> None:
+    """ADR-073 decision 6: weak_ingredient and the three combination failures; t5fix1: ingredient_no_data (an
+    ingredient or a neighbour whose panel misses an input, recorded instead of stopping the pre-check)."""
     from quant_research.brain.failure_types import PRECHECK_TYPES, precheck_findings
 
-    assert set(PRECHECK_TYPES) == {"weak_ingredient", "combo_weak_ingredient", "combo_correlated", "combo_diluted"}
+    assert set(PRECHECK_TYPES) == {
+        "weak_ingredient",
+        "ingredient_no_data",
+        "combo_weak_ingredient",
+        "combo_correlated",
+        "combo_diluted",
+    }
     assert set(PRECHECK_TYPES) <= set(FINE_TYPES)
-    assert {MAPPING[t][0] for t in PRECHECK_TYPES} == {"any"}  # they refine no campaign batch cause
+    assert MAPPING["ingredient_no_data"] == ("data_missing", "missing_data")  # the campaigns' input cause
+    assert {MAPPING[t][0] for t in PRECHECK_TYPES if t != "ingredient_no_data"} == {"any"}
+    assert precheck_findings([{"type": "ingredient_no_data", "subject": "dv-fb", "detail": "w1: no data"}])[0].fine == (
+        "ingredient_no_data"
+    )
     record: list[dict[str, object]] = [
         {"type": "weak_ingredient", "subject": "px-mr", "detail": "w1: SR after costs -1.4455 is not > 0"},
         {"type": "combo_correlated", "subject": "t", "detail": "residual correlation above 0.2 left 1"},

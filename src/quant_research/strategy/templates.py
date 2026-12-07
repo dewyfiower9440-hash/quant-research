@@ -105,6 +105,7 @@ REQUIRED_DATA: dict[str, tuple[str, ...]] = {
     "oi_positioning": ("klines", "open_interest"),
     "taker_flow": ("klines", "taker_ratio"),
     "spot_basis": ("klines", "spot"),
+    "taker_share": ("klines", "taker_buy_share"),  # t5fix1: the klines column, checked by the input rule
     "combo": ("klines", "premium", "funding"),  # the union of its constituents
     "ridge": ("klines", "premium", "funding"),
 }
@@ -288,6 +289,10 @@ def build(family: str, params: Params, *, n: int = 10) -> StrategySpec:
         case "taker_flow":  # order flow: long persistent taker buying, short taker selling (rank of minus the ratio)
             flow = {"op": "sma", "args": [{"op": "taker_ls"}], "window": int(p["window"])}
             return _ranked("taker_flow", {"op": "neg", "args": [flow]}, p, n)
+        case "taker_share":  # t5fix1: taker_flow's hypothesis on the klines: long the highest taker buy share
+            share = {"op": "div", "args": [{"op": "taker_buy_quote_volume"}, {"op": "quote_volume"}]}  # null at 0
+            flow = {"op": "sma", "args": [share], "window": int(p["window"])}
+            return _ranked("taker_share", {"op": "neg", "args": [flow]}, p, n)
         case "spot_basis":  # contract over spot: short the richest futures, long the cheapest (cash-and-carry)
             basis = {"op": "sub", "args": [{"op": "div", "args": [_close(), {"op": "spot_close"}]}, 1.0]}
             return _ranked("spot_basis", {"op": "sma", "args": [basis], "window": int(p["window"])}, p, n)

@@ -458,6 +458,25 @@ def _v5_space(v4: Space, *, directional: bool = False) -> Space:
 
 
 SPACES_V5: dict[str, Space] = {s.family: s for s in (_v5_space(v4) for v4 in SPACES_V4.values())}
+
+
+def _taker_share_space() -> Space:
+    """t5fix1 (ADR-073 addendum, user decision 2026-12-08): the flow family `taker_share` on the v5 1d grid of
+    `taker_flow` (same axes, caps, sides and sizings; only the template differs). Registered in v5 only and outside
+    `templates.ALL_FAMILIES`, so no v1..v4 space, no directional twin and no campaign group gains a cell."""
+    flow = SPACES_V5[f"taker_flow@1d{SPACE_V5_SUFFIX}"]
+    return Space(
+        f"taker_share@1d{SPACE_V5_SUFFIX}",
+        flow.params,
+        flow.struct,
+        flow.constraint,
+        template="taker_share",
+        timeframe="1d",
+        warmup_bars=flow.warmup_bars,
+    )
+
+
+SPACES_V5[f"taker_share@1d{SPACE_V5_SUFFIX}"] = _taker_share_space()
 DIRECTIONAL_SPACES: dict[str, Space] = {
     s.family: s
     for s in (
