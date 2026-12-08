@@ -38,9 +38,10 @@ if TYPE_CHECKING:
     from quant_research.backtest.panel import Panel
     from quant_research.search.precheck import PrecheckList
 
-# sha256 of the list files that may run on real data. Empty: no list is registered yet (ADR-073: "the list and the
-# predictions are registered by a separate addendum before the run").
-REGISTERED_LISTS: frozenset[str] = frozenset()
+# sha256 of the list files that may run on real data (ADR-073: "the list and the predictions are registered by a
+# separate addendum before the run"). t5-r1: docs/precheck-lists/2026-12-08-t5-r1.json, "ADR-073 보강: 재료 목록
+# `t5-r1` 등록 (2026-12-08, task `t5reg`)" in docs/decisions.md.
+REGISTERED_LISTS: frozenset[str] = frozenset({"22fc6b17d5509d82e131bfc75372b6759c3566ec4e2e8ed86106d9137c7dfb2b"})
 ENV_ID = "ENV-2026.11.09"
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # the research windows of seal epoch 2
 MINUTE_NS = 60 * 10**9

@@ -35,8 +35,46 @@ def registered(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     monkeypatch.setitem(tool_main.__globals__, "REGISTERED_LISTS", shas)
 
 
-def test_no_list_is_registered_yet() -> None:
-    assert TOOL["REGISTERED_LISTS"] == frozenset()
+T5_R1 = REPO / "docs" / "precheck-lists" / "2026-12-08-t5-r1.json"
+T5_R1_SHA = "22fc6b17d5509d82e131bfc75372b6759c3566ec4e2e8ed86106d9137c7dfb2b"
+
+
+def test_the_only_registered_list_is_t5_r1_and_its_file_is_unchanged() -> None:
+    """ADR-073 addendum (task t5reg, 2026-12-08): the first registered list. Its bytes are its identity; a changed
+    file is another list and needs a new precheck_id and addendum."""
+    from quant_research.search.precheck import plan, planned_trials
+    from quant_research.strategy.canonical import spec_hash
+
+    assert TOOL["REGISTERED_LISTS"] == frozenset({T5_R1_SHA})
+    raw = T5_R1.read_bytes()
+    assert list_sha(raw) == T5_R1_SHA
+    plist = parse_list(raw)
+    assert plist.precheck_id == "t5-r1" and missing_predictions(plist) == []
+    assert [(i.id, i.source, i.axes) for i in plist.ingredients] == [
+        ("dv-funding-carry", "derivatives", ("window", "quantile")),
+        ("fl-taker-share", "flow", ("quantile",)),  # the window grid steps by one day: no plateau test there
+        ("px-momentum", "price", ("lookback", "quantile")),
+    ]  # the registered order: sources other than price first
+    planned = plan(plist)
+    assert planned_trials(plist, planned) == 15 and all(p.missing == () for p in planned)
+    assert [spec_hash(p.spec) for p in planned] == [
+        "fbf041b9b3b0e0134482347f4aaba63c987eac3909ad30a772450153580cccaf",
+        "81be9927f9b7a712d0397ddedfabc5ac208e97c03d50106bd254f9fddd41a3ba",
+        "c8b97c9daa981516fb88f5d661c07fabbda2a4662b22bd83f6dcc898e272c24c",
+    ]
+    assert [c.kind for c in plist.combiners] == ["equal", "inv_vol"] and plist.combiners[1].lookback_days == 60
+
+
+def test_the_registered_list_passes_the_registration_check_and_needs_its_cost_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The registered list goes past the unregistered refusal into `run_registered`; with an empty data root the
+    cost table is missing, so it stops there before any lake read."""
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    assert main(["--list", str(T5_R1)]) == 3
+    why = refusal(capsys)
+    assert "not registered" not in why and "cost-cal-v1:ecb38effb8f1" in why
+    assert not (tmp_path / "data" / "meta").exists()
 
 
 def test_the_example_list_runs_to_the_end_on_the_synthetic_market(

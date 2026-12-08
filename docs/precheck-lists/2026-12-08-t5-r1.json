@@ -1,0 +1,45 @@
+{
+  "note": "T5 pre-check list, round 1 (task t5reg, 2026-12-08). Three ingredients, one per source, in a registered order fixed before any result: derivatives (funding carry), flow (klines taker buy share), price (momentum). Points and plateau axes fixed from economic priors without reading market data or any earlier trial result; the flow ingredient's plateau axis is quantile only (its window grid steps by one day). See 2026-12-08-t5-ingredients-draft-v2.md.",
+  "precheck_id": "t5-r1",
+  "space_version": 5,
+  "top_m": 30,
+  "stage1_rule": "r0",
+  "selection_sr": "residual",
+  "cost_calibration": "cost-cal-v1:ecb38effb8f1",
+  "correlation_limit": 0.2,
+  "diluted_limit": 0.5,
+  "ingredients": [
+    {
+      "id": "dv-funding-carry",
+      "source": "derivatives",
+      "space": "funding_carry@1d/v5",
+      "params": {"window": 16, "quantile": 0.8},
+      "struct": {"side": "long_short", "smooth": 0, "universe_n": 20, "sizing": "portfolio_vol_target:40", "time_stop": 0, "rebalance": 7, "band": 200},
+      "axes": ["window", "quantile"],
+      "predicted_eligible": 0.10
+    },
+    {
+      "id": "fl-taker-share",
+      "source": "flow",
+      "space": "taker_share@1d/v5",
+      "params": {"window": 14, "quantile": 0.8},
+      "struct": {"side": "long_short", "smooth": 0, "universe_n": 20, "sizing": "portfolio_vol_target:40", "time_stop": 0, "rebalance": 7, "band": 200},
+      "axes": ["quantile"],
+      "predicted_eligible": 0.13
+    },
+    {
+      "id": "px-momentum",
+      "source": "price",
+      "space": "momentum@1d/v5",
+      "params": {"lookback": 48, "quantile": 0.8},
+      "struct": {"side": "long_short", "smooth": 0, "universe_n": 20, "sizing": "portfolio_vol_target:40", "time_stop": 0, "rebalance": 7, "band": 200},
+      "axes": ["lookback", "quantile"],
+      "predicted_eligible": 0.09
+    }
+  ],
+  "combiners": [
+    {"kind": "equal"},
+    {"kind": "inv_vol", "lookback_days": 60}
+  ],
+  "predicted_r0": 0.005
+}
