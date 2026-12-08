@@ -1002,3 +1002,4 @@
 - 남은 것:
   - 사전 점검 실행은 사용자 몫이다.
   - 장부 대조의 (나) fold 35개의 원인은 **미확인**이다.
+- t5verdict (2026-12-08): T5 사전 점검 `t5-r1` 판정 기록 `docs/measurements/2026-12-08-t5-r1-verdict.md`. 재료 3개 모두 자격 없음 → 조합 없음. spec 13, 판정 N 466 → 479. 측정기는 단일 spec 경로 정상, 복합 spec 경로 [미확인]. 역추적 `C:\dev\auto\working\2026-12-08-t5-r1-backtrace.md`.
