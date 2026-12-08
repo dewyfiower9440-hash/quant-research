@@ -438,7 +438,19 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 
 ## 25. T5 재료 사전 점검 (2026-12-07, ADR-073 구현 메모, task `t5impl`)
 - 도구: `tools/precheck_ingredients.py`. 목록 형식은 `search/precheck.py`의 `PrecheckList`, 예시는 `docs/examples/t5-precheck-list.example.json`(합성 시장용, 등록 목록 아님).
-- **지금 돌 수 있는 것은 시험 실행뿐이다.** 등록된 목록이 없다(`REGISTERED_LISTS`가 빈 집합).
+- **등록된 목록은 `t5-r1` 하나다**(2026-12-08, "ADR-073 보강: 재료 목록 `t5-r1` 등록"). 파일은 `docs/precheck-lists/2026-12-08-t5-r1.json`(sha256 `22fc6b17…dfb2b`)이고, 실데이터로 도는 것은 이 목록뿐이다.
+  ```
+  cd C:/dev/auto/code
+  uv run python tools/precheck_ingredients.py --list docs/precheck-lists/2026-12-08-t5-r1.json
+  ```
+  - 실행 전 확인할 것:
+    - 캠페인 tick이나 다른 연구 프로세스가 `run/research.lock`을 잡고 있지 않은지(잡혀 있으면 exit 2).
+    - `run/precheck-t5-r1.json`이 없는지(있으면 이미 끝난 최종 기록이라 거부).
+    - 보정표 `cost-cal-v1:ecb38effb8f1`가 `run/cost-calibration/`에 있는지.
+  - t5fix1 뒤 첫 실행은 패널 캐시를 다시 만든다(시간과 디스크).
+  - 기록이 생기면 그 spec 단위 수가 이후 모든 캠페인의 이전 N에 더해진다. 같은 목록을 다시 돌릴 수 없다(중단된 실행만 이어진다).
+  - 목록은 바이트가 정체성이다. 파일을 고치면 등록 목록이 아니다.
+- **시험 실행**(합성 시장, 미등록 목록):
   ```
   cd C:/dev/auto/code
   uv run python tools/precheck_ingredients.py --list docs/examples/t5-precheck-list.example.json --trial --synthetic --out C:/dev/qr-data/run/trial-precheck

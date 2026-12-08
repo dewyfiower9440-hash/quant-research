@@ -135,7 +135,9 @@ Stack: Python (uv)
   `search/combine.py` (causal weight rules equal / inv_vol / ridge, residual correlation, the composition rule),
   `strategy/space.py` `neighbours`, `search/precheck.py` (list format `PrecheckList`, confirmation splits only,
   eligibility, the gate at a pooled N that includes its own trials, cap 43, report), `tools/precheck_ingredients.py`
-  (`REGISTERED_LISTS` is empty: only `--trial --synthetic` runs; example `docs/examples/t5-precheck-list.example.json`),
+  (`REGISTERED_LISTS` = the one list `t5-r1`, `docs/precheck-lists/2026-12-08-t5-r1.json`, registered 2026-12-08 by
+  "ADR-073 보강: 재료 목록 `t5-r1` 등록", not run yet; any other list only `--trial --synthetic`; example
+  `docs/examples/t5-precheck-list.example.json`),
   failure types `weak_ingredient` / `ingredient_no_data` / `combo_*`, ledger scope kind `combination`; the pre-check
   trials join every campaign's pooled N (`campaign_runner.PRECHECK_PRIOR`, read by `tools/run_campaign.py`). Runbook:
   `docs/operations.md` §25. t5fix1 (2026-12-08, "ADR-073 구현 메모 보강 (2026-12-08)"): combiners run as `reference`,
