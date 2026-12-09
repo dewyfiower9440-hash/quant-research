@@ -1003,3 +1003,4 @@
   - 사전 점검 실행은 사용자 몫이다.
   - 장부 대조의 (나) fold 35개의 원인은 **미확인**이다.
 - t5verdict (2026-12-08): T5 사전 점검 `t5-r1` 판정 기록 `docs/measurements/2026-12-08-t5-r1-verdict.md`. 재료 3개 모두 자격 없음 → 조합 없음. spec 13, 판정 N 466 → 479. 측정기는 단일 spec 경로 정상, 복합 spec 경로 [미확인]. 역추적 `C:\dev\auto\working\2026-12-08-t5-r1-backtrace.md`.
+- f1bimpl (2026-12-09): F1b 선택 규칙 구현과 확인 측정 사전 등록(ADR-079). 구현 커밋 `f1af430`, 등록 커밋 `3ca43de`(등록 문서 `docs/measurements/2026-12-09-f1b-confirm-registration.md`, sha256 `6cc6ddce79f66fa28a008d5469bcc00ad8869e96a3b473a0f92ad14a95e73cc7`), 설정 digest `bde76410…40bb`, CI run 48241816076 성공. 고정 작업 트리 `C:/dev/auto/code-f1bconfirm`(3ca43de, 시작 확인 통과). 확인 측정(약 67시간 상한)은 실행하지 않았다: 사용자 몫(`docs/operations.md` §26). `run_campaign.py`의 `--stage1-rule` / `--selection-rule` / `--space-version 5`는 c3prep에 남는다.
