@@ -1944,6 +1944,18 @@ M4_ZERO_HISTORY: dict[str, object] = {
     "then": "fix the v2 source; no further seed or rule",
 }
 V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every registered v2 run costs with
+# ADR-079 decision 5 (2026-12-09): the F1b confirmation measurement runs its signal markets and the neutral null on
+# 69 and the bootstrap null on 70 (`tools/measure_f1b_confirm.py`). Registered seeds are now 56..70; trials use 9.
+F1B_SEEDS: dict[str, int] = {"signal_neutral": 69, "bootstrap": 70}
+REGISTERED_SEEDS = frozenset(range(56, 71))
+
+
+def f1b_seed_problem(seed: int, *, trial: bool) -> str | None:
+    """Why an unregistered (trial) run may not use `seed`: the F1b seeds belong to one registered measurement, and a
+    trial that looked at them would make that measurement's markets seen before it ran (ADR-079 decision 5)."""
+    if trial and seed in F1B_SEEDS.values():
+        return f"seed {seed} is registered for the F1b confirmation measurement (ADR-079); a trial uses another seed"
+    return None
 
 
 def v2_registered_problem(

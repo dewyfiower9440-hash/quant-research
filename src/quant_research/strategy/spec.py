@@ -131,16 +131,17 @@ COMBINATION_SIGNAL = Node(op="close")  # a combination has no logic of its own: 
 COMBINATION_SIZING = Sizing(method="equal")
 
 
-def combination(components: tuple[StrategySpec, ...], combiner: Combiner) -> StrategySpec:
+def combination(components: tuple[StrategySpec, ...], combiner: Combiner, *, family: Family = "t5") -> StrategySpec:
     """The one spec of a combination (ADR-073): the ingredients and the weight rule, nothing else. Venue, market
     and timeframe are the first ingredient's (S0 requires all to agree); the universe is the widest ingredient's
-    (the residual benchmark of the combined return)."""
+    (the residual benchmark of the combined return). `family` is t5 (ADR-073) or, for an F1b combination of one
+    cell's grid points, the ingredients' common family (ADR-079 decision 3; S0 checks it)."""
     if not components:
         raise ValueError("a combination needs at least one ingredient spec to take its market from")
     first = components[0]
     return StrategySpec(
         spec_version=1,
-        family="t5",
+        family=family,
         venue=first.venue,
         market=first.market,
         universe=Universe(selector="pit_top_liquidity", n=max(c.universe.n for c in components)),

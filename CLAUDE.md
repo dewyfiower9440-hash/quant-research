@@ -145,6 +145,14 @@ Stack: Python (uv)
   pre-check goes on; records and prior N are read under `run/research.lock`; source check by column
   (`precheck.data_columns`); flow family `taker_share@1d/v5` (klines `taker_buy_quote_volume` / `quote_volume`, long
   the highest share like `taker_flow`; v5 1d only, outside `ALL_FAMILIES`, campaigns never draw it)
+- F1b selection rule and its confirmation measurement (f1bimpl, 2026-12-09, ADR-079; registration
+  `docs/measurements/2026-12-09-f1b-confirm-registration.md`, runbook `docs/operations.md` §26):
+  `CampaignConfig.selection_rule` ("funnel" default; "f1b" for 1d rule cells only: `strategy/space.py`
+  `reference_struct` / `signal_grid`, `search/f1b.py` top 5 by S2 SR combined `equal` under the cell's family via
+  `combination(..., family=)`, dilution limit 0.5 -> `sparse` + `combo_diluted`, N still +2 per batch);
+  `validator/f1b_confirm.py` (design keys, `digest_f1b`, `judgment` 예 / 아니오 / 구분 불가); `tools/measure_f1b_confirm.py`
+  (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
+  registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

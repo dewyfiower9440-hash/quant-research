@@ -51,6 +51,8 @@ from quant_research.search.campaign import (
     next_round,
 )
 from quant_research.search.cost_model import spec_ops
+from quant_research.search.f1b import F1bPick, run_f1b_search, summarize_f1b
+from quant_research.search.f1b import applies as f1b_applies
 from quant_research.search.model_cells import model_points
 from quant_research.search.multiplicity import expected_max_sr, s3_power_table
 from quant_research.search.optimizers import FixedSearcher, RandomSearcher, Searcher
@@ -77,6 +79,7 @@ from quant_research.strategy.space import (
     build_point,
     space_of,
 )
+from quant_research.strategy.spec import StrategySpec
 from quant_research.strategy.templates import MODEL_FAMILIES, base_family
 
 F64 = NDArray[np.float64]
@@ -96,6 +99,9 @@ Stage1Rule = Literal["r0", "r1", "r2"]
 STAGE1_FIXED_N: dict[str, int] = {"r1": 110, "r2": 50}
 SelectionSR = Literal["raw", "residual"]
 SR_METRIC: dict[str, str] = {"raw": "sr_daily", "residual": "sr_residual_daily"}
+# ADR-079: "funnel" = S1 sample -> promotion -> S2 -> the best S2's S3 (every campaign before); "f1b" = the 1d rule
+# cells combine the top of their whole signal grid at the reference structure (`search.f1b`)
+SelectionRule = Literal["funnel", "f1b"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +139,7 @@ class CampaignConfig:
     # picked once it used factor x its equal share of the batches the cap allows
     n_cap: int | None = None
     family_budget: float | None = None
+    selection_rule: SelectionRule = "funnel"  # ADR-079; the default is left out of `identity()`
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0):
@@ -154,6 +161,12 @@ class CampaignConfig:
             raise ValueError(f"selection_sr must be 'raw' or 'residual', got {self.selection_sr!r}")
         if self.stage1_rule != "r0" and self.n_rule == "cell":
             raise ValueError("a fixed-N stage1_rule has no cell-rule counterpart: use n_rule 'raw'")
+        if self.selection_rule not in ("funnel", "f1b"):
+            raise ValueError(f"selection_rule must be 'funnel' or 'f1b', got {self.selection_rule!r}")
+        if self.selection_rule == "f1b" and self.space_version != 5:
+            raise ValueError("selection_rule 'f1b' runs on the space_version 5 spaces (ADR-079)")
+        if self.selection_rule == "f1b" and self.selection_sr != "raw":
+            raise ValueError("selection_rule 'f1b' ranks and judges by the raw SR (ADR-079): use selection_sr 'raw'")
 
     def identity(self) -> dict[str, object]:
         """What defines the batches' proposals and evaluations (a resumed campaign must keep it)."""
@@ -175,6 +188,8 @@ class CampaignConfig:
             out.pop("n_cap")
         if self.family_budget is None:
             out.pop("family_budget")
+        if self.selection_rule == "funnel":
+            out.pop("selection_rule")
         return out
 
 
@@ -552,18 +567,23 @@ def cross_confirm(
     ledger: TrialLedger,
     catalog: Catalog,
     space: Space,
-    point: Point,
+    point: Point | None,
     own_s3_trial: int,
     other_confirmation: Panel,
     *,
     fold: str,
     seed: int,
     calibration: CostCalibration | None = None,
+    spec: StrategySpec | None = None,
 ) -> CrossResult | None:
     """Run (or reuse, on a replayed batch) the spec's S3 on the other window's confirmation split as one trial in fold
     `<fold>:x`, and pool its daily pnl with the own S3's. Each split is a separate backtest: no run crosses the sealed
-    holdout between the research windows (v2.2 §2.1). None when the cross run was refused."""
-    spec = build_point(space, point)
+    holdout between the research windows (v2.2 §2.1). None when the cross run was refused. `spec` (ADR-079): the
+    F1b batch's own S3 spec (a combination) in place of the point's."""
+    if spec is None:
+        if point is None:
+            raise ValueError("cross_confirm needs a point or a spec")
+        spec = build_point(space, point)
     cfg = stage_config("event", seed, calibration)  # the pipeline's S3 engine
     h, conf = experiment_config(spec, other_confirmation, catalog, cfg)
     fold_x = f"{fold}:x"
@@ -572,7 +592,7 @@ def cross_confirm(
         out = outcome_from_trial(ledger, prior)
     else:
         tags: dict[str, object] = {
-            "point": point_json(point),
+            **({"point": point_json(point)} if point is not None else {"selection_rule": "f1b"}),
             "cross_of": own_s3_trial,
             "rows": other_confirmation.frame.height,
             "ops": spec_ops(spec),
@@ -737,36 +757,58 @@ def run_batch(
             sr_metric=SR_METRIC[config.selection_sr],
         )
         bandit = FamilyBandit((name,), BanditPrior(min_pulls=0.0))  # only for the A4 validation run
-    result = run_family_search(
-        ledger,
-        name,
-        searcher,
-        selection=selection,
-        confirmation=confirmation,
-        catalog=catalog,
-        config=batch_config,
-        s1=S1Config(
-            horizon_bars=horizon,
-            round_trip_by_symbol=s1_round_trips(calibration) if s1_calibrated and calibration is not None else None,
-        ),
-        budget=budget,
-        seed=seed,
-        fold=f"{state.run_id}:{cell.key}:{pull}",
-        bandit=bandit,
-        s2_config=None if calibration is None else stage_config("vector", seed, calibration),
-        s3_config=None if calibration is None else stage_config("event", seed, calibration),
+    s1_config = S1Config(
+        horizon_bars=horizon,
+        round_trip_by_symbol=s1_round_trips(calibration) if s1_calibrated and calibration is not None else None,
     )
+    s2_config = None if calibration is None else stage_config("vector", seed, calibration)
+    s3_config = None if calibration is None else stage_config("event", seed, calibration)
     prior = (prior_s3 or {}).get(cell.window, 0)
     threshold = s3_null_threshold(state.history, cell.window, _days(confirmation), prior=prior)
-    summary = summarize(
-        result, min_exposure=config.min_exposure, s3_threshold=threshold, sr_metric=SR_METRIC[config.selection_sr]
-    )
+    pick: F1bPick | None = None
+    if config.selection_rule == "f1b" and f1b_applies(cell.timeframe, model=is_model(cell)):
+        result, pick = run_f1b_search(
+            ledger,
+            name,
+            selection=selection,
+            confirmation=confirmation,
+            catalog=catalog,
+            config=batch_config | {"selection_rule": "f1b"},
+            s1=s1_config,
+            seed=seed,
+            fold=f"{state.run_id}:{cell.key}:{pull}",
+            min_exposure=config.min_exposure,
+            s2_config=s2_config,
+            s3_config=s3_config,
+        )
+        summary = summarize_f1b(result, pick, min_exposure=config.min_exposure, s3_threshold=threshold)
+    else:
+        result = run_family_search(
+            ledger,
+            name,
+            searcher,
+            selection=selection,
+            confirmation=confirmation,
+            catalog=catalog,
+            config=batch_config,
+            s1=s1_config,
+            budget=budget,
+            seed=seed,
+            fold=f"{state.run_id}:{cell.key}:{pull}",
+            bandit=bandit,
+            s2_config=s2_config,
+            s3_config=s3_config,
+        )
+        summary = summarize(
+            result, min_exposure=config.min_exposure, s3_threshold=threshold, sr_metric=SR_METRIC[config.selection_sr]
+        )
     if config.n_rule == "cell" and summary.s3_sr is not None:
         # ADR-058 re-examination, decision 3: every judged batch says how often its cell group was judged, also
         # one that never reaches the cross step (the bars are set there)
         summary = replace(summary, cell_judged=group_record(state.history, cell)[0] + 1)
     del selection, confirmation  # review (step 4): one window's panels in memory at a time, also for the cross run
-    if (summary.best_sr_net or 0.0) > 0 and (summary.s3_sr or 0.0) > 0 and summary.s3_trial_id is not None:
+    reaches_cross = (summary.best_sr_net or 0.0) > 0 and (summary.s3_sr or 0.0) > 0
+    if reaches_cross and summary.s3_trial_id is not None and not summary.diluted:
         own = summary
         summary = guarded_cross(
             own,
@@ -788,6 +830,7 @@ def run_batch(
                 space_version=config.space_version,
                 prior_pairs=prior_pairs,
                 calibration=calibration,
+                f1b=pick,
             ),
             cell=cell,
         )
@@ -865,29 +908,36 @@ def with_cross(
     stage1_rule: Stage1Rule = "r0",
     selection_sr: SelectionSR = "raw",
     calibration: CostCalibration | None = None,
+    f1b: F1bPick | None = None,
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
-    window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar."""
-    s3 = next((o for o in result.s3 if o.trial_id == summary.s3_trial_id), None)
-    s2_id = None if s3 is None else s3.metrics.get("s2_trial_id")
-    source = next((s.source for s in result.s2 if s.outcome.trial_id == s2_id), None)
-    if source is None:
+    window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar.
+    `f1b` (ADR-079): the batch's S3 was the F1b combination, which is what runs on the other window."""
+    point: Point | None = None
+    if f1b is None:
+        s3 = next((o for o in result.s3 if o.trial_id == summary.s3_trial_id), None)
+        s2_id = None if s3 is None else s3.metrics.get("s2_trial_id")
+        source = next((s.source for s in result.s2 if s.outcome.trial_id == s2_id), None)
+        if source is None:
+            return summary
+        point = source.candidate.point
+    elif f1b.spec is None:
         return summary
     other = Cell(cell.family, cell.timeframe, cell.top_m, next(w for w in WINDOWS if w != cell.window))
     _selection, other_confirmation = panels(other)
     if missing_data(other, other_confirmation, require_funding=require_funding):
         return summary  # the other window lacks the family's data: no cross run, the cell is below_bar (no_cross)
-    space = space_of(source.candidate.point.family)  # the space the point was drawn from (v2 or v3)
     x = cross_confirm(
         ledger,
         catalog,
-        space,
-        source.candidate.point,
+        space_of(point.family if point is not None else result.family),  # the space the batch drew from
+        point,
         summary.s3_trial_id or 0,
         other_confirmation,
         fold=fold,
         seed=seed,
         calibration=calibration,
+        spec=None if f1b is None else f1b.spec,
     )
     if x is None:
         return summary

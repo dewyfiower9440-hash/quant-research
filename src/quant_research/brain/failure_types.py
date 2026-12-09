@@ -180,6 +180,14 @@ def classify_batch(
             out.append(Finding("data_missing", "needed datasets had no rows", {"missing": summary.get("data_missing")}))
         case "no_signal":
             out.append(Finding("no_signal", "no finite S1 score or no S2 run / negative before costs"))
+        case "sparse" if summary.get("diluted") is True:  # ADR-079 decision 2 (an F1b combination)
+            out.append(
+                Finding(
+                    "combo_diluted",
+                    "the F1b combination was out of the market on most confirmation days",
+                    {"off_share": _num(summary, "combo_off_share"), "members": summary.get("f1b_members")},
+                )
+            )
         case "sparse":
             out.append(
                 Finding(

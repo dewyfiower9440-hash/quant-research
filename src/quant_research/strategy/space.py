@@ -620,3 +620,45 @@ def neighbours(space: Space, point: Point, axes: Sequence[str]) -> list[Neighbou
                 continue
             out.append(Neighbour(name, step, Point.of(space.family, moved, struct)))
     return out
+
+
+REFERENCE_SIZING = f"{PORTFOLIO_SIZING}:40"  # ADR-079: the F1b reference structure's sizing
+_REFERENCE_MIN = ("smooth", "time_stop", "band", "rebalance")  # no smoothing / time stop / band, the fastest rebalance
+
+
+def reference_struct(space: Space, *, sizing: str = REFERENCE_SIZING) -> dict[str, Choice]:
+    """ADR-079 decision 1: the structure every F1b grid point shares. The widest universe, long-short where the
+    space has a side axis, no smoothing, no time stop, no band, the fastest registered rebalance, and `sizing`
+    (refused when the space does not register it). Any other structural axis keeps its first choice."""
+    out: dict[str, Choice] = {}
+    for axis in space.struct:
+        if axis.name == "sizing":
+            if sizing not in axis.choices:
+                raise ValueError(f"{space.family}: sizing {sizing!r} is not registered ({list(axis.choices)})")
+            out["sizing"] = sizing
+        elif axis.name == "universe_n":
+            out["universe_n"] = max(int(c) for c in axis.choices)
+        elif axis.name == "side":
+            if "long_short" not in axis.choices:
+                raise ValueError(f"{space.family}: no long_short side ({list(axis.choices)})")
+            out["side"] = "long_short"
+        elif axis.name in _REFERENCE_MIN:
+            out[axis.name] = min(int(c) for c in axis.choices)
+        else:
+            out[axis.name] = axis.choices[0]
+    return out
+
+
+def signal_grid(space: Space, *, sizing: str = REFERENCE_SIZING) -> list[Point]:
+    """ADR-079 decision 1: every point of the numeric (signal) axes at the reference structure, in a fixed order
+    (the product of the axes sorted by name, each in its registered order). Points the space's constraint refuses
+    are left out. Mechanical: nothing here looks at data."""
+    struct = reference_struct(space, sizing=sizing)
+    names = sorted(a.name for a in space.params)
+    values = {a.name: a.values() for a in space.params}
+    out: list[Point] = []
+    for combo in itertools.product(*(values[n] for n in names)):
+        params = dict(zip(names, combo, strict=True))
+        if space.violation(params) is None:
+            out.append(Point.of(space.family, params, struct))
+    return out

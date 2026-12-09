@@ -135,6 +135,11 @@ class BatchSummary:
     cross_sr_raw: float | None = None
     pooled_sr_raw: float | None = None
     cause_raw: str | None = None
+    # ADR-079 (F1b batches only; None / False for the funnel): how many grid points the S3 combined, the share of
+    # its confirmation days with zero pnl, and whether that share passed the dilution limit (then not a candidate)
+    f1b_members: int | None = None
+    combo_off_share: float | None = None
+    diluted: bool = False
 
 
 def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_exposure: applied by the runner
@@ -149,6 +154,8 @@ def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_expos
         return "no_signal"
     if b.s2_exposed == 0 or b.best_sr_net is None:
         return "sparse"  # nothing in the market often enough to be judged (ADR-042 needs 5 % exposure)
+    if b.diluted:
+        return "sparse"  # ADR-079 decision 2: the F1b combination was out of the market on most confirmation days
     if b.best_sr_net <= 0:
         gross = (b.best_total_return or 0.0) + (b.best_cost_fraction or 0.0)
         return "cost_dominated" if gross > 0 else "no_signal"  # positive before costs, negative after
@@ -358,7 +365,9 @@ class CampaignState:
                     self.data_requests.append(ds)
         used = self.pulls[key] - self.pull_base.get(key, 0)
         # ADR-053: a model cell's points are a function of its panel, so a second batch would repeat the first
-        once = cell.family in MODEL_FAMILIES
+        # ADR-079: so is an F1b batch's (the fixed signal grid at the reference structure): a repeat would re-judge
+        # the same combination on the same confirmation split and only grow N
+        once = cell.family in MODEL_FAMILIES or summary.f1b_members is not None
         done = cause in ("candidate", "data_missing", "infeasible", "error") or once or used >= self.max_pulls
         if done and key not in self.retired:
             self.retired.append(key)
@@ -500,6 +509,10 @@ def _summary_json(s: BatchSummary) -> dict[str, object]:
         out["cross_sr_raw"] = s.cross_sr_raw
         out["pooled_sr_raw"] = s.pooled_sr_raw
         out["cause_raw"] = s.cause_raw
+    if s.f1b_members is not None:  # F1b batches only (ADR-079): funnel files keep their shape
+        out["f1b_members"] = s.f1b_members
+        out["combo_off_share"] = s.combo_off_share
+        out["diluted"] = s.diluted
     return out
 
 
@@ -559,6 +572,9 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
         cross_sr_raw=number("cross_sr_raw"),
         pooled_sr_raw=number("pooled_sr_raw"),
         cause_raw=None if raw.get("cause_raw") is None else str(raw.get("cause_raw")),
+        f1b_members=trial("f1b_members"),
+        combo_off_share=number("combo_off_share"),
+        diluted=raw.get("diluted") is True,
     )
 
 

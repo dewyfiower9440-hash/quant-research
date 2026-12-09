@@ -466,3 +466,21 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 기록(`run/precheck-<id>.json`)은 끝에 한 번 쓰인다. 기록이 있는 사전 점검은 끝난 것이라 다시 돌리면 거부한다(exit 3). 기록 없이 중단된 실행만 같은 명령으로 잇고, 같은 실험(spec·데이터 버전·창·비용)의 끝난 trial은 다시 평가하지 않는다.
 - 사전 점검이 끝나면 그 trial 수가 다음 캠페인 tick의 `prior_s3` 출력에 `precheck`로 보인다. `run/precheck-*.json`이 깨져 있으면 캠페인 도구가 시작 전에 exit 1로 멈춘다.
 - 검증기 제출은 이 도구가 하지 않는다. 보고 5절의 S3 trial id가 제출 대상이다(명령은 목록 등록 때 정한다, ADR-075의 α 재검토가 먼저다).
+
+## 26. F1b 확인 측정 (2026-12-09, ADR-079 결정 5, task `f1bimpl`)
+- 등록 문서: `docs/measurements/2026-12-09-f1b-confirm-registration.md`. 도구: `tools/measure_f1b_confirm.py`. 설계와 판정: `validator/f1b_confirm.py`.
+- **고정 작업 트리에서만 돈다**: `C:/dev/auto/code-f1bconfirm`(등록 커밋, `git worktree add` 뒤 그 폴더에서 `uv sync --frozen`). main이 바뀌어도 측정은 이 폴더 코드로 돈다. 작업 트리에 파일을 만들거나 고치면 시작 확인에서 exit 3이다.
+- 순서(사용자 PowerShell, 한 번에 하나):
+  ```
+  cd C:/dev/auto/code-f1bconfirm
+  uv run --project C:/dev/auto/code-f1bconfirm python tools/measure_f1b_confirm.py --check-only
+  uv run --project C:/dev/auto/code-f1bconfirm python tools/measure_f1b_confirm.py signal --alpha slow_reversion
+  uv run --project C:/dev/auto/code-f1bconfirm python tools/measure_f1b_confirm.py signal --alpha cross
+  uv run --project C:/dev/auto/code-f1bconfirm python tools/measure_f1b_confirm.py null --kind neutral
+  uv run --project C:/dev/auto/code-f1bconfirm python tools/measure_f1b_confirm.py null --kind bootstrap
+  uv run --project C:/dev/auto/code-f1bconfirm python tools/measure_f1b_confirm.py --report
+  ```
+- 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(시작 확인 실패, 여유 메모리 3,000 MB 미만, 판정할 수 없는 행), 2 인자 오류. 3이면 원인을 고친 뒤 같은 명령을 다시 부른다. 끝난 키는 건너뛴다.
+- 쓰는 것: `qr-data/run/f1b-confirm/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_<alpha>.npz`, 임시 데이터베이스 `tmp/`(끝나면 지움), 판정 `report.md`. 읽는 것: `run/funnel-power-m4v21.setup.json`, `meta/catalog.db`(기본 구간 2022-04 ~ 2022-09), `run/cost-calibration/`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
+- 시험(`--trial`): 씨앗 9(또는 56..70 밖), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
+- 예상 시간(2-1 실측 상한): 신호 약 10.4시간, neutral 약 27시간, bootstrap 약 29시간. `--max-hours`로 나눠 돌려도 된다.

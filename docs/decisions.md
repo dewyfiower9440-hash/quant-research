@@ -1682,3 +1682,22 @@
   | `tools/m1_settings.py`의 씨앗 주석 | M4 65, M2 63 | 66, 68(이력 63·67) |
   | `validator/funnel_power.py`의 탐침 씨앗 주석 | registered seeds 56..63 | 그때 56..63, 지금 56..68 |
   | `tools/rebind_validator_rule.py` docstring | "the same budget row" | "the budget row's stored rule hash"(코드가 비교하는 것, 문구 수정) |
+
+## ADR-079 (2026-12-09, 채택: 사용자 결정 2026-12-09, task `f1bimpl`) F1b 선택 규칙과 확인 측정 사전 등록
+- **맥락.** v3.1 개정 1(선택이 주 병목, F1b와 T5 먼저), selrule(2026-12-07, 외부 문서 `working/2026-12-07-selection-rule-design.md` §2·§5·§6), f1bdesign 등록 전 시험(2026-12-08~09, 외부 문서 `working/2026-12-08-f1b-design.md` 2-0·2-1·2-2·3장·4장), 감사 `working/2026-12-09-v31-t5-audit.md`(H1). 이 ADR은 v3.1 개정 1의 F1b 항목에서 "규칙 구현과 확인 측정 등록"을 닫는다(측정 결과는 아직 없다).
+- **결정 1 — 규칙.** `CampaignConfig.selection_rule = "f1b"`(기본 `"funnel"` = 지금까지의 깔때기, 기본값이면 `identity()`에 들어가지 않아 기존 캠페인이 그대로 이어진다). 1d 규칙 셀만 해당한다(사용자 결정 2026-12-09: 기준 크기 `portfolio_vol_target:40`은 1d 공간에만 있다; 1h·4h 셀과 모델 셀은 f1b 설정에서도 깔때기로 돈다).
+  - 구조 축을 기준값에 고정한다: 평활 0, 시간 정지 없음, 밴드 0, 가장 빠른 리밸런스, 가장 넓은 유니버스, 롱숏, `portfolio_vol_target:40`(`strategy/space.py` `reference_struct`).
+  - 신호 축 격자 전 점(`signal_grid`, mean_reversion 63점, low_vol 24점; 2-1의 격자와 점·순서가 같음을 확인)을 S1·S2로 평가한다. S2는 선택 구간 앞 75 %(보상 분할의 앞부분, 하네스 247일)이고 뒤 25 %는 지금처럼 밴딧 보상이다.
+  - 노출 ≥ 0.05인 점 중 S2 SR 상위 5개(동점은 격자 순)를 `equal` 복합 spec 하나로 묶어 S3에 보낸다. 노출 조건을 채운 점이 2~4개면 있는 만큼, 1개면 그 점을 보낸다(`search/f1b.py`). 진입 = 재료 최소(ADR-073), 결합기 `equal`은 lookback이 없다(≤ 60 조건을 자명하게 지킨다).
+  - 330일과 V4(selrule)는 대안으로 기록만 한다.
+- **결정 2 — 희석과 상관.** 결합 S3 확인 손익의 꺼진 날(손익 0) 비중 > 0.5면 후보가 아니다: 원인 `sparse`, 요약 `combo_off_share` / `diluted`, fine type `combo_diluted`(`brain/failure_types.py`). 교차 확인은 돌지 않는다. 상관 관문은 두지 않는다. T5 관문은 서로 다른 정보원 조합용이고 F1b 결합은 같은 신호의 잡음 평균이다. 2-1에서 상위 5 상관 평균 0.829에도 진짜 SR 짝 차이는 +0.268이었다. 2-1의 꺼진 날 비중 최대는 0.220이었고 0.5를 넘은 결합은 62개 중 0개였다.
+- **결정 3 — 계열.** 결합 spec의 계열은 셀의 계열(재료의 공통 계열)이다. `strategy.spec.combination(..., family=)`; 계열을 주지 않으면 지금처럼 `t5`(t5 사전 점검의 spec hash 불변). S0는 t5이거나 모든 재료가 같은 계열(t5·combo·ridge 제외)일 때만 결합을 받는다. 셀 N·failure·밴딧은 원래 `Cell.family`로 집계되므로 그대로 이어진다.
+- **결정 4 — 회계.** S1·S2 격자 평가는 판정이 아니어서 N에 들어가지 않는다(`campaign_runner.py` `pooled_n`, `_judged`). 판정 S3는 창마다 결합 1개(자기 창 + 교차)라 배치당 N은 +2 그대로다(테스트 `tests/search/test_campaign_f1b.py`). F1b 배치는 격자와 패널이 고정이라 다시 돌면 같은 결합을 같은 확인 구간에서 다시 판정할 뿐이므로, 모델 셀처럼 한 번 돌고 은퇴한다(`CampaignState.record`). `selection_rule="f1b"`는 공간 v5에서만 받는다.
+- **결정 5 — 확인 측정 사전 등록.** 등록 문서 `docs/measurements/2026-12-09-f1b-confirm-registration.md`, 도구 `tools/measure_f1b_confirm.py`, 설계와 판정 `validator/f1b_confirm.py`(설정 digest `digest_f1b()`).
+  - 판정: (a) 두 귀무 각각 팔 B의 R1 거짓 후보 ≤ 3/888이고 최종 통과 ≤ 1(ADR-071 결정 4: 나쁜 쪽이 정한다), (b) 258짝 C4 실제 통과율 이득(B − A) ≥ 0.05이고 정확 McNemar 단측 p ≤ 0.05. 예 = (a)와 (b), 아니오 = (a) 실패 또는 팔 A가 더 많이 통과하고 McNemar 단측 p ≤ 0.05, 그 밖은 구분 불가. 진짜 SR(오라클 대비) 짝 차이의 95 % t 구간은 함께 보고한다(판정 아님; 진짜 SR 비율이 정의되지 않는 짝은 빼고 그 수를 적는다).
+  - 표본: 신호 slow_reversion·cross × z 4 × 129 = 258짝(씨앗 69), 귀무 neutral 888(씨앗 69), bootstrap 888(씨앗 70). 귀무는 규칙 셀 2계열(mean_reversion, low_vol) × 444시장이다(계획 Q2 권장안, 사용자 승인 2026-12-09). 등록 씨앗은 56..70이다(`validator/funnel_power.py` `REGISTERED_SEEDS`, `F1B_SEEDS`). 69·70은 어느 `--trial`도 쓰지 못한다(`f1b_seed_problem`, `measure_funnel_power.py`; 새 도구의 `--trial`은 56..70 전체를 거부한다).
+  - 1단 규칙: 러너는 R0로 판정하고 R1 후보는 `funnel_power.rule_candidates`의 R1 표시로 정한다(2-1과 같다). 두 팔의 R1 후보 전부를 실제 검증기(`holdout_evaluation`, `DecisionRule()` = C4, `STRESS_VERSION` 4, rule hash `cd87ba40…`)로 판정한다.
+- **사후 변경 공개.** 판정 기준(이득 ≥ 0.05, 258짝, 씨앗 69/70)은 등록 전 시험(2-1) 결과를 본 뒤에 정했다. 이것은 설계된 순서(시험 → 등록, selrule §6 사용자 결정 3)다. 2-1 숫자: 진짜 SR(오라클 대비) 짝 차이 +0.268 [+0.165, +0.372](24시장, 95 % t 구간), C4 실제 통과 후보 6/24 대 현행 3/24, 정확 McNemar 단측 p 0.1875, cross만 +0.158 [+0.014, +0.302]. **실제 검증기 통과의 증가는 아직 증명되지 않았다.**
+- **검정력(ADR-075, f1b-design 2-2).** 관측 팔 A 통과율 0.125, KEEP 2/3, 20,000회 모의: 258짝 "이득 ≥ 0.05"의 채택 확률은 진짜 이득 0.05에서 0.526, 0.10에서 0.978, 이득 0에서 0.004다. 이득 0.05에서는 동전 던지기에 가깝다.
+- **한계.** 합성 하네스(하네스가 심은 신호를 다시 찾는 홈 경기)이고, cross의 개선 폭이 작다(구간 하한 +0.014). 통과 증가는 미증명이다. 확인 측정에서 팔 B는 2-1의 격자 표 근사가 아니라 실제 러너 경로로 돈다.
+- **c3에 주는 영향.** c3의 선택 규칙 기본값은 이 측정 결과를 본 뒤 사용자가 정한다(감사 H5). `tools/run_campaign.py`의 `--stage1-rule`·`--selection-rule`·`--space-version 5`는 c3prep(감사 H1) 몫이다(이번에 바꾸지 않음). 1h·4h 셀의 기준 크기와 큰 격자(1d taker_flow 712점, 1h 최대 1,344점)의 비용도 c3prep에서 정한다. 감사 정정 보강 5 (7)의 "`--trial`이 등록 씨앗 56~68을 거부"는 69·70만 이번에 막았다.

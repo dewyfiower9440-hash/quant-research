@@ -287,11 +287,15 @@ def main() -> int:
     from quant_research.validator.funnel_power import (
         M1_SEED,
         V2_SEEDS,
+        f1b_seed_problem,
         harness_v2_design,
         harness_v2_variant,
         v2_registered_problem,
         v2_variant_problem,
     )
+
+    if (why := f1b_seed_problem(a.seed, trial=a.trial)) is not None:  # ADR-079 decision 5
+        ap.error(why)
 
     if a.m4b_report:  # ADR-070 decision 4: read the four runs, judge, write; nothing else of this tool runs
         return m4b_report(a.off_state, a.on_state, a.on_boot_state, a.off_boot_state, a.report, a.setup)

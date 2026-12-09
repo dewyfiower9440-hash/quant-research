@@ -102,12 +102,27 @@ def is_combination(spec: StrategySpec) -> bool:
     return spec.family == "t5" or bool(spec.components) or spec.combiner is not None
 
 
+_COMBINING_FAMILIES = ("t5", "combo", "ridge")  # families whose specs already combine others
+
+
+def _one_family(spec: StrategySpec) -> bool:
+    """ADR-079 decision 3: an F1b combination carries its cell's family, the one family every ingredient has."""
+    return (
+        spec.family not in _COMBINING_FAMILIES
+        and bool(spec.components)
+        and all(part.family == spec.family for part in spec.components)
+    )
+
+
 def _check_combination(spec: StrategySpec, c: S0Context) -> list[str]:
     """ADR-073: a combination is its ingredients and its weight rule, nothing else. Every ingredient passes S0 on
     its own; all share the venue, market and timeframe (one panel); the combination's own fields are pinned."""
     out: list[str] = []
-    if spec.family != "t5":
-        out.append(f"combination: components and a combiner belong to family t5, not {spec.family}")
+    if spec.family != "t5" and not _one_family(spec):
+        out.append(
+            f"combination: components and a combiner belong to family t5 or to the one family all ingredients "
+            f"share (ADR-079), not {spec.family}"
+        )
     if not spec.components:
         out.append("combination: family t5 needs components")
     if not 2 <= len(spec.components) <= MAX_COMPONENTS:
@@ -130,7 +145,7 @@ def _check_combination(spec: StrategySpec, c: S0Context) -> list[str]:
             out.append(f"component {i}: the same ingredient is listed twice")
         seen.add(h)
     if spec.components:
-        expected = combination(spec.components, Combiner(kind="equal"))
+        expected = combination(spec.components, Combiner(kind="equal"), family=spec.family)
         pinned = ("features", "signal", "entry", "exit", "sizing", "execution", "universe")
         if any(getattr(spec, name) != getattr(expected, name) for name in pinned):
             out.append(f"combination: its own {', '.join(pinned)} must be the placeholder of `combination()`")
