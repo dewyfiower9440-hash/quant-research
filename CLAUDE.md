@@ -136,7 +136,8 @@ Stack: Python (uv)
   `strategy/space.py` `neighbours`, `search/precheck.py` (list format `PrecheckList`, confirmation splits only,
   eligibility, the gate at a pooled N that includes its own trials, cap 43, report), `tools/precheck_ingredients.py`
   (`REGISTERED_LISTS` = the one list `t5-r1`, `docs/precheck-lists/2026-12-08-t5-r1.json`, registered 2026-12-08 by
-  "ADR-073 보강: 재료 목록 `t5-r1` 등록", not run yet; any other list only `--trial --synthetic`; example
+  "ADR-073 보강: 재료 목록 `t5-r1` 등록", ran 2026-12-08: no eligible ingredient, N 466 -> 479, verdict
+  `docs/measurements/2026-12-08-t5-r1-verdict.md`; any other list only `--trial --synthetic`; example
   `docs/examples/t5-precheck-list.example.json`),
   failure types `weak_ingredient` / `ingredient_no_data` / `combo_*`, ledger scope kind `combination`; the pre-check
   trials join every campaign's pooled N (`campaign_runner.PRECHECK_PRIOR`, read by `tools/run_campaign.py`). Runbook:
@@ -153,6 +154,15 @@ Stack: Python (uv)
   `validator/f1b_confirm.py` (design keys, `digest_f1b`, `judgment` 예 / 아니오 / 구분 불가); `tools/measure_f1b_confirm.py`
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them)
+- c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
+  `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
+  `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
+  versions (`absence_ledger.area_versions`, `record_exhausted(versions_by_area=)`: a data change reopens);
+  trials refuse every registered seed 56..70 (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
+  no default, trials use 9); funding QA `tools/funding_scan.py` (dry run; `--write` to catalog gaps) over
+  `bulk.extras.missing_settlements`; D0 basis `endTime` (F-024) and boot-aware locks (F-025, deploy = reinstall
+  `qr-d0-env`); pre-check predictions into the calibration curve (`calibration_curve.points_of_precheck`,
+  `brain_weekly_report.py --calibration-*`)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

@@ -959,7 +959,7 @@
 ## rebindrec (2026-12-07): 검증기 epoch 2 규칙 재묶기 기록
 - 사용자가 2026-12-07 05:39Z에 main `679d322`에서 운영 재묶기를 실행했다(대기 요청 0, used 0·제출 0·판정 0, 규칙 해시 `9755de81…` → `6f442c6d…`). 출력 JSON·백업 경로·SHA-256은 `docs/measurements/2026-12-07-validator-rule-rebind.md`. 백업의 SHA-256은 기록 시점에 다시 계산해 일치했다. 코드 변경 없음, 로컬 게이트는 돌리지 않았다(문서만, 사용자 지시). 다음: M2 재확인(씨앗 67) → 탐침(씨앗 64).
 
-## t5impl (2026-12-07): ADR-073 구현(T5 재료 사전 점검 경로와 조합 제출 관문) — **구현 끝, 브랜치 `t5impl`(main 반영은 사용자 지시 대기)**
+## t5impl (2026-12-07): ADR-073 구현(T5 재료 사전 점검 경로와 조합 제출 관문) — **구현 끝, 브랜치 `t5impl`(main 반영은 사용자 지시 대기)** (정정 2026-12-10 c3prep, 감사 §1c-5: main 병합 완료)
 - 계획 `docs/plans/2026-12-07-t5impl.md`(작업 트리 `C:/dev/auto/code-t5`). 결정과 위험은 `docs/decisions.md` 끝의 "ADR-073 구현 메모", 실행 절차는 `docs/operations.md` §25.
 - 한 것: 결합기 3개(`search/combine.py`), 조합을 하나의 `StrategySpec`으로(계열 `t5`, `components`·`combiner`), 복합 평가(`backtest/composite.py`, `run.py`의 `simulate`), 검증기 holdout 데이터셋의 spec 기준 선택, 이웃 계산(`strategy/space.py`), 사전 점검 본체와 보고(`search/precheck.py`), 도구(`tools/precheck_ingredients.py`), 실패 유형 4개, 장부의 `combination` 범위, 사전 점검 trial의 prior N 합산(`campaign_runner.pooled_n`, `tools/run_campaign.py`), 예시 목록(`docs/examples/`).
 - 하지 않은 것: 재료 목록 등록, 사전 점검 실행(실데이터), 검증기 제출. 등록 숫자를 새로 만들지 않았다.
@@ -970,7 +970,7 @@
 - 리뷰: code-reviewer 3회(전체, 수정 부분, 마지막 수정), security-auditor 1회. 고친 것은 구현 메모의 "리뷰 뒤 고친 것". 고치지 않고 남긴 낮은 등급 1건: `run_registered`가 기록 확인과 이전 N 계산을 `research.lock`을 잡기 전에 한다(다른 연구 프로세스가 그 사이에 끝나면 낡은 상태로 진행). 등록 목록을 처음 넣는 과제에서 잠금을 앞으로 옮긴다. 도구 docstring의 exit 3 목록에 "기록이 이미 있음"이 빠져 있다.
 - main이 이 브랜치를 만든 뒤 두 커밋 앞서갔고(`dc65da8`, `c18d0aa`: 재묶기 기록), 2026-12-07에 main을 이 브랜치에 병합했다. `docs/progress.md` 끝의 덧붙임이 충돌해(`dc65da8`의 rebindrec 항목과 이 항목) 두 항목을 시간순으로 모두 남겼다. 앞서 적은 "겹치는 파일은 없다"는 틀렸다.
 
-## adr076c4 (2026-12-07): ADR-076 lag 스트레스를 C4(0.25)로, 감사 권고 정정 보강 — **구현 중, 브랜치 `adr076c4`(t5impl 위, main 반영은 사용자 지시 대기)**
+## adr076c4 (2026-12-07): ADR-076 lag 스트레스를 C4(0.25)로, 감사 권고 정정 보강 — **구현 중, 브랜치 `adr076c4`(t5impl 위, main 반영은 사용자 지시 대기)** (정정 2026-12-10 c3prep, 감사 §1c-5: 구현 끝, main 병합 완료)
 - 계획 `docs/plans/2026-12-07-adr076c4.md`(작업 트리 `C:/dev/auto/code-v76`). 결정은 `docs/decisions.md` ADR-076 보강 3과 "ADR-070~078 정정 보강 (2026-12-07)", 기록은 `docs/measurements/2026-12-07-adr076c4-selection.md`, 실행 절차는 `docs/operations.md` §24 끝.
 - 한 것: `DecisionRule`의 `lag_stress_h0`를 `lag_stress_alpha` 0.05와 `lag_retention` 0.25로 대체, `STRESS_VERSION` 4, 규칙 해시 `6f442c6d…` → `cd87ba40…`. M2 씨앗 68(이력 63·67), 설정 해시 v2 `fa42d9e1…` → `a1ce2b48…`. M2 보고서에 "ADR-076 lag 규칙별 생존"(OLD·B·C4) 절. 재묶기 도구의 기대 옛 해시를 `6f442c6d…`로. 감사 권고 1·4·5·6·7·9의 정정 표시와 정정 보강, v3.1 개정 1 정정.
 - 결과를 본 뒤의 변경이다(사전 고정 절차의 결과는 C3(0.25), 사용자가 더 엄격한 C4(0.25)를 고름). 귀무로는 가를 수 없었고 확인 자료에 ridge 셀이 없다.
@@ -980,7 +980,7 @@
 - 반영과 재묶기(2026-12-07): 사용자가 main을 `1272166`으로 fast-forward(게이트 2211 passed·95.35%, push; CI run 47821368510 success). 운영 epoch 2 예산을 B(`6f442c6d…`)에서 C4(`cd87ba40…`)로 다시 묶음(12:47Z, 대기 요청 (0, 0), 기록 `docs/measurements/2026-12-07-validator-rule-rebind-2.md`). 탐침은 이미 끝나(not_reproduced) 다시 돌리지 않는다(§24 정정). 남은 것: M2 재확인(씨앗 68).
 - M2 재확인 판정(2026-12-08, task `m2v4verdict`, 문서만): 씨앗 68·C4 규칙의 M2가 `valid`(lookahead 8/8, overfit 1/1, short_holdout 5/5, 귀무 후보 0/80, 심은 신호 통과 27/240; lag 규칙별 생존 OLD 28 / B 21 / C4 27). 기록 `docs/measurements/2026-12-08-m2v4-verdict.md`, ADR-076 보강 3 끝 "씨앗 68 확인 결과", ADR-076 상태 = 적용·검증 완료. result-verifier 재계산 결과는 기록 §8. 코드 변경이 없어 로컬 게이트는 돌리지 않았다(사용자 지시; CI로 확인). 다음: T5 사전 점검 → c3.
 
-## t5fix1 (2026-12-08): T5 실데이터 사전 점검 전 필수 수정과 flow 재료 템플릿 — **구현, 브랜치 `t5fix1`(main 반영은 사용자 명령)**
+## t5fix1 (2026-12-08): T5 실데이터 사전 점검 전 필수 수정과 flow 재료 템플릿 — **구현, 브랜치 `t5fix1`(main 반영은 사용자 명령)** (정정 2026-12-10 c3prep, 감사 §1c-5: main 병합 완료)
 - 계획 `docs/plans/2026-12-08-t5fix1.md`(작업 트리 `C:/dev/auto/code-t5fix`). 결정은 `docs/decisions.md` "ADR-073 구현 메모 보강 (2026-12-08)"과 "ADR-074 결과 보강 (2026-12-08)"이다.
 - 한 것:
   - 판정되지 않은 결합기는 `reference`로 두고, 판정된 조합만 S3로 다시 평가한다.
@@ -991,9 +991,9 @@
 - 남은 것:
   - 실데이터 경로는 아직 돌지 않았다.
   - 패널 캐시는 main 반영 뒤 전부 다시 만들어진다.
-  - 456일과 2026-12-07 정정 표의 454일 차이는 **미확인**이다.
+  - 456일과 2026-12-07 정정 표의 454일 차이는 **미확인**이다. (정정 2026-12-10 c3prep, 감사 §1c-11: t5-r1 실행 기록으로 판정 일수 454일 확정, 456은 달력 일수)
 
-## t5reg (2026-12-08): T5 사전 점검 재료 목록 `t5-r1` 등록 — **등록, 실행 전, 브랜치 `t5reg`(main 반영은 사용자 명령)**
+## t5reg (2026-12-08): T5 사전 점검 재료 목록 `t5-r1` 등록 — **등록, 실행 전, 브랜치 `t5reg`(main 반영은 사용자 명령)** (정정 2026-12-10 c3prep, 감사 §1c-5: main 병합 완료)
 - 1단계(working 폴더): 3재료 확정안과 예측. 문서를 `docs/measurements/2026-12-08-t5-r1-ingredients.md`로 복사했다.
 - 2단계(계획 `docs/plans/2026-12-08-t5reg.md`):
   - 목록 `docs/precheck-lists/2026-12-08-t5-r1.json`(sha256 `22fc6b17…dfb2b`)을 `REGISTERED_LISTS`에 넣었다. 테스트가 파일 바이트, 순서, 축, 점 해시를 고정한다.
@@ -1004,3 +1004,26 @@
   - 장부 대조의 (나) fold 35개의 원인은 **미확인**이다.
 - t5verdict (2026-12-08): T5 사전 점검 `t5-r1` 판정 기록 `docs/measurements/2026-12-08-t5-r1-verdict.md`. 재료 3개 모두 자격 없음 → 조합 없음. spec 13, 판정 N 466 → 479. 측정기는 단일 spec 경로 정상, 복합 spec 경로 [미확인]. 역추적 `C:\dev\auto\working\2026-12-08-t5-r1-backtrace.md`.
 - f1bimpl (2026-12-09): F1b 선택 규칙 구현과 확인 측정 사전 등록(ADR-079). 구현 커밋 `f1af430`, 등록 커밋 `3ca43de`(등록 문서 `docs/measurements/2026-12-09-f1b-confirm-registration.md`, sha256 `6cc6ddce79f66fa28a008d5469bcc00ad8869e96a3b473a0f92ad14a95e73cc7`), 설정 digest `bde76410…40bb`, CI run 48241816076 성공. 고정 작업 트리 `C:/dev/auto/code-f1bconfirm`(3ca43de, 시작 확인 통과). 확인 측정(약 67시간 상한)은 실행하지 않았다: 사용자 몫(`docs/operations.md` §26). `run_campaign.py`의 `--stage1-rule` / `--selection-rule` / `--space-version 5`는 c3prep에 남는다.
+
+## c3prep (2026-12-10): c3 준비 항목 구현 — 감사 H1·H3(코드·검사)·D0 버그 2건·보정 곡선·기록 누락 (계획 `docs/plans/2026-12-10-c3prep.md`)
+- **결정 기록**: `docs/decisions.md` 끝 "c3 준비 보강"(ADR-072·075·078 보강, ADR-079 연결, 정정 보강 5 (7), ADR-073 결과, 정정 표시).
+- **H1**: `tools/run_campaign.py`에 다음을 넣었다.
+  - `--space-version 5`, v5 회차 그룹 버그 수정
+  - `--selection-sr`(기본 residual), `--stage1-rule`, `--selection-rule`
+  - 장부 항목에 영역별 데이터 버전, 데이터 변경 때 재개
+  - `tools/precheck_ingredients.py`도 데이터 버전을 적는다.
+  - M1 보고는 등록 씨앗으로 검사한다.
+  - 시험 실행은 등록 씨앗 56~70을 거부하고, `--seed` 기본값을 없앴다.
+- **H3**: `tools/funding_scan.py`와 `bulk.extras.missing_settlements`를 추가했다.
+  - dry run: 받은 달 안의 결측 112건, 범위 밖 365건, 경계 156건.
+  - 2026-06-24 04:00 UTC는 원본 결측이다(측정 `docs/measurements/2026-12-10-funding-0624.md`, F-026).
+  - catalog 기록(`--write`)과 경계 행 규칙은 사용자 결정이다.
+- **D0**: basis `endTime`(F-024), 재부팅 전 lock 넘겨받기(F-025)를 고쳤다. 운영 반영은 `qr-d0-env` 재설치(사용자)다. 공백 기록(3-c)은 고르지 않아 구현하지 않았다.
+- **보정 곡선**: `brain.calibration_curve.points_of_precheck`를 넣고, 주간 보고서에 곡선 절을 붙였다. t5-r1은 4점이고 판정은 `undetermined`다.
+- **기록**: failures F-023 ~ F-026, operations OPS-010과 §24 c3 전 할 일 표시, 위 정정 표시(§1c-5, §1c-11).
+- **열린 후속 과제 등록(감사 §2d-7, 담당은 사용자 지정 전)**:
+  - t5-r1 판정 §7: (a) 자격 재료 0개면 상관 행렬을 계산하지 않음, (b) 기록에 `data_version` 없음, (d) 자격 규칙의 검출력(연 2.1 ~ 2.4), (e) 펀딩 결함(이번에 원인 확정과 검사 추가; 경계 행 규칙만 남음).
+  - 역추적 데이터 3: w1의 8시간이 아닌 간격 177행 [미확인].
+  - A6-c 엔진 대 단순 구현 비교.
+  - selrule §8: 선택 표본 SR 잘라 계산 [미확인], 다른 sizing 미비교, 자 시장 오차 0.014, 달력 일수 차이.
+- **남은 것**: 게이트·리뷰·CI 상태는 커밋 뒤 이 줄 아래에 적는다.

@@ -328,3 +328,31 @@
 - **리뷰에서 고친 것(같은 커밋, 각각 테스트로 재현):** (1) Upbit가 내려가 있을 때 재시작된 프로세스가 시작 단계의 목록 조회에서 죽어 Binance 수집까지 멈추던 경로 → Upbit 목록 없이 시작하고, 거래소가 응답하지 않는 실패는 재시작 사유로 세지 않는다. (2) 목록 갱신의 간격 제한 예외가 404를 덮어 재시작 조건이 영영 차지 않던 문제 → 404를 그대로 다시 던진다. (3) 재시작이 거절되면 다시 묻지 않던 문제. (4) 절전 앞뒤의 실패 두 번이 5분 실패로 계산되던 문제 → 연속 30회도 함께 요구한다(모니터도 같다). (5) 재시작이 일어나면 경보 없이 지나가던 문제 → `stale_restart` critical. (6) 환경 바꿔 끼우기 실패 때 이전 환경이 사라지던 문제.
 - **남은 한계:** 시작 격리는 Upbit 쪽만이다. Binance가 응답하지 않을 때 다른 이유로 재시작되면 Upbit 수집도 Binance가 돌아올 때까지 시작하지 못한다(`measure_clock`·`top_symbols`가 시작 단계에 있다). 깨진 의존성이 전송 오류 모양으로 나타나면(예: 인증서 묶음 손상) 재시작 대상에서 빠지고 `stale_job` 경보만 난다.
 - **남은 것:** 프로젝트 소스는 여전히 저장소에서 읽는다(편집 가능한 설치). 수집기 코드를 고치면 재시작해야 반영되고, 도는 동안 아직 import하지 않은 모듈을 고치면 같은 종류의 문제가 생길 수 있다. Binance 종목 목록도 시작 때 한 번 정하지만 bookTicker는 전체를 받아 걸러 쓰므로 상장폐지로 실패하지 않는다(새 상위 종목이 빠질 뿐이다).
+
+## F-023 (2026-12-03 ~ 12-08, 운영, 감사 2026-12-09 §5a-4·§5f; 기록 2026-12-10 c3prep) agg_flow 벌크가 프로세스 메모리 상한으로 48회 멈추고 데이터 큐 예약 작업을 껐음
+- **증상:** `binance.um.bulk.agg_flow_1m`(top10)이 `exit 3 process memory 1120 MB > 1024 MB`(상한 `bulk/guard.py:22`)로 멈췄다. `data-queue.log`에 같은 중단이 48회 있다(2026-12-03 08:02Z ~ 12-08 10:01Z). 10종목 중 5번째(ETHUSDT)에서 멈춰 있다. catalog 기준 진행은 ADA·BCH·BTC 83개월, BNB 82, ETH 23, 나머지 5종목 0이다(2026-12-09 조회).
+- **조치:** 2026-12-08 사용자 허용으로 이전 세션이 `qr-data-queue`를 껐다(Disabled, LastRun 12-08 18:58:51, 결과 0x0). `agg_flow_1m@top30`은 큐에 없다.
+- **원인:** 큰 종목 한 달치 집계가 1 GB 상한을 넘는다. 상한을 올릴지, 월을 나눌지는 정하지 않았다. 1066 MB(역추적 시점)와 1120 MB(감사 시점)의 차이는 시점 차이로 본다 [미확인].
+- **남은 것(사용자 결정):** 다시 켜기 `Enable-ScheduledTask -TaskName 'qr-data-queue'`, 메모리 상한 또는 분할 방식.
+
+## F-024 (2026-12-04 ~ , D0, 감사 §5b·§5f; 수정 2026-12-10 c3prep, 배포 전) D0 `basis`가 첫 실행부터 매번 HTTP 400 -1102 'endtime'으로 실패, 한 번도 저장되지 않음
+- **증상:** `d0.contract_failed`, `basis: binance HTTP 400 ... -1102 "Mandatory parameter 'endtime' was not sent, was empty/null, or malformed."`. 첫 실패는 `d0-2026-12-04.log` 05:37:20Z(job 추가 `ae6d79c` 뒤 첫 예약 실행)다. 하루 76 / 96 / 92 / 96 / 78 / 96건(12-04 ~ 12-09), 12-10에도 계속된다. `_state`에 basis 커서가 없어 basis는 한 번도 저장되지 않았다. 다른 16계열은 정상이다.
+- **원인:** `d0/jobs.py` `job_binance_contract_ls`가 `startTime`만 보내고 `endTime`을 보내지 않았다. `/futures/data/basis`만 그것을 거부한다. T0 `capture/binance.py`는 `endTime`을 보내 정상이다. Binance 문서의 규칙 자체는 [미확인]이고, 근거는 서버 응답 문구와 T0의 정상 호출이다.
+- **재현:** `tests/d0/test_d0.py::test_basis_is_asked_with_an_end_time_and_its_rows_are_stored`(`endTime` 없는 basis에 400 -1102를 돌려주는 가짜 서버).
+- **수정:** 모든 contract 계열이 한 페이지 창(`endTime = min(start + 500 h − 1 ms, now)`)으로 묻는다. 과거 창이 비거나 짧으면 그 실행 안에서 다음 창으로 넘어간다(`test_an_empty_window_in_the_past_moves_the_series_on`). 커서는 빈 응답만으로는 움직이지 않는다(리뷰 지적, `test_a_series_answered_only_with_empty_pages_keeps_its_cursor`). 다만 같은 실행의 뒤 창에서 행이 오면 커서가 그 행으로 옮겨지므로, 일시적으로 비었던 앞 창은 다시 묻지 않는다. 구멍을 건너는 설계의 대가다.
+  - 기존 테스트 `test_a_contract_cursor_moves_only_after_its_rows_are_written`의 "모든 요청이 시작점에서"를 "계열마다 첫 요청이 시작점에서"로 바꿨다. 창으로 나눈 결과이고, 단언의 강도는 같다.
+- **배포:** 운영 D0는 `C:\dev\qr-d0-env`(설치 `5308295`) 복사본이라 사용자가 다시 설치할 때까지 실패가 계속된다. 30일 창 밖으로 나간 basis는 영구 손실이다.
+
+## F-025 (2026-12-09, D0, 감사 §5b·§5f; 수정 2026-12-10 c3prep, 배포 전) 재부팅으로 죽은 실행의 lock이 다음 슬롯을 막음
+- **증상:** 12-09 08:46 KST 부팅 뒤 따라잡기 1h 실행이 08:52 Windows Update 재시작으로 죽었다. 09:07 슬롯이 `d0.locked`(exit 4)로 끝났다. 10:07에 회복했다. upbit-sec도 같은 방식으로 2슬롯을 잃었다(23:56Z, 00:00Z).
+- **원인:** `d0/store.py` `job_lock`은 lock 파일의 시각만 보고 `STALE_LOCK_S`(1h 1800초) 안이면 잡힌 것으로 본다. 적어 둔 pid는 확인하지 않았다.
+- **수정:** lock 나이가 이 기계의 가동 시간(`GetTickCount64`, 부팅 뒤 경과, 절전 포함)보다 길면 부팅 전에 쓴 것이므로 넘겨받는다. 빠른 시작(Fast Startup)으로 켠 경우에는 가동 시간이 초기화되지 않아 이 규칙이 작동하지 않고, 기존 stale 나이만 적용된다. 파일 형식 `"<ns> <pid>"`는 그대로다. 같은 규칙을 Upbit 백필의 D0 lock 판독(`backfill/upbit_markets.py` `d0_seconds_busy`)에도 넣었다.
+- **재현:** `tests/d0/test_d0.py::test_a_lock_from_before_this_boot_is_taken_over`, `::test_a_fresh_lock_from_this_boot_still_blocks`, `tests/backfill/test_upbit_markets.py::test_a_d0_lock_from_before_this_boot_does_not_hold_the_backfill`.
+- **배포:** F-024와 같다(사용자 재설치).
+
+## F-026 (2026-06-24 데이터, 발견 2026-12-08 t5-r1 역추적; 원인 확정 2026-12-10 c3prep) 펀딩 정산 04:00 UTC 행이 4h 주기 113종목 중 108종목에서 빠짐, 검사 코드가 없어 잡히지 않음
+- **증상:** 레이크 `binance.um.bulk.funding` 2026-06 파일에 06-24 04:00 UTC 행이 없다. 4h 주기 113종목 중 108종목이고, 파일은 179행이다(한 달 180).
+- **원인:** **원본 결측**이다. 지금 data.binance.vision의 월 zip(3종목 확인)에도 그 행이 없고, sha256과 Last-Modified(2026-07-01)가 catalog 기록과 같다. 정상 2종목에는 행이 있다. 측정 문서는 `docs/measurements/2026-12-10-funding-0624.md`다.
+- **잡지 못한 이유:** 벌크 펀딩은 QA 격자 없이 받는다(`tools/bulk_extras.py` grid `None`). gapscan은 실시간 1 Hz 원본만 본다.
+- **수정:** `bulk.extras.missing_settlements` / `interval_boundaries`와 `tools/funding_scan.py`(dry run 기본)를 추가했다. dry run 결과는 받은 달 안의 결측 112건이다. catalog 기록(`--write`)은 사용자 승인 뒤에 한다.
+- **영향:** 그 회차 펀딩 현금 흐름은 0이고, 특성은 as-of로 직전 값을 잇는다. t5-r1 영향 상한은 ΔSR 0.0005였다. c3 영향은 [미확인]이다. 벌크 재수집으로는 메울 수 없다.

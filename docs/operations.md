@@ -208,6 +208,27 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 - **해결 계획:** (1) 열린 critical incident는 N시간(초깃값 6시간)마다 다시 알린다(`monitor/incidents.py`), (2) supervisor가 같은 자식의 연속 재시작 횟수(초깃값 10회)를 넘으면 별도 incident를 연다. OPS-004(hang 감지)와 함께 작은 계획으로 구현합니다.
 - **회피책(지금):** 수집기 재배포 뒤 `C:\dev\qr-data\run\*.heartbeat.json`의 갱신 시각과 `logs\supervisor.log`의 `child_exited` 빈도를 하루 1회 눈으로 확인합니다.
 
+### OPS-010 Windows Update 자동 재시작으로 수집 공백 (2026-12-09, 감사 2026-12-09 §5b; 기록 2026-12-10 c3prep)
+- **상태:** 열림. 재시작 정책(활성 시간, 업데이트 일시 중지)은 사용자 결정이다.
+- **원인**(System 이벤트 로그): 노트북을 끈 것이 아니라 업데이트 재시작이 두 번 있었다.
+  - 1074 04:29:20 MoUsoCoreWorker "서비스 팩(계획됨)" → 6006 04:36:03 → 부팅 6005 08:46:19(약 4시간 10분 꺼짐, 길었던 이유는 [미확인]).
+  - 1074 08:52:20 TrustedInstaller "업그레이드(계획됨)" → 6006 08:52:22 → 6005 08:53:08.
+  - 41 / 6008(비정상 종료)과 42 / 107(절전)은 없다.
+
+| 수집기·스트림 | 공백(KST, 12-09) | 기록 | 보충 |
+|---|---|---|---|
+| T0 `process.rest` / `process.ws` | 04:36:00 ~ 08:46:37(250.6분), 08:52:20 ~ 08:53:36 | catalog `gap` cause `restart` | 프로세스 공백 기록 |
+| T0 `book_ticker_1s`, `upbit.orderbook_l1_1s` | 04:36:02 ~ 08:46:42(250.7분), 08:52:22 ~ 08:54:31, 08:55:40 ~ 08:56:11 | catalog `gap` `receive_gap`, `run/alerts.log` | 영구 손실(감사가 인용한 이 문서의 수집 공백 규칙), 연구에서는 결측 |
+| T0 forceOrder WS | ws 공백과 같음 | process.ws gap | 영구 손실 |
+| T0 Upbit 체결 / Binance 지표 | 같음 | — | 자동으로 따라잡음 |
+| D0 `1m` premium_index | 04:29:08 ~ 08:47:11(약 258분), 08:53 1회 누락 | **로그만**(`d0/logs/d0-2026-12-08.log`) | 스냅샷이라 다시 받을 경로 없음 [미확인] |
+| D0 `1h`(insurance, adl, option) | 05:07 ~ 09:07 **5슬롯 손실**. 09:07은 `d0.locked`(F-025) | 로그만 | 다시 받을 경로 없음 [미확인] |
+| D0 `upbit-sec` | 04:25:39 → 09:07:09 | 로그 | 백필로 메워짐(약 3개월 보관) |
+| D0 `ext` | 04:22:18 → 08:52:19, hourly 하위 작업 4회 미실행 | 로그 | coinalyze는 커서로 이어 받음(약 25시간 보관). 실제로 이어 받았는지 [미확인] |
+
+- **D0 공백 기록:** D0에는 공백을 기록하는 경로가 없다(로그에만 있다). 방법은 c3prep 계획 3-c에 선택지 3개로 정리돼 있고, 사용자가 고르지 않아 구현하지 않았다.
+- **D0 `basis`:** 공백과 별개로 12-04부터 매번 실패한다(F-024, 수정됨, 배포 전).
+
 ## 14. Phase 4 탐색 배치 (2026-11-19)
 - 실행: `uv run python tools/run_search.py --s1-count 200 --top-k 10 --promote-rate 0.05 --searchers tpe,random --seed 7 --run-id <id>` (저장소 루트, 작업자 1, BelowNormal, `POLARS_MAX_THREADS=2`). 수집기 rest heartbeat가 120초보다 오래되면 배치를 거부합니다. research.lock을 잡으므로 Director 실행과 동시에 돌리지 않습니다.
 - 산출: `docs/measurements/phase4-search-batch.md`(비용 예측/실측 비율, 회계, N_eff·DSR, 순위상관, Random 대 TPE). trial은 운영 research.db에 기록되며 fold `<run-id>:<family>:<searcher>`로 구분합니다.
@@ -434,6 +455,12 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - **(2026-12-08) 완료.** 344행(`funnel-power-m2-v4.jsonl`, 행 `code_sha` `4a31bc8`), 강도 0 유효, M2 유효 판정 `valid`(lookahead 8/8, overfit 1/1, short_holdout 5/5), 귀무 후보 0/80, 심은 신호 통과 27/240, lag 규칙별 생존 OLD 28 / B 21 / C4 27. 판정 기록 `docs/measurements/2026-12-08-m2v4-verdict.md`. 현행 규칙의 첫 유효 M2이므로 다음 M2는 `--m2-baseline C:/dev/qr-data/run/funnel-power-m2-v4.jsonl`로 견준다. 씨앗 68로 다시 돌리지 않는다.
   - 등록 씨앗은 56~68이다.
 - **c3 전 할 일(기록만, 미구현):** (1) 도구가 쓰는 장부 항목에 데이터 버전을 넣는다(ADR-072 결정 6의 데이터 변경 재개 규칙). (2) `tools/run_campaign.py --space-version`이 5를 받게 한다. (3) 등록 v2 실행의 M1 보고(씨앗 59 기준 검사). (4) ADR-078의 잔차 선택을 c3 기본으로: `--selection-sr residual` 플래그(지금 도구에 없고 `CampaignConfig.selection_sr`의 기본은 `"raw"`). (5) `--stage1-rule` 플래그. (6) 하네스 `--trial`이 등록 씨앗을 거부하게 한다(ADR-070~078 정정 보강 5).
+  - **(2026-12-10, task `c3prep`) (1) ~ (6) 구현됨**("c3 준비 보강", `docs/decisions.md` 끝).
+    - 번호 정정(감사 §1c-14): 이 목록의 (6)은 decisions.md "정정 보강 5"의 (7)과 같은 항목이다. 거부 범위는 56~70이다.
+    - 새 플래그: `--space-version 5`, `--selection-sr`(기본 residual; c1·c2를 이어 돌릴 때는 `--selection-sr raw`), `--stage1-rule`, `--selection-rule`(f1b는 v5 + `--selection-sr raw`).
+    - `measure_funnel_power.py`의 `--seed`는 이제 기본값이 없다. 시험 실행은 9를 쓰고, 등록 실행은 씨앗을 명시한다.
+    - c3 기본값(A / B / C)은 H5에서 사용자가 정한다.
+    - **주의(리뷰 지적):** `tools/register_campaign_task.ps1`은 아직 `--selection-sr`와 c3 플래그를 넘기지 못하고 `-SpaceVersion`도 (2, 3)만 받는다. `qr-campaign`(Disabled, 2026-12-10 확인)을 c2로 다시 켜면 매 틱이 "resume with other settings"(exit 1)로 끝난다. c2를 다시 돌리려면 스크립트에 `--selection-sr raw`를 넣어야 하고, c3 예약은 c3 등록 때 스크립트를 고친다(이번 범위 밖).
 - c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. `--min-s1-exposure`는 쓰지 않는다(S1 노출 스위치 미채택, ADR-070 보강 2026-12-07; 이 줄의 옛 값 0.05는 2026-12-07에 뺐다). `--harness-recovery`의 z 4 회수는 현행 검증기 규칙(C4(0.25))으로 다시 잰 값을 쓴다(ADR-070~078 정정 보강 1). 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
 
 ## 25. T5 재료 사전 점검 (2026-12-07, ADR-073 구현 메모, task `t5impl`)
