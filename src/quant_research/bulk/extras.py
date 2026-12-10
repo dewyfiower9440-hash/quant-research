@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import re
 import time
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,6 +59,48 @@ def parse_funding_csv(text: str) -> pl.DataFrame:
     return raw.select(
         (pl.col("calc_time") * 1_000_000).alias("event_ns"), "funding_interval_hours", "last_funding_rate"
     )
+
+
+_HOUR_NS = 3_600 * 10**9
+
+
+def _checked(event_ns: Sequence[int], interval_h: Sequence[int]) -> None:
+    if len(event_ns) != len(interval_h) or any(h < 1 for h in interval_h):
+        raise ValueError("every funding row needs its interval (>= 1 hour)")
+    if any(b < a for a, b in itertools.pairwise(event_ns)):
+        raise ValueError("funding rows must be sorted by event_ns")
+
+
+def missing_settlements(event_ns: Sequence[int], interval_h: Sequence[int]) -> list[tuple[int, int, int]]:
+    """Missing funding settlements of ONE symbol (c3prep H3-a; the bulk funding has no QA grid): for each pair of
+    consecutive rows (a, b) further apart than both intervals (plus a minute), the settlement times of b's interval
+    on the 00:00 UTC grid strictly between them. Returns (a's event_ns, b's event_ns, missing count). The series
+    runs from its first to its last row (listing and delisting are not gaps); a pair closer than b's interval is
+    an interval-change boundary (`interval_boundaries`), never a gap. calc_time carries milliseconds past the
+    settlement, so times are compared to the minute."""
+    _checked(event_ns, interval_h)
+    out: list[tuple[int, int, int]] = []
+    for (a, h_a), (b, h_b) in itertools.pairwise(zip(event_ns, interval_h, strict=True)):
+        if b - a <= max(h_a, h_b) * _HOUR_NS + MINUTE_NS:
+            continue
+        step = h_b * _HOUR_NS
+        a_min, b_min = a // MINUTE_NS * MINUTE_NS, b // MINUTE_NS * MINUTE_NS
+        count = (b_min - 1) // step - a_min // step
+        if count > 0:
+            out.append((a, b, count))
+    return out
+
+
+def interval_boundaries(event_ns: Sequence[int], interval_h: Sequence[int]) -> list[int]:
+    """Rows that come sooner after the previous one than their own interval says (more than a minute sooner): the
+    first row after an interval change (1h -> 4h, 4h -> 8h; audit §5a-3). Their rate covers the shorter span, and
+    the 8h conversion of `backtest/panel.py` divides by the row's own interval (the rule is the user's decision)."""
+    _checked(event_ns, interval_h)
+    return [
+        b
+        for (a, _h_a), (b, h_b) in itertools.pairwise(zip(event_ns, interval_h, strict=True))
+        if b - a < h_b * _HOUR_NS - MINUTE_NS
+    ]
 
 
 _METRIC_VALUES = (
