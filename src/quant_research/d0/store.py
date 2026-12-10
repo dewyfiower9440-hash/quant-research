@@ -308,10 +308,29 @@ def clear_state(root: Path, name: str) -> None:
 # --- locks ----------------------------------------------------------------------------------------------
 
 
+def since_boot_ns() -> int:
+    """Time since this boot. Windows: `GetTickCount64` (milliseconds since boot, sleep and hibernation included;
+    `time.monotonic` is QueryPerformanceCounter on this Python, whose behaviour over hibernation is not
+    documented). A lock older than this was written before the boot, so its holder is gone (F-025). After a
+    Fast Startup power-on the count is not reset: the rule then does nothing and the stale age alone applies."""
+    if sys.platform == "win32":
+        import ctypes
+
+        tick = ctypes.windll.kernel32.GetTickCount64
+        tick.restype = ctypes.c_ulonglong
+        return int(tick()) * 1_000_000
+    return time.monotonic_ns()
+
+
 @contextmanager
-def job_lock(root: Path, job: str, *, now_ns: int, stale_after_s: float) -> Generator[Path]:
+def job_lock(
+    root: Path, job: str, *, now_ns: int, stale_after_s: float, uptime_ns: int | None = None
+) -> Generator[Path]:
     """Exclusive create of <root>/_state/locks/<job>.lock. A lock older than `stale_after_s` (a crashed run)
-    is taken over; a younger one raises LockedError so a second run of the same job does nothing."""
+    is taken over; a younger one raises LockedError so a second run of the same job does nothing. A lock older
+    than the machine's uptime (`uptime_ns`, default this boot's) is taken over too: a reboot killed its holder
+    (F-025, 2026-12-09: the 09:07 KST 1h slot was refused by the lock of a run the 08:52 restart killed)."""
+    since_boot = since_boot_ns() if uptime_ns is None else uptime_ns
     path = root / "_state" / "locks" / f"{job}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(2):
@@ -328,7 +347,8 @@ def job_lock(root: Path, job: str, *, now_ns: int, stale_after_s: float) -> Gene
                     held_ns = path.stat().st_mtime_ns
                 except FileNotFoundError:
                     continue
-            if (now_ns - held_ns) / 1e9 < stale_after_s:
+            age_ns = now_ns - held_ns
+            if age_ns / 1e9 < stale_after_s and age_ns <= since_boot:  # young, and written during this boot
                 raise LockedError(f"job {job} is already running (lock {path})") from None
             retry_sharing(lambda: path.unlink(missing_ok=True))
             continue

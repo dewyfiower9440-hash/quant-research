@@ -654,11 +654,15 @@ def job_binance_contract_ls(run: Run) -> int:
             newest = _int(st.get("newest_ms")) if st else None
             start = next_start_ms(newest, now_ms)
             while calls < CONTRACT_MAX_CALLS and start < now_ms - HOUR_MS:
+                # F-024 (c3prep): `basis` refuses a startTime without endTime (HTTP 400 -1102, every run from
+                # 2026-12-04); every series now asks a bounded window of one page, as T0's capture does
+                end = min(start + CONTRACT_PAGE * HOUR_MS - 1, now_ms)
                 params: dict[str, str | int] = {
                     **fixed,
                     "period": CONTRACT_PERIOD,
                     "limit": CONTRACT_PAGE,
                     "startTime": start,
+                    "endTime": end,
                 }
                 try:
                     calls += 1
@@ -677,12 +681,17 @@ def job_binance_contract_ls(run: Run) -> int:
                 run.sleep(CONTRACT_PACE_S)
                 last = exchange_ts_ms(r.body)
                 rows.append(run.record(r.recv_ns, {**fixed, "endpoint": endpoint, "data": r.body}, last))
-                if last is None or last < start:  # nothing newer yet (or an empty answer): next run
-                    break
-                cursors[key] = last
-                start = last + 1
-                if not isinstance(r.body, list) or len(r.body) < CONTRACT_PAGE:
-                    break  # a short page is the end of what the endpoint has: the other series get their turn
+                if last is not None and last >= start:
+                    cursors[key] = last
+                    start = last + 1
+                    if isinstance(r.body, list) and len(r.body) >= CONTRACT_PAGE:
+                        continue  # a full page: the window may hold more
+                if end >= now_ms - HOUR_MS:
+                    break  # the window reached the present: nothing newer yet, the other series get their turn
+                # a past window that is empty or ends short: go on after it within this run. The cursor never moves
+                # on an empty answer alone; a later window's stored rows do move it past an empty one (the price of
+                # crossing a hole: a transiently empty window followed by rows is not asked again).
+                start = max(start, end + 1)  # never back before a row the answer already held
     finally:
         run.write("binance.contract_ls", rows)  # raises on failure: the cursors below are then not moved
         for key, newest_ms in cursors.items():

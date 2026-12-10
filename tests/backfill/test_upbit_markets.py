@@ -82,6 +82,15 @@ def test_a_fresh_d0_lock_holds_the_backfill_and_a_stale_or_missing_one_does_not(
     assert not d0_seconds_busy("", now - 1_000 * NS, now_ns=now)
 
 
+def test_a_d0_lock_from_before_this_boot_does_not_hold_the_backfill() -> None:
+    """F-025 (c3prep): like D0's own lock rule, a lock older than the machine's uptime was left by a run that a
+    reboot killed (upbit-sec lost two slots on 2026-12-09): it does not hold the backfill."""
+    now = 1_800_000_000 * NS
+    text = f"{now - 300 * NS} 1234\n"  # 5 minutes old: fresh by the 900 s stale age
+    assert not d0_seconds_busy(text, now - 300 * NS, now_ns=now, uptime_ns=60 * NS)
+    assert d0_seconds_busy(text, now - 300 * NS, now_ns=now, uptime_ns=3_600 * NS)
+
+
 def test_the_d0_lock_rule_matches_d0() -> None:
     assert STALE_LOCK_S["upbit-sec"] == D0_UPBIT_SEC_STALE_S
     assert D0_UPBIT_SEC_LOCK == ("_state", "locks", "upbit-sec.lock")  # quant_research.d0.store.job_lock

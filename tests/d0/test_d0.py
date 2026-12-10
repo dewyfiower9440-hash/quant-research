@@ -931,6 +931,33 @@ def test_job_lock_blocks_a_second_run_and_takes_over_a_stale_lock(tmp_path: Path
     assert not (tmp_path / "_state" / "locks" / "1m.lock").exists()
 
 
+def test_a_lock_from_before_this_boot_is_taken_over(tmp_path: Path) -> None:
+    """F-025 (c3prep): a run killed by a reboot left 1h.lock 15-20 minutes old, under the 1800 s stale age, and the
+    next slot (2026-12-09 09:07 KST) exited 4. A lock older than the machine's uptime was written before this boot:
+    its holder cannot be running, so it is taken over whatever its age."""
+    held = T0_NS
+    lock = tmp_path / "_state" / "locks" / "1h.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f"{held} 4242\n", encoding="utf-8")
+    later = held + 300 * 10**9  # 5 minutes: young by the stale age
+    with store.job_lock(tmp_path, "1h", now_ns=later, stale_after_s=1800, uptime_ns=60 * 10**9) as path:
+        assert path.read_text(encoding="utf-8").split()[0] == str(later)  # taken over, rewritten by this run
+    assert not lock.exists()
+
+
+def test_a_fresh_lock_from_this_boot_still_blocks(tmp_path: Path) -> None:
+    held = T0_NS
+    lock = tmp_path / "_state" / "locks" / "1h.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f"{held} 4242\n", encoding="utf-8")
+    with (
+        pytest.raises(store.LockedError),
+        store.job_lock(tmp_path, "1h", now_ns=held + 300 * 10**9, stale_after_s=1800, uptime_ns=3_600 * 10**9),
+    ):
+        pass
+    assert lock.read_text(encoding="utf-8") == f"{held} 4242\n"  # untouched
+
+
 def test_run_once_returns_locked_while_the_same_job_runs(tmp_path: Path) -> None:
     clock = FakeClock()
     f, seen = make(tmp_path, lambda r: ok([]), clock)
@@ -1122,9 +1149,97 @@ def test_a_contract_cursor_moves_only_after_its_rows_are_written(
     seen.clear()
     job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
     floor = clock.t // 1_000_000 - CONTRACT_WINDOW_MS
-    assert all(int(r.url.params["startTime"]) <= floor + 2 * 3_600_000 for r in seen[1:])  # asked again from the start
+    # every series is asked again from the start (since F-024 each series pages through bounded windows, so only
+    # its FIRST request starts at the window's start)
+    first: dict[tuple[str, str, str], int] = {}
+    for r in seen[1:]:
+        series = (
+            r.url.path,
+            r.url.params.get("symbol", ""),
+            r.url.params.get("contractType", "") + r.url.params.get("pair", ""),
+        )
+        first.setdefault(series, int(r.url.params["startTime"]))
+    assert len(first) == 20 and all(s <= floor + 2 * 3_600_000 for s in first.values())
     assert _parts(tmp_path, "binance.contract_ls")
     assert list((tmp_path / "_state").glob("contract-*.json"))
+
+
+def _bounded(clock: FakeClock, *, empty_before_ms: int = 0) -> Callable[[httpx.Request], httpx.Response]:
+    """A contract server that answers like Binance: `/futures/data/basis` without `endTime` is HTTP 400 -1102 (the
+    D0 log from 2026-12-04 on, every run); rows are hourly inside [startTime, endTime], none before
+    `empty_before_ms` (a hole in the endpoint's data)."""
+    hour = 3_600_000
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fapi/v1/time":
+            return server_time(clock)(req)
+        if req.url.path == "/futures/data/basis" and "endTime" not in req.url.params:
+            return httpx.Response(
+                400,
+                json={
+                    "code": -1102,
+                    "msg": "Mandatory parameter 'endtime' was not sent, was empty/null, or malformed.",
+                },
+            )
+        start = int(req.url.params["startTime"])
+        end = int(req.url.params.get("endTime", clock.t // 1_000_000))
+        last = min(end, clock.t // 1_000_000 - hour)
+        first = max(start - start % hour + hour, empty_before_ms - empty_before_ms % hour)
+        return ok([{"timestamp": t} for t in range(first, last + 1, hour)][:500])
+
+    return h
+
+
+def test_basis_is_asked_with_an_end_time_and_its_rows_are_stored(tmp_path: Path) -> None:
+    """F-024 (c3prep): the basis endpoint requires endTime; D0 sent startTime only, so basis never stored a row."""
+    clock = FakeClock()
+    f, seen = make(tmp_path, _bounded(clock), clock)
+    job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    basis = [r for r in seen if r.url.path == "/futures/data/basis"]
+    assert basis and all("endTime" in r.url.params for r in basis)
+    for r in basis:
+        assert int(r.url.params["endTime"]) - int(r.url.params["startTime"]) < 500 * 3_600_000
+    assert sorted(p.name for p in (tmp_path / "_state").glob("contract-basis-*.json")) == [
+        "contract-basis-btcusdt-current-quarter.json",
+        "contract-basis-btcusdt-next-quarter.json",
+        "contract-basis-ethusdt-current-quarter.json",
+        "contract-basis-ethusdt-next-quarter.json",
+    ]
+    stored = _parts(tmp_path, "binance.contract_ls")
+    assert any(isinstance(r["payload"], dict) and r["payload"].get("endpoint") == "basis" for r in stored)
+
+
+def test_an_empty_window_in_the_past_moves_the_series_on(tmp_path: Path) -> None:
+    """With a bounded window an empty page no longer means "nothing newer": a past window without rows moves the
+    series to the next window (its cursor then moves to the next window's stored rows), so a hole in the endpoint's
+    data is crossed."""
+    clock = FakeClock()
+    now_ms = clock.t // 1_000_000
+    hole_until = now_ms - 10 * 86_400_000  # the first 20 of the 30 days have no rows
+    f, seen = make(tmp_path, _bounded(clock, empty_before_ms=hole_until), clock)
+    job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    oi = [r for r in seen if r.url.path == "/futures/data/openInterestHist" and "ETHUSDT_" not in str(r.url)]
+    first_symbol = oi[0].url.params["symbol"]
+    mine = [r for r in oi if r.url.params["symbol"] == first_symbol]
+    assert len(mine) >= 2  # the empty first window did not end the series
+    assert int(mine[1].url.params["startTime"]) == int(mine[0].url.params["endTime"]) + 1
+    saved = store.load_state(tmp_path, f"contract-oi-hist-{first_symbol.replace('_', '-').lower()}")
+    assert saved is not None and int(str(saved["newest_ms"])) >= hole_until
+
+
+def test_a_series_answered_only_with_empty_pages_keeps_its_cursor(tmp_path: Path) -> None:
+    """Review of c3prep: a transient `200 []` from Binance must not move a cursor over 500 hours of rows that
+    exist; an empty past window is crossed only within the run, and the cursor moves only to a stored row."""
+    clock = FakeClock()
+
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fapi/v1/time":
+            return server_time(clock)(req)
+        return ok([])
+
+    f, _seen = make(tmp_path, h, clock)
+    job_binance_contract_ls(Run(root=tmp_path, fetcher=f, job="binance-contract-ls"))
+    assert not list((tmp_path / "_state").glob("contract-*.json"))  # nothing stored, nothing skipped for good
 
 
 def test_a_failed_contract_series_does_not_stop_the_others(tmp_path: Path) -> None:

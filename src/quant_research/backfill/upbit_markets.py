@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import math
+import sys
+import time
 from collections.abc import Mapping, Sequence
 from typing import cast
 
@@ -74,18 +76,39 @@ def check_rate(rate: float) -> float:
     return rate
 
 
+def _since_boot_ns() -> int:
+    """Time since this boot, as D0's `store.since_boot_ns` (GetTickCount64 on Windows; this module does not import
+    D0, so the three lines are repeated)."""
+    if sys.platform == "win32":
+        import ctypes
+
+        tick = ctypes.windll.kernel32.GetTickCount64
+        tick.restype = ctypes.c_ulonglong
+        return int(tick()) * 1_000_000
+    return time.monotonic_ns()
+
+
 def d0_seconds_busy(
-    lock_text: str | None, lock_mtime_ns: int | None, *, now_ns: int, stale_after_s: float = D0_UPBIT_SEC_STALE_S
+    lock_text: str | None,
+    lock_mtime_ns: int | None,
+    *,
+    now_ns: int,
+    stale_after_s: float = D0_UPBIT_SEC_STALE_S,
+    uptime_ns: int | None = None,
 ) -> bool:
     """Whether D0's seconds-candle job is running: its lock exists (`lock_mtime_ns` not None) and is younger than
-    `stale_after_s`, judged like D0 judges it (the start time written in the file, else the file's age)."""
+    `stale_after_s`, judged like D0 judges it (the start time written in the file, else the file's age). A lock
+    older than the machine's uptime (`uptime_ns`, default this boot's) was left by a run a reboot killed (F-025,
+    as `d0.store.job_lock`)."""
     if lock_mtime_ns is None:
         return False
     held_ns = lock_mtime_ns
     first = (lock_text or "").split()
     if first and first[0].isdigit():
         held_ns = int(first[0])
-    return (now_ns - held_ns) / 1e9 < stale_after_s
+    since_boot = _since_boot_ns() if uptime_ns is None else uptime_ns
+    age_ns = now_ns - held_ns
+    return age_ns / 1e9 < stale_after_s and age_ns <= since_boot
 
 
 def d0_wait_gives_up(*, started_s: float, now_s: float, max_wait_s: float = D0_MAX_WAIT_S) -> bool:
