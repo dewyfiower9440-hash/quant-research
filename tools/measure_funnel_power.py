@@ -198,6 +198,18 @@ def settings_digest(*, v2: bool = False) -> str:
     return str(tool["digest_v2" if v2 else "digest"]())
 
 
+def resolve_seed(seed: int | None, *, trial: bool) -> int:
+    """The run's seed: a trial without `--seed` runs on the trial seed; a registered run names its seed (the old
+    default 56 was itself a registered seed, ADR-070..078 corrections addendum 5 item 7)."""
+    from quant_research.validator.funnel_power import TRIAL_SEED
+
+    if seed is not None:
+        return seed
+    if trial:
+        return TRIAL_SEED
+    raise ValueError("a registered run names its seed with --seed (a trial without --seed uses the trial seed)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--z", default="6,4", help="oracle z values, in running order")
@@ -205,7 +217,7 @@ def main() -> int:
     ap.add_argument("--reps", type=int, default=None, help="replications per condition (default: ADR-056's 43)")
     ap.add_argument("--max-minutes", type=float, default=18.0)
     ap.add_argument("--max-batches", type=int, default=None, help="stop after this many new batches (timing run)")
-    ap.add_argument("--seed", type=int, default=56)
+    ap.add_argument("--seed", type=int, default=None, help="registered runs name it; a trial defaults to 9")
     ap.add_argument("--state", type=Path, default=None)
     ap.add_argument("--report", type=Path, default=None)
     ap.add_argument("--null-reps", type=int, default=None, help="replications of the null (default: --reps)")
@@ -287,18 +299,22 @@ def main() -> int:
     from quant_research.validator.funnel_power import (
         M1_SEED,
         V2_SEEDS,
-        f1b_seed_problem,
         harness_v2_design,
         harness_v2_variant,
+        trial_seed_problem,
         v2_registered_problem,
         v2_variant_problem,
     )
 
-    if (why := f1b_seed_problem(a.seed, trial=a.trial)) is not None:  # ADR-079 decision 5
-        ap.error(why)
-
-    if a.m4b_report:  # ADR-070 decision 4: read the four runs, judge, write; nothing else of this tool runs
+    if a.m4b_report:  # ADR-070 decision 4: read the four runs, judge, write; nothing else of this tool runs (no seed)
         return m4b_report(a.off_state, a.on_state, a.on_boot_state, a.off_boot_state, a.report, a.setup)
+
+    try:
+        a.seed = resolve_seed(a.seed, trial=a.trial)
+    except ValueError as e:
+        ap.error(str(e))
+    if (why := trial_seed_problem(a.seed, trial=a.trial)) is not None:  # ADR-079 decision 5, corrections 5 (7)
+        ap.error(why)
 
     v2 = harness_v2_design(
         source=a.source, cost=a.cost, switch=a.switch, budget_probe=a.budget_probe, strength_zero=a.strength_zero
@@ -317,6 +333,7 @@ def main() -> int:
         if unregistered is not None:
             ap.error(f"not a registered harness v2 run: {unregistered}; add --trial otherwise")
     v2_seed = V2_SEEDS["probe" if a.probe is not None else "m2" if a.m2 is not None else "m4"]
+    m1_registered = v2_seed if is_v2 else M1_SEED  # the M1 run's own registered seed (c3 to-do (3))
     if v2 is not None and (a.funnel is not None or a.report_only):
         ap.error("the harness v2 options go with an M1 / M2 run, not with --funnel or --report-only")
     if a.m4b_pairs:  # user decision 2026-12-06: 258 pairs for (c), by more replications of the judged batches only
@@ -522,7 +539,7 @@ def main() -> int:
                 space_version=a.space_version,
                 n_rule=a.n_rule,
                 trial=a.trial,
-                seed_registered=v2_seed if is_v2 else M1_SEED,
+                seed_registered=m1_registered,
             )
         except ValueError as e:
             raise SystemExit(str(e)) from e
@@ -687,7 +704,7 @@ def main() -> int:
     if a.report_only and m1k is not None:  # ADR-067 addendum 2: an M1 report from a finished state file
         if "start_n" not in setup:
             raise SystemExit(f"{setup_path} has no M1 setup (start_n): nothing to report")
-        if waiting := m1_report_problems(rows, str(a.m1), seed=seed):  # the whole registered design, once
+        if waiting := m1_report_problems(rows, str(a.m1), seed=seed, registered_seed=m1_registered):  # once, whole
             raise SystemExit(f"the report of {a.m1} is not written yet: " + "; ".join(waiting))
         took = [float(cast(float, r["seconds"])) for r in rows if r.get("seconds") is not None]
         text = render_m1(
@@ -696,6 +713,7 @@ def main() -> int:
             start_n={str(k): int(v) for k, v in cast(Mapping[str, int], setup["start_n"]).items()},
             seconds_per_batch=sum(took) / len(took) if took else None,
             own_days=shapes["w2"][1],
+            seed=seed,
         )
         report.write_bytes(text.encode("utf-8"))
         print(json.dumps({"report": str(report), a.m1: len(rows)}))
@@ -1304,11 +1322,16 @@ def main() -> int:
     elif kind == "v1":
         waiting = ["the report of ADR-062 is written by --funnel v0p --report-only with --v1-state"]
     elif kind in M1_KINDS:  # T1 M1: the table once every registered batch is in (a trial never writes one)
-        waiting = m1_report_problems(rows, str(a.m1), seed=seed)  # the whole registered design, once
+        waiting = m1_report_problems(rows, str(a.m1), seed=seed, registered_seed=m1_registered)  # whole, once
         if not waiting:
             report.write_bytes(
                 render_m1(
-                    rows, kind=str(a.m1), start_n=start_n, seconds_per_batch=per_batch, own_days=shapes["w2"][1]
+                    rows,
+                    kind=str(a.m1),
+                    start_n=start_n,
+                    seconds_per_batch=per_batch,
+                    own_days=shapes["w2"][1],
+                    seed=seed,
                 ).encode("utf-8")
             )
             written = str(report)

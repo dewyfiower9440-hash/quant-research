@@ -1250,12 +1250,16 @@ def m1_design_keys(m1: str) -> list[Key]:
     return out
 
 
-def m1_report_problems(rows: Sequence[Mapping[str, object]], m1: str, *, seed: int) -> list[str]:
+def m1_report_problems(
+    rows: Sequence[Mapping[str, object]], m1: str, *, seed: int, registered_seed: int = M1_SEED
+) -> list[str]:
     """Why the M1 report may not be written yet (empty: it may): the whole registered design once, in its own
-    variant, no trial row, on the registered seed (T1 design §F.6-3: no counts before the run is whole)."""
+    variant, no trial row, on the registered seed (T1 design §F.6-3: no counts before the run is whole).
+    `registered_seed` is the run's own registered seed: 59 for the v1 runs, the v2 seed for a registered harness v2
+    run (as `m1_run_kind`'s `seed_registered`; c3 to-do (3)). The design checked is still the v1 M1 design."""
     out: list[str] = []
-    if seed != M1_SEED:
-        out.append(f"the setup was fixed with seed {seed}, not the registered {M1_SEED}")
+    if seed != registered_seed:
+        out.append(f"the setup was fixed with seed {seed}, not the registered {registered_seed}")
     mine = m1_variant(m1)
     if wrong := sum(1 for r in rows if any(r.get(k) != v for k, v in mine.items())):
         out.append(f"{m1}: {wrong} rows are not {mine}")
@@ -1279,6 +1283,7 @@ def render_m1(
     start_n: Mapping[str, int],
     seconds_per_batch: float | None,
     own_days: int,
+    seed: int = M1_SEED,
 ) -> str:
     """The M1 report (T1 design §F): every stage-1 rule re-scored on the same rows, the planted alphas by rule
     and z, and the null by rule with its Wilson bound and expected false candidates against k; then the null by
@@ -1286,7 +1291,7 @@ def render_m1(
     registered rule (§B.3) is the ADR's step, on these numbers, after an independent recount."""
     k = DecisionRule().k
     lines = [
-        f"# T1 측정 {kind} (시드 {M1_SEED})",
+        f"# T1 측정 {kind} (시드 {seed})",
         "",
         f"- 시작 N(고정): {sum(start_n.values())}, 배치 {len(rows)}개, 배치당 "
         + ("미측정" if seconds_per_batch is None else f"{seconds_per_batch:.1f}초"),
@@ -1926,7 +1931,7 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 # that fails the v2 source is fixed: no further seed, no further rule.
 # M4-0 / M4b / the repetition; the M2 after the validator change (ADR-076 addendum 3); the probe.
 # The M2 re-run that chose option B ran on 63, and the M2 re-check under option B on 67 (2026-12-07, both finished):
-# history, not registered runs any more. Registered seeds are 56..68.
+# history, not registered runs any more. Registered seeds are 56..70 (F1B_SEEDS below).
 V2_SEEDS = {"m4": 66, "m2": 68, "probe": PROBE_SEED}
 M2_SEED_HISTORY: dict[str, int] = {"rerun_v21": 63, "recheck_b": 67}
 # The settings hash the M4-0, the M2 re-run and the M4b files were registered and measured under (2026-12-06,
@@ -1948,6 +1953,7 @@ V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every
 # 69 and the bootstrap null on 70 (`tools/measure_f1b_confirm.py`). Registered seeds are now 56..70; trials use 9.
 F1B_SEEDS: dict[str, int] = {"signal_neutral": 69, "bootstrap": 70}
 REGISTERED_SEEDS = frozenset(range(56, 71))
+TRIAL_SEED = 9  # the seed of every trial (operations.md §24); outside REGISTERED_SEEDS
 
 
 def f1b_seed_problem(seed: int, *, trial: bool) -> str | None:
@@ -1956,6 +1962,19 @@ def f1b_seed_problem(seed: int, *, trial: bool) -> str | None:
     if trial and seed in F1B_SEEDS.values():
         return f"seed {seed} is registered for the F1b confirmation measurement (ADR-079); a trial uses another seed"
     return None
+
+
+def trial_seed_problem(seed: int, *, trial: bool) -> str | None:
+    """Why an unregistered (trial) run may not use `seed`: every seed of 56..70 belongs to a registered run, and a
+    trial on it would look at that run's markets outside its registration (ADR-070..078 corrections addendum 5,
+    item 7; c3prep 2026-12-10). A registered run's own seed is checked by its own rule."""
+    if not trial:
+        return None
+    return f1b_seed_problem(seed, trial=trial) or (
+        f"seed {seed} is a registered seed (56..70); a trial uses another seed, e.g. {TRIAL_SEED}"
+        if seed in REGISTERED_SEEDS
+        else None
+    )
 
 
 def v2_registered_problem(

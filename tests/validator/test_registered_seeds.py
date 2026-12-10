@@ -14,8 +14,10 @@ from quant_research.validator.funnel_power import (
     M2_SEED_HISTORY,
     PROBE_SEED,
     REGISTERED_SEEDS,
+    TRIAL_SEED,
     V2_SEEDS,
     f1b_seed_problem,
+    trial_seed_problem,
 )
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"
@@ -47,3 +49,57 @@ def test_measure_funnel_power_refuses_a_trial_on_an_f1b_seed(seed: str, monkeypa
     with pytest.raises(SystemExit) as stop:
         main()
     assert stop.value.code == 2  # argparse error, before anything is read or written
+
+
+@pytest.mark.parametrize("seed", [56, 59, 62, 64, 66, 68, 69, 70])
+def test_a_trial_may_not_use_any_registered_seed(seed: int) -> None:
+    """Corrections addendum 5 (7) to ADR-070..078: no trial on a registered seed, not only on the F1b ones."""
+    why = trial_seed_problem(seed, trial=True)
+    assert why is not None and "registered" in why
+    assert trial_seed_problem(seed, trial=False) is None  # a registered run checks its own seed elsewhere
+    assert trial_seed_problem(TRIAL_SEED, trial=True) is None
+    assert trial_seed_problem(55, trial=True) is None and trial_seed_problem(71, trial=True) is None
+
+
+@pytest.mark.parametrize("seed", ["56", "66", "68"])
+def test_measure_funnel_power_refuses_a_trial_on_any_registered_seed(
+    seed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = runpy.run_path(str(TOOL))["main"]
+    assert isinstance(main, types.FunctionType)
+    monkeypatch.setattr(sys, "argv", ["measure_funnel_power.py", "--trial", "--seed", seed, "--funnel", "v0p"])
+    with pytest.raises(SystemExit) as stop:
+        main()
+    assert stop.value.code == 2
+
+
+def test_the_default_seed_is_the_trial_seed_for_a_trial_and_none_for_a_registered_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old default 56 was a registered seed: a trial without --seed now runs on the trial seed, and a registered
+    run must name its seed (argparse error, before anything is read)."""
+    tool = runpy.run_path(str(TOOL))
+    resolve = tool["resolve_seed"]
+    assert isinstance(resolve, types.FunctionType)
+    assert resolve(None, trial=True) == TRIAL_SEED
+    assert resolve(11, trial=True) == 11
+    assert resolve(58, trial=False) == 58
+    with pytest.raises(ValueError, match="--seed"):
+        resolve(None, trial=False)
+    main = tool["main"]
+    assert isinstance(main, types.FunctionType)
+    monkeypatch.setattr(sys, "argv", ["measure_funnel_power.py", "--funnel", "v0p"])
+    with pytest.raises(SystemExit) as stop:
+        main()
+    assert stop.value.code == 2
+
+
+def test_the_m4b_report_needs_no_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of c3prep: `--m4b-report` reads finished state files and uses no seed, so it must not stop at the seed
+    rule (operations.md §24 gives it without --seed); it reaches its own argument check."""
+    main = runpy.run_path(str(TOOL))["main"]
+    assert isinstance(main, types.FunctionType)
+    monkeypatch.setattr(sys, "argv", ["measure_funnel_power.py", "--m4b-report"])
+    with pytest.raises(SystemExit) as stop:
+        main()
+    assert stop.value.code != 2 and "needs --off-state" in str(stop.value.code)

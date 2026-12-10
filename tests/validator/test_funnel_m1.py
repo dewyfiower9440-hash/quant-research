@@ -320,6 +320,41 @@ def test_the_m1_report_waits_for_the_whole_registered_design_once() -> None:
     assert any("trial" in p for p in m1_report_problems(trial, "m1a", seed=59))
 
 
+def test_the_m1_report_of_a_registered_v2_seed_is_checked_and_titled_by_that_seed() -> None:
+    """c3 to-do (3) (decisions.md, ADR-070..077 registration addendum 2): a registered harness v2 M1 run (seed 66)
+    is judged against ITS registered seed, not seed 59, and the report says which seed it ran on."""
+    from quant_research.validator.funnel_power import (
+        V2_SEEDS,
+        m1_design_keys,
+        m1_report_problems,
+        m1_variant,
+        render_m1,
+    )
+
+    keys = m1_design_keys("m1a")
+    rows = [{"alpha": a, "z": z, "family": f, "rep": r, **m1_variant("m1a")} for a, z, f, r in keys]
+    v2 = V2_SEEDS["m4"]
+    assert m1_report_problems(rows, "m1a", seed=v2, registered_seed=v2) == []
+    assert any("seed 59" in p for p in m1_report_problems(rows, "m1a", seed=59, registered_seed=v2))
+    assert any(f"seed {v2}" in p for p in m1_report_problems(rows, "m1a", seed=v2))  # the v1 default stays 59
+    one = [_null_row("low_vol", "equal_capped", 0, 0.10)]  # an M1 row (rule columns) for the renderer
+    text = render_m1(one, kind="m1a", start_n={"w2": 1}, seconds_per_batch=None, own_days=100, seed=v2)
+    assert text.startswith(f"# T1 측정 m1a (시드 {v2})")
+
+
+def test_a_v2_design_is_refused_by_the_v1_design_check_with_its_reason() -> None:
+    """Only the seed is aligned for v2 (decisions.md :1445 "필요하면 그때 맞춘다"): a v2 design (z 4 only, as M4b)
+    is still refused by the v1 M1 design check, and the refusal names the missing batches."""
+    from quant_research.validator.funnel_power import V2_SEEDS, m1_design_keys, m1_report_problems, m1_variant
+
+    z4 = [k for k in m1_design_keys("m1a") if k[0] == "none" or k[1] == 4.0]
+    rows = [{"alpha": a, "z": z, "family": f, "rep": r, **m1_variant("m1a")} for a, z, f, r in z4]
+    v2 = V2_SEEDS["m4"]
+    problems = m1_report_problems(rows, "m1a", seed=v2, registered_seed=v2)
+    assert problems and all("seed" not in p for p in problems)
+    assert any("batches are missing" in p for p in problems)
+
+
 def test_m1b_and_m1c_only_read_the_setup_m1a_fixed(tmp_path: Path) -> None:
     """Review of the tool wiring, finding 3: one setup for the three runs, so their N and strengths agree."""
     from quant_research.validator.funnel_power import save_setup
