@@ -12,9 +12,9 @@ sparse bin cannot hide or create a miscalibration. Proposed bar (section 18, 9 p
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from quant_research.brain.power_statement import wilson_interval
 
@@ -123,6 +123,59 @@ def calibrate(
         n, tuple(bs), all_err, dense_err, sparse_share, "miscalibrated",
         f"ECE {dense_err:.1f}%p > {max_ece_pp:.1f}%p",
     )  # fmt: skip
+
+
+PointKind = Literal["eligible", "r0"]
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationPoint:
+    """One registered prediction with its outcome and where it came from (a pre-check record). The kinds are kept
+    apart: an ingredient's eligibility (~0.1) and a combination's R0 pass (~0.005) live on different scales."""
+
+    precheck_id: str
+    kind: PointKind
+    subject: str  # the ingredient id, or the pre-check id for the R0 point
+    list_sha256: str
+    prediction: Prediction
+
+
+def points_of_precheck(record: Mapping[str, object]) -> list[CalibrationPoint]:
+    """The calibration points of a registered T5 pre-check record (`run/precheck-<id>.json`; ADR-073 :1117, ADR-075,
+    audit §2d-6): each ingredient with a prediction against whether it was eligible, and the R0 prediction against
+    whether the judged combination passed. No combination (no eligible ingredients) is a failed R0: the registered
+    R0 prediction is unconditional (decisions.md, t5-r1 addendum). A trial record or a record without predictions is
+    refused (ValueError)."""
+    pid = str(record.get("precheck_id", ""))
+    if record.get("trial") is not False:
+        raise ValueError(f"pre-check {pid!r}: a trial record (or one without its trial flag) has no registered points")
+    raw = record.get("predictions")
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"pre-check {pid!r}: no predictions in the record")
+    predictions = cast(Mapping[str, object], raw)
+    eligible = predictions.get("eligible", {})
+    if not isinstance(eligible, Mapping):
+        raise ValueError(f"pre-check {pid!r}: predictions.eligible is not a mapping")
+    stated = cast(Mapping[str, object], eligible)
+    sha = str(record.get("list_sha256", ""))
+    out: list[CalibrationPoint] = []
+    for raw_ing in cast(Sequence[object], record.get("ingredients", [])):
+        if not isinstance(raw_ing, Mapping):
+            raise ValueError(f"pre-check {pid!r}: an ingredient entry is not a mapping")
+        ing = cast(Mapping[str, object], raw_ing)
+        p = stated.get(str(ing.get("id")))
+        if isinstance(p, int | float):
+            out.append(
+                CalibrationPoint(
+                    pid, "eligible", str(ing["id"]), sha, Prediction(float(p), ing.get("eligible") is True)
+                )
+            )
+    r0 = predictions.get("r0")
+    if isinstance(r0, int | float):
+        judgement = record.get("judgement")
+        passed = isinstance(judgement, Mapping) and cast(Mapping[str, object], judgement).get("passed") is True
+        out.append(CalibrationPoint(pid, "r0", pid, sha, Prediction(float(r0), passed)))
+    return out
 
 
 def to_markdown(c: Calibration) -> str:

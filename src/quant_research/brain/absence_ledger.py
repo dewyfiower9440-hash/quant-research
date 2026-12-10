@@ -146,6 +146,28 @@ def reopen_reasons(e: Entry, current: Versions) -> list[str]:
     return out
 
 
+def area_versions(
+    datasets: Sequence[str],
+    *,
+    coverage: Mapping[str, str],
+    lags: Mapping[str, int],
+    seals: Mapping[str, int],
+    harness: str,
+    space: str,
+) -> Versions:
+    """The versions an area's conclusion holds for (ADR-072 decision 6, c3 to-do (1)): for every dataset the area
+    reads, its research coverage (`count:max_fetched_ns`, `catalog.coverage`) with its lag-policy version and seal
+    epoch. A dataset without coverage is "none": its arrival is a data change too."""
+    return Versions(
+        {
+            ds: f"{coverage.get(ds, 'none')}|lag{lags.get(ds, 'none')}|seal{seals.get(ds, 'none')}"
+            for ds in sorted(set(datasets))
+        },
+        harness,
+        space,
+    )
+
+
 def due_for_reopening(ledger: Sequence[Entry], current: Versions) -> list[tuple[Entry, list[str]]]:
     return [(e, r) for e in ledger if e.status in _HOLDING and (r := reopen_reasons(e, current))]
 
@@ -186,6 +208,7 @@ def record_exhausted(
     recorded: date,
     versions: Versions,
     scope_kind: ScopeKind = "family",
+    versions_by_area: Mapping[str, Versions] | None = None,
 ) -> list[Entry]:
     """ADR-072 decision 3 at the end of a campaign tick: every area that `area_state` calls `exhausted` gets one
     entry (id `X-nnnn`), unless one already stands for it. `scope_kind`: what the areas are (a campaign's are
@@ -195,16 +218,35 @@ def record_exhausted(
     `ExhaustRule.rho_bound_usable`).
     An entry that stands for an area which is no longer exhausted (its budget grew with the measured N growth, or
     it produced an R0 candidate) is marked `reopened` with the reason first: the ledger never says "exhausted" of
-    an area the campaign still runs."""
+    an area the campaign still runs.
+    `versions_by_area` (c3prep, ADR-072 decision 6): each area's own versions (`area_versions(...)`, the datasets it
+    reads); an area missing from it, or no mapping, uses `versions`. An `exhausted` entry of this campaign
+    (same `tested`) whose area is in `versions_by_area` and whose versions changed is reopened with
+    `reopen_reasons` before the tick records, so a data change reopens it and the area is recorded again only if it
+    is spent again; an area this tick has no versions for keeps its entry. Entries of other campaigns
+    are never touched here."""
+
+    def versions_of(area: str) -> Versions:
+        return versions if versions_by_area is None else versions_by_area.get(area, versions)
+
+    known = versions_by_area or {}
     out: list[Entry] = []
     for e in ledger:
-        mine = e.status == "exhausted" and e.tested == tested and e.versions == versions  # this campaign's own
+        if (
+            e.status == "exhausted"
+            and e.tested == tested
+            and e.scope in known  # only an area whose current versions this tick knows
+            and (moved := reopen_reasons(e, known[e.scope]))
+        ):
+            out.append(replace(e, status="reopened", reopen_reason="; ".join(moved)))
+            continue
+        mine = e.status == "exhausted" and e.tested == tested and e.versions == versions_of(e.scope)
         evidence = areas.get(e.scope) if mine else None
         state, why = ("exhausted", "") if evidence is None else area_state(evidence, rule)
         out.append(e if state == "exhausted" else replace(e, status="reopened", reopen_reason=f"{state}: {why}"))
     taken = {e.id for e in out}
     for name, evidence in sorted(areas.items()):
-        standing_here = any(e.tested == tested and e.versions == versions for e in exhausted(out, name))
+        standing_here = any(e.tested == tested and e.versions == versions_of(name) for e in exhausted(out, name))
         if evidence.p_lower is None or standing_here or area_state(evidence, rule)[0] != "exhausted":
             continue
         n = len(out) + 1
@@ -220,7 +262,7 @@ def record_exhausted(
             holdout_days=holdout_days,
             power=aggregate_power(evidence.p_lower, evidence.batches, evidence.rho_upper),
             recorded=recorded,
-            versions=versions,
+            versions=versions_of(name),
         )
         out.append(entry)
         taken.add(entry.id)

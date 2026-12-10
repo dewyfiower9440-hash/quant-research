@@ -78,6 +78,49 @@ def test_calibrated_funnel_has_small_error_and_overconfident_one_is_flagged() ->
     assert o.ece_dense_pp == pytest.approx(20.0)  # (50 * 40 + 50 * 0) / 100
 
 
+T5_R1_RECORD: dict[str, object] = {  # the shape of run/precheck-t5-r1.json (2026-12-08), outcome fields only
+    "precheck_id": "t5-r1",
+    "trial": False,
+    "list_sha256": "22fc6b17",
+    "ingredients": [
+        {"id": "dv-funding-carry", "eligible": False},
+        {"id": "fl-taker-share", "eligible": False},
+        {"id": "px-momentum", "eligible": False},
+    ],
+    "combinations": [],
+    "judgement": None,
+    "predictions": {"eligible": {"dv-funding-carry": 0.1, "fl-taker-share": 0.13, "px-momentum": 0.09}, "r0": 0.005},
+}
+
+
+def test_a_precheck_record_gives_one_point_per_ingredient_and_one_for_r0() -> None:
+    """ADR-073 :1117 / ADR-075 (audit §2d-6): the pre-check's registered predictions go into the calibration curve.
+    t5-r1: three ingredient points and the R0 point, all failed (no eligible ingredient, so no combination; the
+    R0 prediction is unconditional, decisions.md :1615)."""
+    points = cc.points_of_precheck(T5_R1_RECORD)
+    assert [(p.kind, p.subject, p.prediction) for p in points] == [
+        ("eligible", "dv-funding-carry", cc.Prediction(0.1, False)),
+        ("eligible", "fl-taker-share", cc.Prediction(0.13, False)),
+        ("eligible", "px-momentum", cc.Prediction(0.09, False)),
+        ("r0", "t5-r1", cc.Prediction(0.005, False)),
+    ]
+    assert {(p.precheck_id, p.list_sha256) for p in points} == {("t5-r1", "22fc6b17")}
+    passed = T5_R1_RECORD | {
+        "ingredients": [{"id": "dv-funding-carry", "eligible": True}, {"id": "px-momentum", "eligible": False}],
+        "judgement": {"passed": True},
+        "predictions": {"eligible": {"dv-funding-carry": 0.1, "px-momentum": None}, "r0": 0.005},
+    }
+    got = cc.points_of_precheck(passed)  # an ingredient without a prediction gives no point
+    assert [(p.kind, p.prediction.passed) for p in got] == [("eligible", True), ("r0", True)]
+
+
+def test_a_trial_or_unpredicted_precheck_record_is_refused() -> None:
+    with pytest.raises(ValueError, match="trial"):
+        cc.points_of_precheck(T5_R1_RECORD | {"trial": True})
+    with pytest.raises(ValueError, match="predictions"):
+        cc.points_of_precheck({k: v for k, v in T5_R1_RECORD.items() if k != "predictions"})
+
+
 def test_ece_boundary_is_inclusive() -> None:
     xs = preds(0.5, 20, 8)  # 50 % stated, 40 % realised: exactly 10 %p
     assert cc.calibrate(xs, n_bins=10, min_count=5, max_ece_pp=10.0, min_dense_share=0.5).verdict == "calibrated"
@@ -432,6 +475,61 @@ def test_a_campaign_tick_records_each_spent_area_once_with_its_power_interval() 
     assert other(AreaEvidence(0, math.inf, 0, 0.0, 0.083, None)) == first
     both = [e for e in other(AreaEvidence(30, 30, 0, 0.0, 0.083, None)) if e.scope == "momentum"]
     assert [(e.tested, e.status) for e in both] == [("c3", "exhausted"), ("c4", "exhausted")]
+
+
+def test_area_versions_name_each_dataset_with_its_coverage_lag_and_seal() -> None:
+    """c3 to-do (1) (ADR-072 decision 6): a campaign's entry carries the version of every dataset its area reads."""
+    v = al.area_versions(
+        ["binance.um.bulk.funding", "binance.um.bulk.klines_1m"],
+        coverage={"binance.um.bulk.funding": "120:1700", "binance.um.bulk.klines_1m": "900:1800", "other": "1:1"},
+        lags={"binance.um.bulk.funding": 2},
+        seals={"binance.um.bulk.funding": 2, "binance.um.bulk.klines_1m": 2},
+        harness="harness-v2.1",
+        space="v5",
+    )
+    assert v.data == {
+        "binance.um.bulk.funding": "120:1700|lag2|seal2",
+        "binance.um.bulk.klines_1m": "900:1800|lagnone|seal2",
+    }
+    assert (v.harness, v.space) == ("harness-v2.1", "v5")
+
+
+def test_a_data_change_reopens_the_campaigns_exhausted_area_and_records_it_once() -> None:
+    """ADR-072 decision 6: an `exhausted` entry of this campaign whose area's data changed is reopened with the
+    reason (before the tick records), an unchanged tick adds nothing twice, and another area's data change leaves
+    the entry alone."""
+    from quant_research.brain.decisions import AreaEvidence, ExhaustRule
+
+    rule = ExhaustRule(max_undetermined_share=0.3, min_power=0.8, rho_bound_usable=False)
+    spent = {"momentum": AreaEvidence(27, 27, 0, 0.1, 0.083, None), "carry": AreaEvidence(27, 27, 0, 0.1, 0.083, None)}
+    mom = al.Versions({"klines": "100:1"}, "h", "v5")
+    car = al.Versions({"klines": "100:1", "funding": "50:1"}, "h", "v5")
+
+    def tick(ledger: list[al.Entry], versions_of: Mapping[str, al.Versions]) -> list[al.Entry]:
+        return al.record_exhausted(
+            ledger, spent, rule, strength_z=4.0, holdout_days=700, tested="c3", recorded=date(2026, 12, 10),
+            versions=al.Versions({}, "h", "v5"), versions_by_area=versions_of,
+        )  # fmt: skip
+
+    first = tick([], {"momentum": mom, "carry": car})
+    assert sorted((e.scope, e.versions.data == (mom if e.scope == "momentum" else car).data) for e in first) == [
+        ("carry", True),
+        ("momentum", True),
+    ]
+    assert tick(first, {"momentum": mom, "carry": car}) == first  # unchanged: nothing twice
+    funding_new = al.Versions({"klines": "100:1", "funding": "60:2"}, "h", "v5")
+    second = tick(first, {"momentum": mom, "carry": funding_new})
+    carry = [e for e in second if e.scope == "carry"]
+    assert [e.status for e in carry] == ["reopened", "exhausted"]  # the old one reopened, spent again on new data
+    assert "data funding: 50:1 -> 60:2" in carry[0].reopen_reason
+    assert [e.status for e in second if e.scope == "momentum"] == ["exhausted"]  # its data did not change
+    # an area this tick has no versions for (a T5 pre-check records one combination area at a time under one
+    # `tested`) keeps its entry: no versions known is not a data change
+    only_momentum = al.record_exhausted(
+        first, {"momentum": spent["momentum"]}, rule, strength_z=4.0, holdout_days=700, tested="c3",
+        recorded=date(2026, 12, 10), versions=al.Versions({}, "h", "v5"), versions_by_area={"momentum": mom},
+    )  # fmt: skip
+    assert only_momentum == first
 
 
 def test_bad_ledger_files_are_refused() -> None:

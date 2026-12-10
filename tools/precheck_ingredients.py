@@ -223,11 +223,13 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
     """`run_registered` under the research lock."""
     from quant_research.backtest.panel import PanelConfig
     from quant_research.backtest.panel_store import PanelStore, Window, load_universe_panel
-    from quant_research.brain.absence_ledger import Versions, record_exhausted
+    from quant_research.backtest.run import policy_versions
+    from quant_research.brain.absence_ledger import area_versions, record_exhausted
     from quant_research.brain.absence_ledger import load as load_ledger
     from quant_research.brain.absence_ledger import save as save_ledger
     from quant_research.brain.decisions import ExhaustRule, area_state
     from quant_research.capture.run import git_sha, repo_root
+    from quant_research.catalog.coverage import research_coverage
     from quant_research.catalog.store import Catalog
     from quant_research.catalog.universe_load import PIT_RULE
     from quant_research.data.access import PointInTime, SealViolationError
@@ -287,9 +289,11 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
         pit = PointInTime(catalog)  # the research role: a span that touches a holdout raises SealViolationError
         store = PanelStore(root / "cache" / "panels")
         loaded: dict[tuple[str, str, tuple[str, ...]], Panel] = {}
+        read: set[str] = set()  # every dataset the pre-check read: its ledger entry holds for their versions
 
         def panels(window: str, spec: StrategySpec) -> Panel:
             datasets = spec_panel_datasets(spec)
+            read.update(datasets)
             if blocked := sorted(set(datasets) & not_ready):
                 raise PrecheckError(f"data tiers not finished: {blocked} (run/data-queue-state.json)")
             key = (window, spec.timeframe, datasets)
@@ -325,6 +329,17 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
             record["area_state"] = {"state": state, "why": why, "batches": evidence.batches, "budget": evidence.budget}
             ledger_path = run_dir / "absence-ledger.json"
             before = load_ledger(ledger_path)
+            # c3 to-do (1), ADR-072 decision 6: the combination area holds for the data it read
+            coverage = research_coverage(catalog, {w: (win.first_ns, win.end_ns) for w, win in windows.items()})
+            lags, seals = policy_versions(catalog, sorted(read))
+            mine = area_versions(
+                sorted(read),
+                coverage={d: ";".join(f"{w}={coverage[w].get(d, 'none')}" for w in sorted(coverage)) for d in read},
+                lags=lags,
+                seals=seals,
+                harness=f"harness-v{HARNESS_V2}",
+                space=f"v{plist.space_version}",
+            )
             after = record_exhausted(
                 before,
                 {area: evidence},
@@ -333,8 +348,9 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
                 holdout_days=numbers.holdout_days,
                 tested="t5 pre-checks",
                 recorded=datetime.now(UTC).date(),
-                versions=Versions({}, f"harness-v{HARNESS_V2}", f"v{plist.space_version}"),
+                versions=mine,
                 scope_kind="combination",
+                versions_by_area={area: mine},
             )
             if after != before:
                 save_ledger(after, ledger_path)

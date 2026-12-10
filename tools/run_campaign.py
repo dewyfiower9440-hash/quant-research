@@ -10,6 +10,9 @@ research coverage) reopen and the next group is added; `--grid cli` runs only th
 grid (still reopening). `--space-version 2` (default, campaign c1): the v2 spaces and the groups G1..G4.
 `--space-version 3` (campaign c2, ADR-051..055): the capped spaces, funding required, and the round order G1', G2',
 `combo`, `ridge`, 1h, top 30, then the regime-gated families; a state file never resumes under the other version.
+`--space-version 5` (c3, ADR-061) keeps the v3 rules and round order. c3prep (2026-12-10): `--selection-sr`
+(default residual, ADR-078; c1 / c2 resume with `--selection-sr raw`), `--stage1-rule r0|r1|r2` (default r0) and
+`--selection-rule funnel|f1b` (default funnel; f1b needs v5 and `--selection-sr raw`, ADR-079).
 Panels come from the panel store (B3), built on first use and reused (one panel
 in memory at a time). State + bandit are saved after every batch and round to qr-data/run/campaign-<run>.json, so
 a rerun with the same --run-id resumes where it stopped (the replayed batch reuses its trials). The S3 null N
@@ -30,12 +33,13 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 ENV_ID = "ENV-2026.11.09"
 BELOW_NORMAL_PRIORITY_CLASS = 0x4000
@@ -110,7 +114,83 @@ def resumable(saved: Mapping[str, object], given: Mapping[str, object], first_gr
     return (mode == "preregistered" or "grid_mode" not in saved) and saved_grid <= keys
 
 
-def main() -> int:
+def resume_hint(saved: Mapping[str, object], given: Mapping[str, object]) -> str | None:
+    """What to add to resume a campaign whose saved config identity differs only by the selection SR: c1 / c2 ran
+    with the raw selection, the tool's default is residual since c3prep (ADR-078)."""
+    if saved == given:
+        return None
+    if {**saved, "selection_sr": "residual"} == given and "selection_sr" not in saved:
+        return "this campaign selected by the raw SR: resume it with --selection-sr raw"
+    return None
+
+
+def round_groups(families: Sequence[str], space_version: int) -> list[list[Any]]:
+    """The preregistered round groups: ADR-055's order (model cells, regime gates, infeasible cells out) for every
+    v3+ space, ADR-049's G1..G4 for v2 (c1). A v5 campaign got the v2 groups before c3prep."""
+    from quant_research.search.campaign import preregistered_groups, preregistered_groups_v3
+
+    return preregistered_groups_v3(families) if space_version >= 3 else preregistered_groups(families)
+
+
+def campaign_config(a: argparse.Namespace) -> Any:
+    """The one place the tool builds its `CampaignConfig`. The selection SR defaults to residual (ADR-078, the c3
+    default); F1b takes only the raw selection (ADR-079), so with `--selection-rule f1b` the selection SR must be
+    named: the residual default is never turned into raw silently. ValueError on a refused combination."""
+    from quant_research.search.campaign_runner import CampaignConfig
+
+    selection_sr = a.selection_sr
+    if selection_sr is None:
+        if a.selection_rule == "f1b":
+            raise ValueError(
+                "--selection-rule f1b takes only the raw selection (ADR-079): name it with --selection-sr raw"
+            )
+        selection_sr = "residual"
+    return CampaignConfig(
+        seed=a.seed,
+        s1_count=a.s1_count,
+        top_k=a.top_k,
+        max_batches=a.max_batches,
+        space_version=a.space_version,
+        n_cap=a.n_cap,
+        family_budget=a.family_budget,
+        min_s1_exposure=a.min_s1_exposure,
+        stage1_rule=a.stage1_rule,
+        selection_sr=selection_sr,
+        selection_rule=a.selection_rule,
+    )
+
+
+def versions_by_area(
+    cells: Sequence[Any],
+    coverage: Mapping[str, Mapping[str, str]],
+    lags: Mapping[str, int],
+    seals: Mapping[str, int],
+    *,
+    harness: str,
+    space: str,
+) -> dict[str, Any]:
+    """c3 to-do (1) (ADR-072 decision 6): each closing area's ledger versions, from the datasets its cells read
+    (`panel_datasets` of the base family; the model area reads its families' union) and their research coverage in
+    every window (`window=count:max_fetched_ns`), lag-policy version and seal epoch."""
+    from quant_research.brain.absence_ledger import area_versions
+    from quant_research.search.campaign_runner import area_of
+    from quant_research.search.pipeline import panel_datasets
+    from quant_research.strategy.templates import base_family
+
+    reads: dict[str, set[str]] = {}
+    for cell in cells:
+        reads.setdefault(area_of(cell), set()).update(panel_datasets(base_family(cell.family)))
+    every: set[str] = set()
+    for ds_set in reads.values():
+        every |= ds_set
+    per_dataset = {ds: ";".join(f"{w}={coverage[w].get(ds, 'none')}" for w in sorted(coverage)) for ds in sorted(every)}
+    return {
+        area: area_versions(sorted(ds), coverage=per_dataset, lags=lags, seals=seals, harness=harness, space=space)
+        for area, ds in sorted(reads.items())
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True, type=run_id)
     # ADR-049: 'preregistered' starts with group G1 and adds G2..G4 in later rounds; 'cli' runs only the grid below
@@ -125,10 +205,16 @@ def main() -> int:
     ap.add_argument(
         "--space-version",
         type=int,
-        choices=(2, 3),
+        choices=(2, 3, 5),
         default=2,
-        help="3: the capped spaces and the 90-day warm-up of ADR-051 (a new run id; c1 was run with 2)",
+        help="3: the capped spaces and the 90-day warm-up of ADR-051 (a new run id; c1 was run with 2); "
+        "5: the v5 spaces of ADR-061 (c3)",
     )
+    # c3prep (c3 to-do (4), (5); ADR-078, ADR-079): the selection SR defaults to residual; the stage-1 and the
+    # selection rules keep their defaults (r0, funnel) until the c3 registration chooses (H5)
+    ap.add_argument("--selection-sr", choices=("raw", "residual"), default=None, help="default: residual (ADR-078)")
+    ap.add_argument("--stage1-rule", choices=("r0", "r1", "r2"), default="r0", help="T1 stage-1 rule (ADR-067)")
+    ap.add_argument("--selection-rule", choices=("funnel", "f1b"), default="funnel", help="ADR-079: f1b needs v5")
     ap.add_argument("--s1-count", type=int, default=60)
     ap.add_argument("--top-k", type=int, default=5)
     ap.add_argument("--seed", type=int, default=0)
@@ -148,6 +234,11 @@ def main() -> int:
         help="ADR-072 decision 3: found/planted at z 4 of the harness at this N (e.g. 30/258); with it, an area "
         "whose budget is spent is written to the absence ledger as exhausted",
     )
+    return ap
+
+
+def main() -> int:
+    ap = build_parser()
     a = ap.parse_args()
     if a.s1_calibrated and a.cost_calibration is None:
         ap.error("--s1-calibrated reads the table of --cost-calibration")
@@ -168,6 +259,7 @@ def main() -> int:
     from quant_research.adapters.jobhost import write_json
     from quant_research.backtest.panel import Panel, PanelConfig
     from quant_research.backtest.panel_store import DEFAULT_DATASETS, PanelStore, Window, load_universe_panel
+    from quant_research.backtest.run import policy_versions
     from quant_research.brain.absence_ledger import Versions, record_exhausted
     from quant_research.brain.absence_ledger import load as load_ledger
     from quant_research.brain.absence_ledger import save as save_ledger
@@ -190,12 +282,9 @@ def main() -> int:
         CampaignState,
         Cell,
         negative_report,
-        preregistered_groups,
-        preregistered_groups_v3,
     )
     from quant_research.search.campaign_runner import (
         PRECHECK_PRIOR,
-        CampaignConfig,
         Rounds,
         SplitRule,
         area_use,
@@ -226,22 +315,13 @@ def main() -> int:
     prior = BanditPrior(mu0=0.0, k0=1.0, sigma=0.05, gamma=0.98, min_pulls=0.0)
     if a.grid == "preregistered":
         # ADR-055: a v3 campaign follows its own round order (model cells, regime gates); c1 keeps ADR-049's
-        groups = preregistered_groups_v3(families) if a.space_version == 3 else preregistered_groups(families)
+        groups = round_groups(families, a.space_version)
         grid = groups[0]
     else:
         grid = [Cell(f, tf, m, w) for w in a.windows for tf in a.timeframes for m in a.top_m for f in families]
         groups = [grid]
     try:
-        config = CampaignConfig(
-            seed=a.seed,
-            s1_count=a.s1_count,
-            top_k=a.top_k,
-            max_batches=a.max_batches,
-            space_version=a.space_version,
-            n_cap=a.n_cap,
-            family_budget=a.family_budget,
-            min_s1_exposure=a.min_s1_exposure,
-        )
+        config = campaign_config(a)
     except ValueError as e:
         ap.error(str(e))
     cost_table = None
@@ -274,7 +354,15 @@ def main() -> int:
         if not resumable(state.settings, given, [c.key for c in groups[0]]):
             print(
                 json.dumps(
-                    {"refused": "resume with other settings", "saved": state.settings, "given": settings},
+                    {
+                        "refused": "resume with other settings",
+                        "hint": resume_hint(
+                            cast(Mapping[str, object], state.settings.get("config", {})),
+                            cast(Mapping[str, object], given.get("config", {})),
+                        ),
+                        "saved": state.settings,
+                        "given": settings,
+                    },
                     ensure_ascii=False,
                 )
             )
@@ -406,7 +494,10 @@ def main() -> int:
             _sel, conf_from, end = split_bounds(Window(month_ns(*lo), month_ns(*hi)), rule=split_rule)
             pooled_days += (end - conf_from) // (86_400 * 10**9)
         n0, bar0, power0 = pooled_power(state.history, prior_s3, pooled_days)
-        print(json.dumps({"pooled_n": n0, "pooled_days": pooled_days, "bar_sr_ann": round(bar0, 3), "power": power0}))
+        bar_of: dict[str, object] = {"pooled_n": n0, "pooled_days": pooled_days, "bar_sr_ann": round(bar0, 3)}
+        if config.stage1_rule != "r0":  # the report's bar is R0's raw-N bar, not the stage-1 rule's (no verdict)
+            bar_of["bar_note"] = f"R0 raw-N bar; the stage-1 rule {config.stage1_rule} uses its own bar"
+        print(json.dumps(bar_of | {"power": power0}))
 
         outcome = run_campaign(
             state,
@@ -447,6 +538,18 @@ def main() -> int:
             }
             try:
                 before = load_ledger(ledger_path)
+                every_ds = sorted(
+                    {d for c in state.all_cells() for d in panel_datasets(base_family(c.family))}
+                )  # the datasets whose versions the entries hold for (ADR-072 decision 6, c3 to-do (1))
+                lags, seals = policy_versions(catalog, every_ds)
+                by_area = versions_by_area(
+                    state.all_cells(),
+                    visible_coverage(research_coverage(catalog, windows_ns), unready_now()),
+                    lags,
+                    seals,
+                    harness=f"harness-v{HARNESS_V2}",
+                    space=f"v{a.space_version}",
+                )
                 after = record_exhausted(
                     before,
                     evidence,
@@ -459,9 +562,10 @@ def main() -> int:
                     holdout_days=HOLDOUT_DAYS,
                     tested=f"campaign {a.run_id}, space v{a.space_version}, pooled N cap {config.n_cap}",
                     recorded=datetime.now(UTC).date(),
-                    # no data versions: an entry written here reopens on a harness or space change, a new N budget
-                    # or its area opening again, NOT on a data change (open item, ADR-072 decision 6)
+                    # each area holds for the data it read: a data change reopens its entry (ADR-072 decision 6);
+                    # `versions` is only the fallback of an area without cells
                     versions=Versions({}, f"harness-v{HARNESS_V2}", f"v{a.space_version}"),
+                    versions_by_area=by_area,
                 )
                 if after != before:
                     save_ledger(after, ledger_path)
@@ -474,7 +578,9 @@ def main() -> int:
                         }
                     )
                 )
-            except (ValueError, OSError) as e:  # LedgerError and a JSON error are ValueErrors
+            # LedgerError and a JSON error are ValueErrors; the catalog reads of the data versions can raise
+            # sqlite3.Error (a locked database): never fatal, the tick's report still gets written
+            except (ValueError, OSError, sqlite3.Error) as e:
                 print(json.dumps({"exhausted_error": f"{type(e).__name__}: {e}"}))
     finally:
         research.close()

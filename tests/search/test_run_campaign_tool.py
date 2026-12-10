@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
+import ast
 import json
 import runpy
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -62,3 +64,107 @@ def test_the_trials_of_the_pre_checks_join_the_prior_n_and_an_unreadable_record_
     (tmp_path / "precheck-c.json").write_text(json.dumps({"precheck_id": "c"}))
     with pytest.raises(PrecheckError, match="no trial count"):
         precheck_prior(tmp_path)
+
+
+# c3prep (2026-12-10): the c3 options of the campaign tool (c3 to-do (2), (4), (5); ADR-078, ADR-079)
+build_parser = cast(Callable[[], argparse.ArgumentParser], TOOL["build_parser"])
+campaign_config = cast(Callable[[argparse.Namespace], Any], TOOL["campaign_config"])
+round_groups = cast(Callable[[Sequence[str], int], list[list[Any]]], TOOL["round_groups"])
+resume_hint = cast(Callable[[Mapping[str, object], Mapping[str, object]], str | None], TOOL["resume_hint"])
+
+
+def _args(*extra: str) -> argparse.Namespace:
+    return build_parser().parse_args(["--run-id", "c9", *extra])
+
+
+def test_the_campaign_tool_selects_by_the_residual_sr_unless_told_otherwise() -> None:
+    """ADR-078: c3 selects by the residual SR; the tool's default is residual, raw only when asked for."""
+    config = campaign_config(_args("--space-version", "5"))
+    assert (config.selection_sr, config.stage1_rule, config.selection_rule) == ("residual", "r0", "funnel")
+    assert config.identity()["selection_sr"] == "residual"
+    assert campaign_config(_args("--selection-sr", "raw")).selection_sr == "raw"
+
+
+def test_the_stage1_and_selection_rules_reach_the_config() -> None:
+    config = campaign_config(
+        _args("--space-version", "5", "--stage1-rule", "r1", "--selection-rule", "f1b", "--selection-sr", "raw")
+    )
+    assert (config.stage1_rule, config.selection_rule, config.selection_sr, config.space_version) == (
+        "r1",
+        "f1b",
+        "raw",
+        5,
+    )
+
+
+def test_f1b_without_an_explicit_selection_sr_or_off_version_5_is_refused() -> None:
+    """F1b only takes the raw selection (campaign_runner: f1b refuses residual): the tool never turns the residual
+    default into raw silently, and F1b needs the v5 spaces."""
+    with pytest.raises(ValueError, match="--selection-sr"):
+        campaign_config(_args("--space-version", "5", "--selection-rule", "f1b"))
+    with pytest.raises(ValueError, match="raw SR"):
+        campaign_config(_args("--space-version", "5", "--selection-rule", "f1b", "--selection-sr", "residual"))
+    with pytest.raises(ValueError, match="space_version 5"):
+        campaign_config(_args("--space-version", "3", "--selection-rule", "f1b", "--selection-sr", "raw"))
+
+
+@pytest.mark.parametrize("version", ["4", "6"])
+def test_space_version_5_is_accepted_and_others_outside_2_3_5_are_refused(version: str) -> None:
+    assert _args("--space-version", "5").space_version == 5
+    with pytest.raises(SystemExit) as stop:
+        _args("--space-version", version)
+    assert stop.value.code == 2
+
+
+def test_a_version_5_campaign_gets_the_v3_round_groups() -> None:
+    """The round order of ADR-055 (model cells, regime gates, infeasible cells out) holds for every v3+ space."""
+    from quant_research.search.campaign import preregistered_groups, preregistered_groups_v3
+    from quant_research.strategy.templates import ALL_FAMILIES
+
+    families = list(ALL_FAMILIES)
+    assert round_groups(families, 5) == preregistered_groups_v3(families)
+    assert round_groups(families, 3) == preregistered_groups_v3(families)
+    assert round_groups(families, 2) == preregistered_groups(families)
+
+
+def test_resuming_a_raw_campaign_without_the_flag_is_refused_with_the_hint() -> None:
+    """c1 / c2 ran with the raw selection: resumed under the new default the identity differs, and the refusal says
+    which flag resumes them."""
+    saved = {"seed": 0, "space_version": 3}
+    given = {"seed": 0, "space_version": 3, "selection_sr": "residual"}
+    assert not resumable({"config": saved, "grid_mode": "cli", "grid": []}, {"config": given, "grid_mode": "cli"}, [])
+    hint = resume_hint(saved, given)
+    assert hint is not None and "--selection-sr raw" in hint
+    assert resume_hint(given, given) is None
+
+
+def test_each_area_carries_the_versions_of_the_datasets_its_cells_read() -> None:
+    """c3 to-do (1): the ledger entries a campaign writes name the data they hold for, so a data change reopens
+    them (ADR-072 decision 6); an area's versions cover every window of the coverage."""
+    from quant_research.search.campaign import Cell
+    from quant_research.search.pipeline import panel_datasets
+
+    versions_by_area = cast(Callable[..., dict[str, Any]], TOOL["versions_by_area"])
+    cells = [Cell("momentum", "1d", 100, "w1"), Cell("momentum", "1d", 100, "w2")]
+    datasets = sorted(panel_datasets("momentum"))
+    coverage = {"w1": {d: "10:1" for d in datasets}, "w2": {datasets[0]: "20:2"}}
+    got = versions_by_area(cells, coverage, {datasets[0]: 3}, {}, harness="harness-v2.1", space="v5")
+    assert list(got) == ["momentum"]
+    v = got["momentum"]
+    assert sorted(v.data) == datasets and (v.harness, v.space) == ("harness-v2.1", "v5")
+    assert v.data[datasets[0]] == "w1=10:1;w2=20:2|lag3|sealnone"
+    if len(datasets) > 1:
+        assert v.data[datasets[1]].startswith("w1=10:1;w2=none|")
+
+
+def test_the_tool_builds_its_campaign_config_in_one_place() -> None:
+    """No path of the tool builds a CampaignConfig outside `campaign_config` (where the residual default lives)."""
+    tree = ast.parse((Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py").read_text(encoding="utf-8"))
+    owners = [
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "CampaignConfig"
+    ]
+    assert owners == ["campaign_config"]

@@ -34,6 +34,50 @@ def iso_week(t: datetime) -> str:
     return f"{y}-W{w:02d}"
 
 
+def precheck_calibration(
+    run: Path,
+    *,
+    n_bins: int | None,
+    min_count: int | None,
+    max_ece_pp: float | None,
+    min_dense_share: float | None,
+) -> str:
+    """The calibration of the registered T5 pre-check predictions (ADR-073 :1117, ADR-075; audit §2d-6): the
+    points of every `precheck-*.json` record (trial records are `trial-precheck-*`, never read), one curve per kind
+    (eligibility and R0 live on different scales). The curve's numbers are arguments with no default (brain rule):
+    without them the section lists the points only. An unreadable record is an error, never skipped."""
+    from quant_research.brain.calibration_curve import CalibrationPoint, calibrate, points_of_precheck, to_markdown
+
+    points: list[CalibrationPoint] = []
+    for f in sorted(run.glob("precheck-*.json")):
+        try:
+            record = cast(Mapping[str, object], json.loads(f.read_text(encoding="utf-8")))
+            points += points_of_precheck(record)
+        except (ValueError, OSError) as e:
+            raise ValueError(f"unreadable pre-check record {f.name}: {e}") from e
+    sources = sorted({p.precheck_id for p in points})
+    lines = ["## 사전 점검 예측의 보정 (ADR-075)", "", f"- 기록: {', '.join(sources) or '없음'}, 예측 {len(points)}개"]
+    numbers = (n_bins, min_count, max_ece_pp, min_dense_share)
+    if any(x is None for x in numbers):
+        lines.append("- 보정 곡선 수치(구간 수, 최소 표본, ECE 상한, 조밀 비율): 인자 없음 (미등록 수치), 점만 센다")
+        return "\n".join(lines) + "\n"
+    for kind in ("eligible", "r0"):
+        mine = [p.prediction for p in points if p.kind == kind]
+        lines += ["", f"### {kind}: 예측 {len(mine)}개", ""]
+        lines.append(
+            to_markdown(
+                calibrate(
+                    mine,
+                    n_bins=int(cast(int, n_bins)),
+                    min_count=int(cast(int, min_count)),
+                    max_ece_pp=float(cast(float, max_ece_pp)),
+                    min_dense_share=float(cast(float, min_dense_share)),
+                )
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)
@@ -41,6 +85,11 @@ def main() -> int:
     ap.add_argument("--direction-share-min", type=float, required=True)
     ap.add_argument("--target", action="append", default=[], help="file=batches")
     ap.add_argument("--complete", action="append", default=[])
+    # the calibration curve of the pre-check predictions (c3prep, audit §2d-6): no defaults (brain rule)
+    ap.add_argument("--calibration-bins", type=int, default=None)
+    ap.add_argument("--calibration-min-count", type=int, default=None)
+    ap.add_argument("--calibration-max-ece-pp", type=float, default=None)
+    ap.add_argument("--calibration-min-dense-share", type=float, default=None)
     a = ap.parse_args()
     run = Path(a.run)
     now = datetime.now(UTC)
@@ -106,6 +155,13 @@ def main() -> int:
         campaigns=campaigns,
         measurements=measurements,
         recurring_types=recurring(dict(this_types), last_types),
+    )
+    text += "\n" + precheck_calibration(
+        run,
+        n_bins=a.calibration_bins,
+        min_count=a.calibration_min_count,
+        max_ece_pp=a.calibration_max_ece_pp,
+        min_dense_share=a.calibration_min_dense_share,
     )
     p = write_copy(text, Path(a.out), week=week)
     (Path(a.out) / f"{week}-research-review.json").write_text(json.dumps(dict(this_types)), encoding="utf-8")
