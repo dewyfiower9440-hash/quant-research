@@ -1,6 +1,6 @@
 """Phase 2 step 8: runner, trial / backtest_run accounting, refusals, templates through the full pipeline."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import cast
 
@@ -424,6 +424,40 @@ def test_the_portfolio_volatility_target_respects_its_caps_and_both_engines_agre
     assert ev.status == vec.status == "done" and ev.result is not None and vec.result is not None
     np.testing.assert_allclose(ev.result.equity, vec.result.equity, rtol=1e-9, atol=1e-9)
     assert ev.metrics["gross_exposure"] == pytest.approx(vec.metrics["gross_exposure"], rel=1e-9)
+
+
+def test_the_warmup_check_tool_feeds_the_correlation_what_prepare_feeds_it(
+    panel: Panel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """c3reg step g (review finding 2): tools/check_portfolio_warmup.py rebuilds the standardised returns and the
+    member matrix itself; they must be exactly what `market.prepare` hands `mean_pairwise_correlation`, and a bar
+    without a correlation must be one where prepare gives every name weight 0."""
+    import runpy
+    from pathlib import Path
+
+    from quant_research.backtest import market
+
+    tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools" / "check_portfolio_warmup.py"))
+    seen: list[tuple[np.ndarray, np.ndarray, int]] = []
+    real = market.mean_pairwise_correlation
+
+    def spy(x: np.ndarray, member: np.ndarray, window: int) -> np.ndarray:
+        seen.append((x.copy(), member.copy(), window))
+        return real(x, member, window)
+
+    monkeypatch.setattr(market, "mean_pairwise_correlation", spy)
+    spec = _sized("portfolio_vol_target")
+    frame = select_top_liquidity(panel.frame, spec.universe.n)
+    weight, _sigma = _targets(spec, panel)
+    assert len(seen) == 1 and seen[0][2] == 24  # precondition: prepare used the portfolio path once
+    standardised = cast(Callable[[pl.DataFrame, int], tuple[list[int], np.ndarray, np.ndarray]], tool["standardised"])
+    decisions, x, member = standardised(frame, 24)
+    np.testing.assert_allclose(x, seen[0][0], rtol=0, atol=0, equal_nan=True)
+    assert np.array_equal(member, seen[0][1]) and len(decisions) == weight.shape[0]
+    rho = real(x, member, 24)
+    no_rho = ~np.isfinite(rho)
+    assert no_rho.any() and (~no_rho).any()  # precondition: both kinds of bars exist
+    assert not np.abs(weight[no_rho]).any()  # no correlation: weight 0 on every name, whatever the signal
 
 
 def test_the_portfolio_volatility_target_never_reads_a_later_bar(panel: Panel) -> None:
