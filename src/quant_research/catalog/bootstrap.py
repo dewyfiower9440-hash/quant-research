@@ -10,9 +10,10 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from quant_research.catalog.epochs import epoch2_candidates, register_epoch2
-from quant_research.catalog.store import Catalog, CatalogError, Dataset, LagPolicy, SealEpoch
+from quant_research.catalog.store import Catalog, CatalogError, Dataset, GapImport, LagPolicy, SealEpoch
 from quant_research.config import load_settings
 
 DAY_NS = 86_400 * 10**9
@@ -318,12 +319,20 @@ def bootstrap_expansion_1(c: Catalog) -> BootstrapResult:
     return BootstrapResult(datasets, lags, seals)
 
 
+def import_collector_gaps(c: Catalog, data_root: Path) -> GapImport:
+    """The gap logs of both collectors: T0 `<data>/raw/_gaps` and D0 `<data>/d0/_gaps` (fundfix 8-b; the same line
+    format, so D0 gaps sit in the catalog `gap` table like T0's). A missing D0 folder reads nothing."""
+    t0 = c.import_gaps(data_root / "raw")
+    d0 = c.import_gaps(data_root / "d0")
+    return GapImport(t0.imported + d0.imported, t0.skipped_lines + d0.skipped_lines)
+
+
 def main() -> None:
     settings = load_settings()
     c = Catalog.open(settings.data_root / "meta" / "catalog.db")
     try:
         result = bootstrap(c)
-        gaps = c.import_gaps(settings.data_root / "raw")
+        gaps = import_collector_gaps(c, settings.data_root)
         print(f"bootstrap: {result}; gaps imported={gaps.imported} skipped_lines={gaps.skipped_lines}")  # CLI output
     finally:
         c.close()

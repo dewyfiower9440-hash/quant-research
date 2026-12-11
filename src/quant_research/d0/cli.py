@@ -57,12 +57,58 @@ def make_fetcher(root: Path, client: httpx.Client) -> Fetcher:
     return Fetcher(client=client, guard=Guard(root, clock), clock=clock)
 
 
+# Slot length of the scheduled jobs (due_jobs, the qr-d0-* tasks): a gap record covers whole slots (fundfix 8-b)
+JOB_PERIOD_S: dict[JobName, int] = {
+    "1m": 60,
+    "upbit-sec": 300,
+    "1h": 3_600,
+    "1d": 86_400,
+    "ext": 3_600,
+    "binance-contract-ls": 3_600,
+}
+LAST_RUN = "last-run-{job}"  # state: the start of the job's last attempt (run, failure or lock skip)
+
+
+def _gap(root: Path, job: JobName, start_ns: int | None, end_ns: int, cause: str) -> None:
+    """Record a collection gap; a write problem is logged and never changes the job's exit code."""
+    try:
+        store.record_gap(root, job, start_ns=start_ns, end_ns=end_ns, cause=cause)
+    except OSError as e:
+        structlog.get_logger("d0").warning("d0.gap_unrecorded", job=job, detail=str(e))
+
+
+def _attempt(root: Path, job: JobName, now_ns: int, *, check_missed: bool) -> None:
+    """Note this attempt; with `check_missed`, first record the slots since the last attempt that nobody tried (a
+    reboot, a stopped scheduler). Unscheduled jobs (no period) record nothing."""
+    period = JOB_PERIOD_S.get(job)
+    if period is None:
+        return
+    name = LAST_RUN.format(job=job)
+    try:
+        if check_missed:
+            last = (store.load_state(root, name) or {}).get("at_ns")
+            # one missed slot puts this attempt ~2 periods after the last one, +- start jitter: judge at 1.5
+            if isinstance(last, int) and now_ns - last > 3 * period * 10**9 // 2:
+                _gap(root, job, last + period * 10**9, now_ns, "unknown:missed slots (no attempt in between)")
+        store.save_state(root, name, {"at_ns": now_ns})
+    except (OSError, store.StoreError) as e:
+        structlog.get_logger("d0").warning("d0.gap_unrecorded", job=job, detail=str(e))
+
+
+def _slot_gap(root: Path, job: JobName, now_ns: int, cause: str) -> None:
+    period = JOB_PERIOD_S.get(job)
+    if period is not None:
+        _gap(root, job, now_ns, now_ns + period * 10**9, cause)
+
+
 def run_once(root: Path, job: JobName, fetcher: Fetcher, keys: KeyFiles | None = None) -> int:
     log = structlog.get_logger("d0")
     t0 = time.perf_counter()
+    now_ns = fetcher.clock.now_ns()
     try:
         fetcher.guard.check_stop()
-        with store.job_lock(root, job, now_ns=fetcher.clock.now_ns(), stale_after_s=STALE_LOCK_S[job]):
+        with store.job_lock(root, job, now_ns=now_ns, stale_after_s=STALE_LOCK_S[job]):
+            _attempt(root, job, now_ns, check_missed=True)
             run = Run(root=root, fetcher=fetcher, job=job, keys=keys or KeyFiles())
             try:
                 RUNNERS[job](run)
@@ -78,18 +124,32 @@ def run_once(root: Path, job: JobName, fetcher: Fetcher, keys: KeyFiles | None =
                 )
     except store.LockedError as e:
         log.info("d0.locked", job=job, detail=str(e))
+        _slot_gap(root, job, now_ns, "unknown:slot skipped (job lock held)")
+        _attempt(root, job, now_ns, check_missed=False)
         return EXIT_LOCKED
     except HardStopError as e:
         log.error("d0.hard_stop", job=job, detail=str(e))
+        _slot_gap(root, job, now_ns, "unknown:stopped (418 stop state)")
+        # the stop check runs before the lock: the span before it (a reboot) is still judged (re-review)
+        _attempt(root, job, now_ns, check_missed=True)
         return EXIT_STOPPED
     except CycleSkippedError as e:
         log.warning("d0.skipped", job=job, detail=str(e))
+        # cooldowns, the weight ledger and the 60 % / 120 caps all skip a cycle: keep the reason, shortened
+        _slot_gap(root, job, now_ns, f"unknown:cycle skipped ({' '.join(str(e).split())[:120]})")
+        _attempt(root, job, now_ns, check_missed=False)
         return EXIT_OK
     except KeyMissingError as e:  # a keyed job without its key file / variable: skipped, never a failure
         log.warning("d0.key_missing", job=job, detail=str(e))
         return EXIT_OK
     except (CallFailedError, store.StoreError, OSError, ValueError) as e:  # ValueError: malformed exchange data
         log.exception("d0.failed", job=job, detail=str(e))
+        _slot_gap(root, job, now_ns, f"unknown:run failed ({type(e).__name__})")
+        # a failure before the lock (stop check, lock folder) never reached _attempt: note it here, otherwise the
+        # next run records the same slots again as 'missed slots' (overlapping gaps; fundfix review). The span
+        # before it is judged here (a reboot, then a failing first tick; re-review): [last + period, now) only
+        # touches this slot's gap [now, now + period). Inside the lock _attempt already saved now: no second gap.
+        _attempt(root, job, now_ns, check_missed=True)
         return EXIT_FAILED
     return EXIT_OK
 

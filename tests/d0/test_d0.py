@@ -1705,3 +1705,171 @@ def test_a_coinalyze_cooldown_inside_ext_is_a_skip_and_the_others_run(tmp_path: 
     assert _parts(tmp_path, "deribit.realized_vol_1h") and _parts(tmp_path, "upbit.wallet_status")
     st = store.load_state(tmp_path, EXT_STATE)
     assert st is not None and "coinalyze-1m" not in st and st[ext_tried_key("coinalyze-1m")] is not None
+
+
+# --- fundfix 8-b: D0 collection gaps in the collectors' gap format (catalog `gap`, like T0) -------------------
+
+
+def _gap_lines(root: Path, job: str) -> list[dict[str, object]]:
+    path = root / "_gaps" / f"d0-{job}.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _premium_ok(clock: FakeClock) -> Handler:
+    def h(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fapi/v1/time":
+            return server_time(clock)(req)
+        return ok([{"symbol": "BTCUSDT", "time": clock.t // 1_000_000}])
+
+    return h
+
+
+def test_a_slot_skipped_by_the_job_lock_is_recorded_as_a_gap(tmp_path: Path) -> None:
+    clock = FakeClock()
+    f, _ = make(tmp_path, lambda r: ok([]), clock)
+    with store.job_lock(tmp_path, "1m", now_ns=clock.t, stale_after_s=120):
+        assert run_once(tmp_path, "1m", f) == EXIT_LOCKED
+    [gap] = _gap_lines(tmp_path, "1m")
+    assert set(gap) == {"source", "start_ns", "end_ns", "cause"}  # the T0 `Gap` fields (capture.recovery)
+    assert gap["source"] == "d0.1m" and str(gap["cause"]).startswith("unknown:")
+    start, end = gap["start_ns"], gap["end_ns"]
+    assert isinstance(start, int) and isinstance(end, int) and end - start == 60 * 10**9
+
+
+def test_a_failed_run_is_recorded_as_a_gap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock()
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+
+    def broken_write(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "write_part", broken_write)
+    assert run_once(tmp_path, "1m", f) == EXIT_FAILED
+    [gap] = _gap_lines(tmp_path, "1m")
+    assert gap["source"] == "d0.1m" and "OSError" in str(gap["cause"])
+
+
+def test_a_run_failing_before_the_lock_is_noted_as_an_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review finding: a failure before the job lock (stop check, lock folder) recorded its slot but left
+    last-run behind, so the next good run recorded the same slots again as 'missed slots' (overlapping gaps)."""
+    clock = FakeClock()
+    store.save_state(tmp_path, "last-run-1m", {"at_ns": clock.t - 60 * 10**9})
+    real_lock = store.job_lock
+
+    def broken_lock(*_a: object, **_k: object) -> object:
+        raise store.StoreError("lock folder unreadable")
+
+    monkeypatch.setattr(store, "job_lock", broken_lock)
+    for _ in range(3):
+        f, _ = make(tmp_path, _premium_ok(clock), clock)
+        assert run_once(tmp_path, "1m", f) == EXIT_FAILED
+        clock.t += 60 * 10**9
+    monkeypatch.setattr(store, "job_lock", real_lock)
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+    causes = [str(g["cause"]) for g in _gap_lines(tmp_path, "1m")]
+    assert len(causes) == 3 and all("run failed (StoreError)" in c for c in causes)  # no 'missed slots' line
+
+
+@pytest.mark.parametrize("failure", ["store", "stop"])
+def test_an_offline_span_is_recorded_when_the_first_run_after_it_fails_before_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Re-review finding: a reboot, then a first tick that fails before the lock (lock folder, a 418 stop state).
+    The offline span must still be recorded once as 'missed slots', next to the failed slot, without overlap."""
+    clock = FakeClock()
+    last = clock.t - 8 * 3600 * 10**9
+    store.save_state(tmp_path, "last-run-1m", {"at_ns": last})
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+    if failure == "store":
+
+        def broken_lock(*_a: object, **_k: object) -> object:
+            raise store.StoreError("lock folder unreadable")
+
+        monkeypatch.setattr(store, "job_lock", broken_lock)
+        assert run_once(tmp_path, "1m", f) == EXIT_FAILED
+    else:
+        store.save_state(tmp_path, STOP_STATE, {"reason": "418", "at_ns": clock.t})
+        assert run_once(tmp_path, "1m", f) == EXIT_STOPPED
+    gaps = _gap_lines(tmp_path, "1m")
+    missed = [g for g in gaps if str(g["cause"]).startswith("unknown:missed")]
+    assert len(gaps) == 2 and len(missed) == 1
+    assert missed[0]["start_ns"] == last + 60 * 10**9 and missed[0]["end_ns"] == clock.t
+
+
+def test_slots_missed_since_the_last_run_are_recorded_once(tmp_path: Path) -> None:
+    """A reboot or a stopped scheduler: the time between the slot after the last good run and this run."""
+    clock = FakeClock()
+    last = clock.t - 10 * 60 * 10**9
+    store.save_state(tmp_path, "last-run-1m", {"at_ns": last})
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+    [gap] = _gap_lines(tmp_path, "1m")
+    assert gap["start_ns"] == last + 60 * 10**9 and str(gap["cause"]).startswith("unknown:missed")
+    assert isinstance(gap["end_ns"], int) and gap["end_ns"] > last + 9 * 60 * 10**9
+    clock.t += 60 * 10**9  # the next slot on time: no new gap
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+    assert len(_gap_lines(tmp_path, "1m")) == 1
+
+
+@pytest.mark.parametrize("jitter_ms", [-900, 0, 900])
+def test_exactly_one_missed_slot_is_recorded_whatever_the_start_jitter(tmp_path: Path, jitter_ms: int) -> None:
+    """Review finding: one missed slot puts this run about two periods after the last attempt, a few hundred ms
+    either side; the threshold must not depend on that jitter."""
+    clock = FakeClock()
+    last = clock.t - 2 * 60 * 10**9 - jitter_ms * 10**6
+    store.save_state(tmp_path, "last-run-1m", {"at_ns": last})
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+    [gap] = _gap_lines(tmp_path, "1m")
+    assert gap["start_ns"] == last + 60 * 10**9
+
+
+def test_a_late_start_inside_its_own_slot_records_no_gap(tmp_path: Path) -> None:
+    clock = FakeClock()
+    store.save_state(tmp_path, "last-run-1m", {"at_ns": clock.t - 85 * 10**9})  # 1.4 periods: late, not missed
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+    assert _gap_lines(tmp_path, "1m") == []
+
+
+def test_a_slot_lost_to_a_418_stop_is_recorded_with_that_cause(tmp_path: Path) -> None:
+    """Re-review: a stopped or cooled-down slot is recorded with its own cause, not later as 'missed slots'."""
+    clock = FakeClock()
+    stopped = [True]
+    ok_1m = _premium_ok(clock)
+    f, _ = make(tmp_path, lambda r: httpx.Response(418) if stopped[0] else ok_1m(r), clock)
+    assert run_once(tmp_path, "1m", f) == EXIT_STOPPED  # the 418 itself
+    for _ in range(3):  # the scheduler keeps starting the job while the stop state is set
+        clock.t += 60 * 10**9
+        assert run_once(tmp_path, "1m", f) == EXIT_STOPPED
+    store.clear_state(tmp_path, STOP_STATE)  # the user clears the stop
+    stopped[0] = False
+    clock.t += 60 * 10**9
+    fresh, _ = make(tmp_path, ok_1m, clock)  # each scheduled run is a new process with a new fetcher
+    assert run_once(tmp_path, "1m", fresh) == EXIT_OK
+    causes = [str(g["cause"]) for g in _gap_lines(tmp_path, "1m")]
+    assert len(causes) == 4 and all(c.startswith("unknown:stopped") for c in causes)  # no 'missed slots' line
+
+
+def test_a_slot_skipped_by_a_venue_cooldown_is_recorded_and_noted_as_an_attempt(tmp_path: Path) -> None:
+    clock = FakeClock()
+    answers = [httpx.Response(429, headers={"Retry-After": "600"})]
+    f, _ = make(tmp_path, lambda r: answers.pop(0) if answers else ok([]), clock)
+    run_once(tmp_path, "1m", f)  # the 429: the cooldown starts
+    for _ in range(3):  # the scheduler runs every slot inside the cooldown
+        clock.t += 60 * 10**9
+        assert run_once(tmp_path, "1m", f) == EXIT_OK
+    causes = [str(g["cause"]) for g in _gap_lines(tmp_path, "1m")]
+    assert sum(c.startswith("unknown:cycle skipped") for c in causes) == 4  # the 429 slot and the three after it
+    assert not any(c.startswith("unknown:missed") for c in causes)
+
+
+def test_a_run_on_time_records_no_gap(tmp_path: Path) -> None:
+    clock = FakeClock()
+    store.save_state(tmp_path, "last-run-1m", {"at_ns": clock.t - 60 * 10**9})
+    f, _ = make(tmp_path, _premium_ok(clock), clock)
+    assert run_once(tmp_path, "1m", f) == EXIT_OK
+    assert _gap_lines(tmp_path, "1m") == []

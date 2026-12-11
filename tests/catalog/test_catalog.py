@@ -303,3 +303,29 @@ def test_migration_9_widens_the_dataset_venues_and_keeps_every_row_and_reference
         assert {"lag_policy_only_grows", "seal_policy_no_update", "seal_window_no_delete"} <= triggers
     finally:
         c.close()
+
+
+def test_the_collector_gap_import_reads_t0_and_d0_gap_logs(tmp_path: Path) -> None:
+    """fundfix 8-b: D0 writes `<data>/d0/_gaps/d0-<job>.jsonl` in the T0 format; the bootstrap import loads both."""
+    from quant_research.catalog.bootstrap import import_collector_gaps
+
+    (tmp_path / "raw" / "_gaps").mkdir(parents=True)
+    (tmp_path / "d0" / "_gaps").mkdir(parents=True)
+    t0 = {"source": "process.rest", "start_ns": 1, "end_ns": 2, "cause": "restart"}
+    d0 = {"source": "d0.1h", "start_ns": 10, "end_ns": 20, "cause": "unknown:slot skipped (job lock held)"}
+    (tmp_path / "raw" / "_gaps" / "process.rest.jsonl").write_text(json.dumps(t0) + "\n", encoding="utf-8")
+    (tmp_path / "d0" / "_gaps" / "d0-1h.jsonl").write_text(json.dumps(d0) + "\n", encoding="utf-8")
+    c = _catalog(tmp_path)
+    first = import_collector_gaps(c, tmp_path)
+    again = import_collector_gaps(c, tmp_path)
+    assert (first.imported, first.skipped_lines, again.imported) == (2, 0, 0)
+    got = c.conn.execute("select source, cause, detail from gap order by gap_id").fetchall()
+    assert got == [("process.rest", "restart", None), ("d0.1h", "unknown", "slot skipped (job lock held)")]
+
+
+def test_the_collector_gap_import_without_a_d0_folder_reads_t0_only(tmp_path: Path) -> None:
+    from quant_research.catalog.bootstrap import import_collector_gaps
+
+    (tmp_path / "raw" / "_gaps").mkdir(parents=True)
+    c = _catalog(tmp_path)
+    assert import_collector_gaps(c, tmp_path).imported == 0

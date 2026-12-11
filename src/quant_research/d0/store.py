@@ -299,6 +299,20 @@ def save_state(root: Path, name: str, obj: Mapping[str, Json]) -> None:
     _atomic_write(state_path(root, name), json.dumps(obj, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
+def record_gap(root: Path, job: str, *, start_ns: int | None, end_ns: int, cause: str) -> Path:
+    """Append one collection gap of `job` to `<root>/_gaps/d0-<job>.jsonl` in the collectors' line format (the
+    fields of T0's `capture.recovery.Gap`: source, start_ns, end_ns, cause[:detail]), so `Catalog.import_gaps`
+    loads it into the catalog `gap` table like T0's (fundfix 8-b). D0 never imports capture or catalog."""
+    path = root / "_gaps" / f"d0-{job}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({"source": f"d0.{job}", "start_ns": start_ns, "end_ns": end_ns, "cause": cause})
+    with path.open("ab") as fh:
+        fh.write((line + "\n").encode("utf-8"))
+        fh.flush()
+        os.fsync(fh.fileno())
+    return path
+
+
 def clear_state(root: Path, name: str) -> None:
     path = state_path(root, name)
     if path.exists():
