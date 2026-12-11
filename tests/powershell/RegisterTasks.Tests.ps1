@@ -170,6 +170,36 @@ Describe 'register_validator_task.ps1' {
     }
 }
 
+Describe 'register_weekly_review_task.ps1' {
+    It 'runs the weekly review into a folder outside the repository with a log file' {
+        $out = Join-Path $TestDrive 'vault'
+        New-Item -ItemType Directory -Path $out -Force | Out-Null
+        $r = Invoke-RegisterScript -Name 'register_weekly_review_task' -Arguments @(
+            '-Out', $out, '-DirectionShareMin', '0.25')
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'brain_weekly_report.py --run "C:\\dev\\qr-data\\run" --out '
+        $r.Output | Should -Match '--direction-share-min 0\.25 --log-file "C:\\dev\\qr-data\\logs\\weekly-review\.log"'
+        $r.Output | Should -Match 'Register per-user scheduled task'
+    }
+
+    It 'refuses without the registered direction share, an output folder inside the repository, or a bad time' {
+        $out = Join-Path $TestDrive 'vault2'
+        New-Item -ItemType Directory -Path $out -Force | Out-Null
+        $repo = Split-Path -Parent $script:Tools
+        $repoDocs = Join-Path $repo 'docs'
+        foreach ($case in @(
+                @{ Args = @('-Project', $repo, '-Out', $repoDocs, '-DirectionShareMin', '0.3'); Says = 'outside the repository' },
+                @{ Args = @('-Out', $out, '-DirectionShareMin', '1.5'); Says = 'DirectionShareMin' },
+                @{ Args = @('-Out', $out, '-DirectionShareMin', '0.3', '-At', '25:00'); Says = 'At' },
+                @{ Args = @('-Out', $out, '-DirectionShareMin', '0.3', '-DayOfWeek', 'Someday'); Says = 'DayOfWeek' })) {
+            $r = Invoke-RegisterScript -Name 'register_weekly_review_task' -Arguments $case.Args
+            $r.ExitCode | Should -Not -Be 0
+            $r.Output | Should -Match $case.Says
+            $r.Output | Should -Not -Match 'Register per-user scheduled task'
+        }
+    }
+}
+
 Describe 'register_collector_task.ps1' {
     It 'runs the collectors from the collector environment, not from the project .venv' {
         $envDir = Join-Path $TestDrive 'collector-env'

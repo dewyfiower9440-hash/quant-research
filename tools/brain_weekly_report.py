@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -94,7 +95,14 @@ def main() -> int:
     ap.add_argument("--calibration-min-count", type=int, default=None)
     ap.add_argument("--calibration-max-ece-pp", type=float, default=None)
     ap.add_argument("--calibration-min-dense-share", type=float, default=None)
+    # c3reg (H7): the weekly task runs under pythonw, which has no console: its output and tracebacks go here
+    ap.add_argument("--log-file", type=Path, default=None, help="append stdout and stderr here (pythonw has none)")
     a = ap.parse_args()
+    if a.log_file is not None:
+        a.log_file.parent.mkdir(parents=True, exist_ok=True)
+        sink = a.log_file.open("a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = sink
+        print(json.dumps({"start": datetime.now(UTC).isoformat(timespec="seconds")}))
     run = Path(a.run)
     now = datetime.now(UTC)
     week, last = iso_week(now), now.timestamp() - 7 * 86400
