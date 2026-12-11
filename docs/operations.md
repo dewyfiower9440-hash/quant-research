@@ -27,6 +27,16 @@
   2. `New-Item C:\dev\qr-data\run\STOP` 생성 → 자식이 세그먼트를 닫고 정상 종료하며, supervisor도 종료됩니다.
 - **재개:** `STOP` 파일을 지운 뒤 `Enable-ScheduledTask qr-collector-supervisor`, 그리고 `Start-ScheduledTask qr-collector-supervisor`
 - **코드 갱신 반영:** 위 순서대로 완전 정지 → `git pull` → `uv sync` → 재개. 원본 헤더의 `git_sha`로 어떤 코드가 수집했는지 구분됩니다.
+- **main 병합과 T0 (fundfix, 2026-12-11).**
+  - T0 환경은 main 작업 트리 `src`를 쓰는 편집 설치다(`C:\dev\qr-collector-env\Lib\site-packages\quant_research.pth` = `C:\dev\auto\code\src`, `direct_url.json` `editable: true`). 그래서 main에 병합된 코드는 **다음 자식 재시작(supervisor 재시작·재부팅) 때** T0에 들어간다.
+  - 2026-12-11 병합(`8b9b39e`) 때는 의도적 재시작을 하지 않았다(사용자 결정). 근거: T0 import 경로(capture, data, normalize, monitor, adapters, catalog/store, config, errors, log, domain)와 `uv.lock`·`pyproject.toml`이, 당시 T0가 읽은 `53d0e38`(2026-12-09 08:53 시작)부터 `8b9b39e`까지 바뀌지 않았다(`git diff --stat` 결과 없음).
+  - 의도적 재시작이 필요할 때의 순서: 사람이 보는 시간에 위 "완전 정지" → `STOP` 삭제 → 재개. 프로세스 트리 복구 실측은 46초(2026-11-09)이고, 공백은 `process.rest`·`process.ws` `restart`로 catalog에 기록된다.
+  - 다음 자연 재시작 뒤 확인(PowerShell):
+    ```powershell
+    Get-ChildItem C:\dev\qr-data\run\rest.heartbeat.json, C:\dev\qr-data\run\ws.heartbeat.json | Select-Object Name, LastWriteTime   # 둘 다 10초 이내
+    Select-String -Path C:\dev\qr-data\logs\supervisor.log -Pattern 'supervisor.started|supervisor.child_exited' | Select-Object -Last 6 | ForEach-Object Line   # started 뒤 child_exited 반복이 없어야 함
+    ```
+  - 이상하면 되돌린다: 완전 정지 → `git -C C:\dev\auto\code checkout --detach <이전 커밋>` → 재개. 원인을 찾은 뒤 같은 정지 절차로 `git checkout main`. 분리해 둔 동안에는 `qr-validator`도 그 커밋으로 돈다.
 
 ## 4. 저장·백업
 - **원본:** `C:\dev\qr-data\raw\<source>\<UTC날짜>\*.jsonl`(현재 시간대) / `*.jsonl.gz`(시간대가 끝나고 10분 뒤 압축, sha256 검증 뒤 원본 삭제, ADR-006)

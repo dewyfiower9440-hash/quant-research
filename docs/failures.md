@@ -386,3 +386,9 @@
 - **원인:** 단언이 PowerShell 오류 메시지의 영어 문구에 묶여 있다(`db7b285`, 2026-11-24부터). 이 PC는 한국어 Windows(PowerShell 5.1)다.
 - **영향:** 게이트와 CI 밖이다(Pester는 게이트에 없음). main에서도 같은 1건이 실패한다. 다른 42건은 통과한다(2026-12-11).
 - **조치:** 기록만 한다(사용자 결정 2026-12-11). 고친다면 문구 대신 `FullyQualifiedErrorId`(`ParameterArgumentValidationError`)나 집합 값 "2,3,5"만 확인한다.
+
+## F-029 (2026-12-11, CI, 불안정 테스트; 원인은 c3prep F-025 `cb00104`) CI 첫 실행에서 `test_a_fresh_d0_lock_holds_the_backfill_and_a_stale_or_missing_one_does_not`가 실패하고, 같은 커밋을 재실행하자 통과
+- **증상:** main `8b9b39e` push의 CI 48714719668 첫 시도에서 `tests/backfill/test_upbit_markets.py:78`이 `assert False`로 실패했다(1 failed, 2370 passed). `--failed` 재실행(시도 2)은 성공했다. 로컬 게이트(Windows)는 통과했다.
+- **원인(코드 근거):** `backfill/upbit_markets.py` `d0_seconds_busy`는 `uptime_ns`를 받지 않으면 이 기계의 부팅 뒤 시간(`_since_boot_ns`, Linux에서는 `time.monotonic_ns()`)을 쓴다. 그런데 이 테스트는 `uptime_ns`를 넘기지 않으면서 "60초 된 잠금은 살아 있다"를 단언한다. 그래서 CI 러너의 monotonic 시계가 60초보다 작으면 실패한다(F-025 규칙: 부팅 전 잠금은 무시). 그 시각의 러너 값은 [미확인]이다.
+- **영향:** 테스트만 해당한다. 운영 코드의 규칙은 의도대로다.
+- **조치(제안, 미적용):** 테스트의 각 호출에 `uptime_ns=`를 충분히 큰 값으로 넘겨 기계 상태와 무관하게 만든다. `tests/backfill`이 fundfix 계획 범위 밖이라 이번에는 기록만 한다.
