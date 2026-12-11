@@ -222,6 +222,21 @@ def test_a_v1_panel_keeps_its_experiment_key(panel: Panel, env: tuple[Catalog, T
     assert "universe" not in before and v1 == before
 
 
+def test_the_evaluation_rules_name_a_universe_other_than_v1(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """c3reg review: the absence ledger's rule version of a v2 campaign names the universe the way the v2 experiment
+    key does, so v1 and v2 entries never stand for each other; v1 keeps the version written so far."""
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V2
+
+    catalog, _ = env
+    assert evaluation_rules() == evaluation_rules("v1") == f"funding_rule={FUNDING_RULE}"
+    _, key = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V2), catalog, RunConfig(engine="event"))
+    assert evaluation_rules("v2") == f"funding_rule={FUNDING_RULE},universe={key['universe']}"
+    with pytest.raises(ValueError, match="universe"):
+        evaluation_rules("v3")
+
+
 def test_v1_and_v2_panels_of_the_same_setting_get_different_keys(
     panel: Panel, env: tuple[Catalog, TrialLedger]
 ) -> None:

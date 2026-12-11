@@ -141,6 +141,59 @@ def test_a_v2_campaign_refuses_to_resume_as_v1() -> None:
     assert resumable(run | {"config": v2}, run | {"config": v2}, [])
 
 
+def test_a_v2_campaign_needs_the_catalog_s_v2_rows(tmp_path: Path) -> None:
+    """c3reg review: without the v2 rows (or with stale ones) a v2 tick would record every cell whose panel cannot be
+    built as `error` and retire it; the tool names the problem instead, like the validator."""
+    from quant_research.catalog.bootstrap import bootstrap
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import load_universe, load_universe_v2
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+
+    problem = cast(Callable[[Path], str | None], TOOL["v2_catalog_problem"])
+    path = tmp_path / "catalog.db"
+    c = Catalog.open(path)
+    bootstrap(c)
+    c.close()
+    assert "has no binance.um.pit_top100.v2" in (problem(path) or "")
+    frozen = load_exclusions(
+        (Path(__file__).resolve().parents[2] / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256
+    )
+    c = Catalog.open(path)
+    try:
+        load_universe(c, [], {"BTCUSDT": [["2023-01", None]]}, [], [])
+        load_universe_v2(c, frozen)
+    finally:
+        c.close()
+    assert problem(path) is None
+    c = Catalog.open(path)
+    try:
+        load_universe(c, [], {"ETHUSDT": [["2024-01", None]]}, [], [])  # a v1 reload without reloading v2
+    finally:
+        c.close()
+    assert "holds stale" in (problem(path) or "")
+
+
+def test_a_v2_tick_without_v2_rows_is_refused_before_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from quant_research.catalog.bootstrap import bootstrap
+    from quant_research.catalog.store import Catalog
+
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+    (tmp_path / "meta").mkdir()
+    c = Catalog.open(tmp_path / "meta" / "catalog.db")
+    bootstrap(c)
+    c.close()
+    tool = str(Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py")
+    argv = [tool, "--run-id", "t", "--space-version", "5", "--selection-sr", "residual", "--universe", "v2"]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(tool, run_name="__main__")
+    assert done.value.code == 3
+    assert "has no binance.um.pit_top100.v2" in json.loads(capsys.readouterr().out.splitlines()[-1])["refused"]
+    assert not (tmp_path / "run" / "research.lock").exists() and not (tmp_path / "meta" / "research.db").exists()
+
+
 def test_c2_settings_still_resume() -> None:
     """c2's saved settings (state file `campaign-c2.json`): space v3, raw selection, the c2 budget; with the tool's
     c2 flags (`--space-version 3 --selection-sr raw`, no --universe) its identity is still exactly that."""

@@ -161,6 +161,32 @@ def campaign_config(a: argparse.Namespace) -> Any:
     )
 
 
+def v2_catalog_problem(catalog_path: Path) -> str | None:
+    """Why a v2 campaign must not start (c3reg review): the catalog has no rule v2 rows, holds rows that today's v1
+    rows and the frozen exclusion list no longer give (a v1 reload, a restored backup), or the list is missing or
+    changed. The validator refuses the same states; a campaign tick would otherwise record every cell whose panel
+    cannot be built as `error` and retire it. None = the rows are what the rule says."""
+    from quant_research.capture.run import repo_root
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import PIT_RULE_V2, rule_rows, v2_membership
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+
+    try:
+        frozen = load_exclusions((repo_root() / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
+    except (OSError, ValueError) as e:
+        return f"exclusion list {EXCLUSIONS_FILE} refused: {e}"
+    catalog = Catalog.open(catalog_path)
+    try:
+        have = sorted((iid, a, b) for iid, _, a, b in rule_rows(catalog, PIT_RULE_V2))
+        if not have:
+            return f"catalog has no {PIT_RULE_V2} rows: run tools/universe_v2.py load-catalog"
+        if have != v2_membership(catalog, frozen):
+            return f"catalog holds stale {PIT_RULE_V2} rows: run tools/universe_v2.py load-catalog"
+        return None
+    finally:
+        catalog.close()
+
+
 def versions_by_area(
     cells: Sequence[Any],
     coverage: Mapping[str, Mapping[str, str]],
@@ -353,6 +379,11 @@ def main() -> int:
             load_ledger(ledger_path)
         except (ValueError, OSError) as e:
             print(json.dumps({"refused": f"absence ledger {ledger_path.name}: {type(e).__name__}: {e}"}))
+            return 3
+    if config.universe == "v2":  # c3reg review: without the v2 rows every cell's panel fails and the cell retires
+        why = v2_catalog_problem(root / "meta" / "catalog.db")
+        if why is not None:
+            print(json.dumps({"refused": why}))
             return 3
     split_rule = SplitRule.of(a.space_version)
     settings: dict[str, object] = {
@@ -565,6 +596,7 @@ def main() -> int:
                     seals,
                     harness=f"harness-v{HARNESS_V2}",
                     space=f"v{a.space_version}",
+                    rules=evaluation_rules(config.universe),
                 )
                 after = record_exhausted(
                     before,
@@ -580,7 +612,9 @@ def main() -> int:
                     recorded=datetime.now(UTC).date(),
                     # each area holds for the data it read: a data change reopens its entry (ADR-072 decision 6);
                     # `versions` is only the fallback of an area without cells
-                    versions=Versions({}, f"harness-v{HARNESS_V2}", f"v{a.space_version}", rules=evaluation_rules()),
+                    versions=Versions(
+                        {}, f"harness-v{HARNESS_V2}", f"v{a.space_version}", rules=evaluation_rules(config.universe)
+                    ),
                     versions_by_area=by_area,
                 )
                 if after != before:

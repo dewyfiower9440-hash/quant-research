@@ -255,6 +255,7 @@ def test_load_panel_reads_only_the_requested_symbols_and_refuses_the_sealed_hold
             pit, tmp_path, ["A"], first_bar_ns=T0, last_bar_ns=T0 + 10 * M, config=PanelConfig(5 * M), rule=None
         )
         assert set(panel.frame["symbol"].to_list()) == {"A"}
+        assert panel.universe is None  # no rule: a rule-less panel (c3reg review: load_panel names its rule)
         assert [p for p, _s in panel.files] == ["lake/binance.um.bulk.klines_1m/2026-01/A-2026-01-v1.parquet"]
         # the bulk rows are modelled: available = open + 1m interval + 1m lag (bootstrap prior) -> as in `minutes`
         assert panel.frame["close"].to_list()[:2] == [104.25, 109.25]
@@ -298,6 +299,31 @@ def test_load_panel_prices_a_markless_settlement_by_the_index_and_lists_the_inde
         b = load("B")
         assert b.funding.select("mark", "price_source").rows() == [(102.0, "mark")]
         assert any(index_ds in p for p, _s in b.files)  # listed (data version), not needed for pricing
+    finally:
+        catalog.close()
+
+
+def test_a_direct_load_names_its_universe_rule(tmp_path: Path) -> None:
+    """c3reg review: `load_panel(rule=...)` puts its rule on the panel, so a direct v2 load gets the v2 experiment key
+    like `load_universe_panel` (v1 adds nothing to the key)."""
+    from quant_research.catalog.universe_load import PIT_RULE_V1, PIT_RULE_V2, load_universe, load_universe_v2
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+
+    frozen = load_exclusions(
+        (Path(__file__).resolve().parents[2] / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256
+    )
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    try:
+        load_universe(catalog, [], {"A": [["2026-01", None]]}, [], [])
+        load_universe_v2(catalog, frozen)
+        _write(tmp_path, "binance.um.bulk.klines_1m", minutes("A", 30), "A")
+        pit = PointInTime(catalog)
+        for rule in (PIT_RULE_V1, PIT_RULE_V2):
+            panel = load_panel(
+                pit, tmp_path, ["A"], first_bar_ns=T0, last_bar_ns=T0 + 10 * M, config=PanelConfig(5 * M), rule=rule
+            )
+            assert panel.universe == rule and panel.frame.height > 0
     finally:
         catalog.close()
 

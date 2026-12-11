@@ -213,11 +213,17 @@ def experiment_config(
 FUNDING_RULE = 2
 
 
-def evaluation_rules() -> str:
+def evaluation_rules(universe: str = "v1") -> str:
     """The backtest evaluation rule values a real panel's experiment key carries, as one sorted `name=value` string
     (c3fix1, ADR-080 addendum 2): the absence ledger's rule version, so a rule change reopens its entries. Add a
-    rule here when the key gains one (`test_the_evaluation_rules_name_every_rule_value_of_a_real_panels_key`)."""
-    rules = {"funding_rule": FUNDING_RULE}
+    rule here when the key gains one (`test_the_evaluation_rules_name_every_rule_value_of_a_real_panels_key`).
+    `universe` (c3reg): the campaign's universe version; v1 adds nothing (the entries written so far keep their
+    version), another version is named like the key's `universe`, so v1 and v2 entries never stand for each other."""
+    if universe not in UNIVERSE_RULES:
+        raise ValueError(f"universe {universe!r} is not one of {sorted(UNIVERSE_RULES)}")
+    rules: dict[str, object] = {"funding_rule": FUNDING_RULE}
+    if universe != "v1":
+        rules["universe"] = universe
     return ",".join(f"{k}={v}" for k, v in sorted(rules.items()))
 
 

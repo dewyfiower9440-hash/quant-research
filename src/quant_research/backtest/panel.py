@@ -373,7 +373,8 @@ def load_panel(
         funding_parts.append(priced)
         del frames
     frame = pl.concat(parts, how="diagonal_relaxed").sort(["decision_ns", "symbol"])
-    return Panel(frame, pl.concat(funding_parts, how="diagonal_relaxed"), files, config)
+    # c3reg review: the panel names its rule, so a direct v2 load gets the v2 experiment key (v1 adds nothing)
+    return Panel(frame, pl.concat(funding_parts, how="diagonal_relaxed"), files, config, universe=rule)
 
 
 def membership_spans(pit: PointInTime, rule: str | None) -> pl.DataFrame | None:

@@ -1927,8 +1927,8 @@
   - 주간 복기 `--direction-share-min 0.3`: 근거 없는 시험값을 등록값으로 채택했다. 이 분류는 보고에만 쓰인다. 결과를 본 뒤에는 바꾸지 않는다.
 - **열린 항목.**
   - P14(상위 30 셀의 검증 유니버스): 보강 1에서 B로 정했다.
-  - 부재 장부의 `Versions`·`tested`가 universe를 모른다. 지금은 캠페인별로 갈린다.
-  - `load_panel(rule=v2)`는 universe를 적지 않는다. 지금은 호출하는 곳이 없다.
+  - 부재 장부의 `Versions.rules`: 보강 1(j단계 리뷰)에서 v2 캠페인은 `universe=v2`를 함께 적게 했다. `tested` 문구는 그대로다.
+  - `load_panel(rule=...)`: 보강 1(j단계 리뷰)에서 패널에 규칙을 적게 했다.
 
 ### ADR-081 보강 1 (2026-12-12, 채택: 사용자 결정 2026-12-12, task `c3reg` e3단계) P14 = B: 검증기는 셀의 top_m을 따른다
 - **결정.**
@@ -1950,3 +1950,8 @@
 - **운영 순서.** 검증기는 main 트리에서 돈다. 그래서 이 변경은 c3 첫 틱 전에 병합되어야 한다.
   - 운영 research.db에는 k2(백업) 직후, 병합 전에 마이그레이션을 적용한다. main의 옛 코드는 더 높은 `user_version`을 건너뛴다(`adapters/sqlite.migrate`).
   - 순서: operations §27.1.
+- **j단계 브랜치 리뷰 반영(2026-12-12).**
+  1. `tools/run_campaign.py --universe v2`도 검증기와 같은 검사를 한다(`v2_catalog_problem`: v2 행 없음·낡음, 목록 누락·sha 불일치). 어긋나면 잠금 전에 exit 3으로 끝난다. 그렇지 않으면 패널을 만들 수 없는 셀이 모두 `error`로 기록되어 은퇴한다.
+  2. 셀 요청 하나의 fold가 셀을 가리키지 않으면 큐 전체가 멈춘다. 예를 들어 `--grid cli --top-m 50` 캠페인의 후보가 그렇다. 이것은 사용자 조건(exit 3, 조용히 전체 패널 금지)대로이고, 원인과 처리는 operations §27.4에 적었다.
+  3. `backtest.run.evaluation_rules(universe)`: v2 캠페인의 부재 장부 항목은 `funding_rule=2,universe=v2`가 된다. v1은 지금까지의 값 그대로다. 그래서 v1 항목과 v2 항목은 서로를 대신하지 않는다.
+  4. `load_panel`은 `Panel.universe = rule`을 적는다. v1은 키에 아무것도 더하지 않는다.

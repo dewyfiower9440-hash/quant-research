@@ -598,3 +598,5 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - R0 후보 0인 채로 예산 50%를 쓰면 중간 보고를 한다.
   - 첫 R0 후보가 나오면 ADR-075 α 재검토를 한다(대기 상한 14일).
 - P14 = B(등록 문서 6절): 상위 30 셀의 후보는 holdout 상위 30으로 판정한다. 검증기 exit 3이 나오면 validator.log의 `refused` 줄로 원인을 본다.
+  - `request N: cell request fold ... names no cell`: 그 요청 하나 때문에 큐 전체가 멈춘 상태다(사용자 조건: 조용히 전체 패널로 돌지 않음). 대표 원인은 사전 등록 그리드 밖의 캠페인(`--grid cli --top-m 50` 등)이 낸 후보다. 그 요청은 spec 중복 거부 때문에 다시 낼 수 없다. 처리는 사용자가 정한다(outbox 행 정리 또는 규칙 보강, ADR 기록). c3 기간에는 c3 말고 캠페인을 돌리지 않는다.
+- 캠페인 c3도 v2 행이 없거나 낡았거나 고정 목록이 어긋나면 시작 전에 exit 3으로 거부한다(`run_campaign.py` `v2_catalog_problem`). 셀이 `error`로 은퇴하는 일을 막는다. catalog를 백업에서 복원했다면 `tools/universe_v2.py load-catalog`부터 다시 한다.
