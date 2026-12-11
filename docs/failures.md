@@ -391,4 +391,9 @@
 - **증상:** main `8b9b39e` push의 CI 48714719668 첫 시도에서 `tests/backfill/test_upbit_markets.py:78`이 `assert False`로 실패했다(1 failed, 2370 passed). `--failed` 재실행(시도 2)은 성공했다. 로컬 게이트(Windows)는 통과했다.
 - **원인(코드 근거):** `backfill/upbit_markets.py` `d0_seconds_busy`는 `uptime_ns`를 받지 않으면 이 기계의 부팅 뒤 시간(`_since_boot_ns`, Linux에서는 `time.monotonic_ns()`)을 쓴다. 그런데 이 테스트는 `uptime_ns`를 넘기지 않으면서 "60초 된 잠금은 살아 있다"를 단언한다. 그래서 CI 러너의 monotonic 시계가 60초보다 작으면 실패한다(F-025 규칙: 부팅 전 잠금은 무시). 그 시각의 러너 값은 [미확인]이다.
 - **영향:** 테스트만 해당한다. 운영 코드의 규칙은 의도대로다.
-- **조치(제안, 미적용):** 테스트의 각 호출에 `uptime_ns=`를 충분히 큰 값으로 넘겨 기계 상태와 무관하게 만든다. `tests/backfill`이 fundfix 계획 범위 밖이라 이번에는 기록만 한다.
+- **재발:** 같은 테스트가 main `942ec92`의 CI 48716142712에서도 실패했다. 3회 중 2회 실패로, 재실행에 기대지 않고 고쳤다.
+- **수정(2026-12-11, task `c3fix1`):** 부팅 시간에 의존하던 직접 호출에 고정 `uptime_ns`(10일)를 넘긴다. 운영 코드는 바꾸지 않았다.
+  - `tests/backfill/test_upbit_markets.py`의 `d0_seconds_busy` 5곳.
+  - `tests/d0/test_d0.py`의 `job_lock` 4곳(잠금 인계 테스트 3곳, 빈 잠금 테스트 1곳).
+  - 재현 테스트: 부팅 시간 30초(`_since_boot_ns`), 0초와 0.5초(`store.since_boot_ns`)를 monkeypatch한다. 고치기 전에 실패했고 고친 뒤 통과한다.
+  - 전수 검색: `uptime_ns` 없이 부르는 나머지 3곳(`run_once` 경유)은 잠금 나이가 수 ms다(`FakeClock`이 읽을 때마다 1 ms씩 나아감). 그래서 현실적인 부팅 시간(리뷰가 2초로 모사: `tests/d0`·`tests/backfill` 274 passed)과 무관하다. `time.time_ns()`를 쓰는 다른 테스트는 현재 시각 기준이고 부팅 시간과 무관하다.

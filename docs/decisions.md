@@ -1812,3 +1812,43 @@
   - 재평가는 새 trial로 세어 N에 더한다(`funding_rule: 2` 키).
   - 결과를 보고 일부만 고르지 않는다.
   - 남은 사용자 결정은 순서, 그리고 c3 등록 전에 할지 c3로 대신할지다(초안 항목 4).
+
+### ADR-080 보강 2 (2026-12-11, 사용자 결정, task `c3fix1`) 재평가는 t5-r1만, 부재 장부의 평가 규칙 버전
+
+- **결정 1 — 재평가 범위는 (a)만이다.**
+  - t5-r1 사전 점검을 같은 등록 목록과 같은 사전 예측으로, 새 precheck id `t5-r1b` 아래 다시 실행한다.
+    - 목록 파일 `docs/precheck-lists/2026-12-08-t5-r1.json`과 그 sha256 `22fc6b17…`은 바꾸지 않는다.
+    - 실행은 사용자가 따로 한다(`docs/operations.md` §25).
+  - **(b) c1·c2 S3 판정 재평가는 하지 않는다.** 근거는 두 가지다.
+    1. c3는 c1·c2 상태를 넘겨받지 않는다. 그래서 모든 영역이 열린 채 시작하고, 고친 코드로 다시 탐색한다.
+       - 실행 상태 파일은 실행 id별이다(`run/campaign-<id>.json`). c3가 c1·c2에서 읽는 것은 판정 수(prior N)뿐이다(`tools/run_campaign.py:489-495`).
+       - 부재 장부(`run/absence-ledger.json`)는 없고, 항목은 0개다.
+    2. (b)를 하면 판정 N이 약 945가 되어, 상한 1000 중 c3에 약 55만 남는다.
+  - (c) 검증기 제출은 0건이라 해당 없다.
+- **결정 2 — N 회계(보수적).**
+  - c1·c2 판정(466)과 t5-r1(13)은 실제 시도이므로 N 479에서 빼지 않는다.
+  - t5-r1b의 trial은 새 trial로 더한다. prior는 479다. 조합이 없으면 판정 N은 492(R0 z 3.048)이다. 재료가 2개 이상 자격을 얻으면 조합 수(1~3)만큼 더해 493~495가 된다(`search/precheck.py:647` spec 단위 = 재료 trial + 조합 수).
+- **결정 3 — c1·c2 결과는 `funding_rule` 이전 결과다.** 재사용하지 않는다. 확인한 경로는 다음과 같다(코드).
+  - 캠페인 batch fold는 `<run>:<cell>:<pull>`, 사전 점검 fold는 `precheck:<id>:...`(`search/precheck.py:440`)다. 다른 실행 id의 trial은 재사용되지 않는다.
+  - 실데이터 백테스트의 실험 키에 `funding_rule: 2`가 들어간다(ADR-080 결정 3). 옛 키와 겹치지 않는다.
+  - S1 재사용은 같은 fold와 같은 `feature_eval.data_version`일 때만이다(`search/s1_stage.py:61-71`). index 파일이 들어간 뒤 펀딩 패널의 data_version도 바뀌었다(보강 1).
+  - 남는 재사용 경로는 찾지 못했다.
+- **결정 4 — 재실행 경로(코드, `tools/precheck_ingredients.py`).**
+  - `REGISTERED_RERUNS = {"t5-r1b": (목록 sha256, "t5-r1", 사유)}`에 있는 것만 `--rerun-as`로 돌 수 있다. 등록은 이 보강이다.
+  - 검사 순서: 등록된 목록 → 표의 sha와 원 id가 맞음 → 원 id(`t5-r1`)의 기록이 같은 sha로 있음 → 새 id의 기록이 없음(있으면 final).
+  - 기록 `run/precheck-t5-r1b.json`에 `rerun_of`와 `rerun_reason`이 남는다. 원 기록은 그대로 둔다.
+  - 그 밖의 재실행은 새 보강으로 표에 더한 뒤에만 할 수 있다.
+- **결정 5 — 부재 장부에 평가 규칙 버전을 더한다(`brain/absence_ledger.py`).**
+  - `Versions.rules`는 실험 키의 평가 규칙 값이다(`backtest/run.py` `evaluation_rules()`, 지금 `"funding_rule=2"`).
+  - 이 값이 바뀌면 `reopen_reasons`가 항목을 다시 연다. 데이터 변경과 같은 방식이다.
+  - 캠페인 도구(`versions_by_area`와 대체 `Versions`)와 사전 점검 도구(`area_versions`)가 이 값을 넣는다.
+  - `rules`가 없는 옛 항목은 `""`로 읽는다. 규칙 이전의 결론이라, 규칙이 있는 실행에서 다시 열린다.
+  - 실험 키에 규칙 값이 늘면 `evaluation_rules()`에 더한다. 테스트가 둘의 일치를 고정한다.
+- **후속(범위 밖, 기록만): 보정 곡선의 이중 집계.**
+  - `tools/brain_weekly_report.py:52`는 `run/precheck-*.json`을 모두 읽는다.
+  - t5-r1b 기록이 생기면 같은 사전 예측이 t5-r1(옛 규칙의 결과)과 t5-r1b에 두 번 들어간다.
+  - 보정 곡선을 내기 전에, `rerun_of`가 가리키는 기록을 빼는 수정이 필요하다(별도 작업).
+- **후속(리뷰 지적, 기록만): 영역 근거의 이중 집계.**
+  - `tools/precheck_ingredients.py`의 영역 근거(`others`)는 재실행의 원 기록도 같은 영역의 batch로 센다.
+  - 그래서 원 실행이 조합을 판정한 목록을 재실행으로 등록하면, 그 목록 하나가 영역 예산을 두 번 쓴다.
+  - t5-r1은 조합이 없어(`area` None) 해당하지 않는다. 다음 재실행을 등록하기 전에, 원 기록을 영역 근거에서 빼야 한다.

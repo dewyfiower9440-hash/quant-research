@@ -506,6 +506,23 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 기록(`run/precheck-<id>.json`)은 끝에 한 번 쓰인다. 기록이 있는 사전 점검은 끝난 것이라 다시 돌리면 거부한다(exit 3). 기록 없이 중단된 실행만 같은 명령으로 잇고, 같은 실험(spec·데이터 버전·창·비용)의 끝난 trial은 다시 평가하지 않는다.
 - 사전 점검이 끝나면 그 trial 수가 다음 캠페인 tick의 `prior_s3` 출력에 `precheck`로 보인다. `run/precheck-*.json`이 깨져 있으면 캠페인 도구가 시작 전에 exit 1로 멈춘다.
 - 검증기 제출은 이 도구가 하지 않는다. 보고 5절의 S3 trial id가 제출 대상이다(명령은 목록 등록 때 정한다, ADR-075의 α 재검토가 먼저다).
+- **등록된 재실행 `--rerun-as <id>` (2026-12-11, ADR-080 보강 2, task `c3fix1`).**
+  - 끝난 사전 점검을 같은 목록과 같은 예측으로 새 id 아래 다시 돌린다. 등록된 것은 `t5-r1b` 하나다(`REGISTERED_RERUNS`, 원 id `t5-r1`, 목록 sha256 `22fc6b17…`).
+  - 확인 순서(PowerShell, main 작업 트리):
+    ```powershell
+    (Get-FileHash C:\dev\auto\code\docs\precheck-lists\2026-12-08-t5-r1.json -Algorithm SHA256).Hash.ToLower()   # 22fc6b17d5509d82e131bfc75372b6759c3566ec4e2e8ed86106d9137c7dfb2b
+    Select-String -Path C:\dev\auto\code\tools\precheck_ingredients.py -Pattern '"t5-r1b"' -Context 0,3              # 같은 sha, 원 id "t5-r1"
+    Test-Path C:\dev\qr-data\run\precheck-t5-r1.json; Test-Path C:\dev\qr-data\run\precheck-t5-r1b.json            # True, False
+    Test-Path C:\dev\qr-data\run\research.lock                                                                      # 다른 연구 실행이 없는지(잠금은 도구가 잡는다)
+    ```
+  - 여유 메모리 5,000 MB 이상에서 실행한다. 패널 shard는 코드 변경으로 모두 다시 만들어지므로 첫 실행이 길다:
+    ```powershell
+    cd C:\dev\auto\code
+    uv run python tools/precheck_ingredients.py --list docs/precheck-lists/2026-12-08-t5-r1.json --rerun-as t5-r1b
+    ```
+  - 결과: `run/precheck-t5-r1b.json`(필드 `rerun_of: "t5-r1"`, `rerun_reason`)과 `run/precheck-t5-r1b.md`. 원 t5-r1의 13은 prior에 남는다. 판정 N은 조합이 없으면 479 + 13 = 492이고, 조합이 생기면 그 수(1~3)만큼 더 늘어난다.
+  - 거부(exit 3): 미등록 재실행 id, 목록·원 id 불일치, 원 기록 없음, 새 id 기록이 이미 있음(final).
+  - 보정 곡선(`tools/brain_weekly_report.py --calibration-*`)은 t5-r1과 t5-r1b의 같은 예측을 두 번 셀 수 있다. 수정 전에는 그 출력을 쓰지 않는다(ADR-080 보강 2 후속).
 
 ## 26. F1b 확인 측정 (2026-12-09, ADR-079 결정 5, task `f1bimpl`)
 - 등록 문서: `docs/measurements/2026-12-09-f1b-confirm-registration.md`. 도구: `tools/measure_f1b_confirm.py`. 설계와 판정: `validator/f1b_confirm.py`.

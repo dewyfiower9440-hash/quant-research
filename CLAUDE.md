@@ -174,8 +174,10 @@ Stack: Python (uv)
   `settlements` without one, so the harness keys stay; S1 keys never get it: S1 has no funding cash flow); every run
   records `funding_settlements_in` / `_applied` and real-data gaps flag `funding_dropped` (also "all n settlements
   unpaid"; never "not_modelled": that word makes a `missing_data` cause). The synthetic markets settle no funding cash
-  flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected; the re-evaluation scope is
-  fixed (every judged real-data result, new trials, no picking), its order and timing are a user decision
+  flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected. Re-evaluation (addendum 2,
+  c3fix1): t5-r1 only, as the registered re-run `t5-r1b` (`tools/precheck_ingredients.py --rerun-as`,
+  `REGISTERED_RERUNS`, same list and predictions; user-run, operations §25); c1 / c2 S3 are not re-judged and stay in
+  N 479. The absence ledger's `Versions.rules` (`backtest.run.evaluation_rules()`) reopens entries on a rule change
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
