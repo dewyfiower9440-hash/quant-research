@@ -1065,4 +1065,12 @@
 - **재평가 결정**: (a)만이다. t5-r1을 `--rerun-as t5-r1b`(`REGISTERED_RERUNS`)로 같은 목록·예측으로 다시 돌린다. 실행은 사용자가 한다(operations §25).
   - (b) c1·c2 S3 재평가는 하지 않는다. c3는 c1·c2 상태를 넘겨받지 않고, (b)를 하면 N이 약 945가 된다.
   - N 479에서 아무것도 빼지 않는다.
-- **후속(범위 밖)**: 보정 곡선이 t5-r1과 t5-r1b의 같은 예측을 두 번 셀 수 있다(`tools/brain_weekly_report.py:52`).
+- **후속(범위 밖)**: 보정 곡선이 t5-r1과 t5-r1b의 같은 예측을 두 번 셀 수 있다(`tools/brain_weekly_report.py:52`). c3fix2에서 해결했다.
+
+## c3fix2 (2026-12-11): 재실행이 원 기록을 대체한다 — 보정 곡선과 영역 근거의 이중 집계 (계획 `docs/plans/2026-12-11-c3fix2.md`)
+- **대체 규칙**: `rerun_of`가 있는 기록이 원 기록을 대체한다. 원 기록은 `funding_rule` 이전 버그 코드의 평가라 재실행만 유효하다.
+  - 규칙은 `search.precheck.superseded_by`에 있고, brain에는 같은 규칙의 순수 구현이 있다(테스트로 일치를 고정).
+  - 기록 파일은 고치지 않고, 원 기록의 trial은 N에 남는다.
+- **보정 곡선**: `brain.calibration_curve.points_of_prechecks`. 주간 보고는 대체된 기록을 빼고 `superseded_by` 줄을 표시한다.
+- **영역 근거**: `tools/precheck_ingredients.py` `area_states`.
+- **상태**: 작업 트리 `C:\dev\auto\code-c3fix2`(브랜치 `c3fix2`)에서 게이트 통과 뒤 멈춘다. main 병합은 t5-r1b가 끝나고 사용자가 지시한 뒤에 한다.

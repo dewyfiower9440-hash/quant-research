@@ -1844,11 +1844,14 @@
   - 캠페인 도구(`versions_by_area`와 대체 `Versions`)와 사전 점검 도구(`area_versions`)가 이 값을 넣는다.
   - `rules`가 없는 옛 항목은 `""`로 읽는다. 규칙 이전의 결론이라, 규칙이 있는 실행에서 다시 열린다.
   - 실험 키에 규칙 값이 늘면 `evaluation_rules()`에 더한다. 테스트가 둘의 일치를 고정한다.
-- **후속(범위 밖, 기록만): 보정 곡선의 이중 집계.**
-  - `tools/brain_weekly_report.py:52`는 `run/precheck-*.json`을 모두 읽는다.
-  - t5-r1b 기록이 생기면 같은 사전 예측이 t5-r1(옛 규칙의 결과)과 t5-r1b에 두 번 들어간다.
-  - 보정 곡선을 내기 전에, `rerun_of`가 가리키는 기록을 빼는 수정이 필요하다(별도 작업).
-- **후속(리뷰 지적, 기록만): 영역 근거의 이중 집계.**
-  - `tools/precheck_ingredients.py`의 영역 근거(`others`)는 재실행의 원 기록도 같은 영역의 batch로 센다.
-  - 그래서 원 실행이 조합을 판정한 목록을 재실행으로 등록하면, 그 목록 하나가 영역 예산을 두 번 쓴다.
-  - t5-r1은 조합이 없어(`area` None) 해당하지 않는다. 다음 재실행을 등록하기 전에, 원 기록을 영역 근거에서 빼야 한다.
+- **후속 1: 보정 곡선의 이중 집계 — 해결(2026-12-11, task `c3fix2`).**
+  - `tools/brain_weekly_report.py`는 `run/precheck-*.json`을 모두 읽는다. 그래서 t5-r1b 기록이 생기면 같은 사전 예측이 t5-r1(옛 규칙의 결과)과 t5-r1b에 두 번 들어갈 수 있었다.
+  - 해결: `brain.calibration_curve.points_of_prechecks`가 재실행이 대체한 기록을 빼고 점을 모은다. 보고에는 `t5-r1: superseded_by t5-r1b` 줄이 나온다.
+- **후속 2: 영역 근거의 이중 집계 — 해결(2026-12-11, task `c3fix2`).**
+  - 사전 점검 도구의 영역 근거는 재실행의 원 기록도 같은 영역의 batch로 셌다.
+  - 해결: `tools/precheck_ingredients.py` `area_states`가 자기 id와 대체된 기록을 뺀다. 대체 규칙은 `search.precheck.superseded_by`다.
+- **대체 규칙(사용자 결정 2026-12-11, c3fix2).** 재실행(`rerun_of`가 있는 기록)이 원 기록을 대체한다. 원 기록은 `funding_rule` 이전 버그 코드의 평가이므로, 재실행만 유효하다.
+  - "superseded_by"는 읽을 때 계산한다. 기록 파일은 고치지 않는다.
+  - 원 기록의 trial은 prior N에 남는다(결정 2). 빠지는 것은 보정 곡선의 점과 영역 batch뿐이다.
+  - 한 id를 두 재실행이 대체하면 거부한다.
+  - brain 모듈은 순수 모듈이라 같은 규칙을 따로 계산한다(`brain.calibration_curve.superseded_by`). 두 구현이 같다는 것은 테스트로 고정한다.

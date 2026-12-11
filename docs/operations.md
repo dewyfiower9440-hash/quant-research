@@ -522,7 +522,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     ```
   - 결과: `run/precheck-t5-r1b.json`(필드 `rerun_of: "t5-r1"`, `rerun_reason`)과 `run/precheck-t5-r1b.md`. 원 t5-r1의 13은 prior에 남는다. 판정 N은 조합이 없으면 479 + 13 = 492이고, 조합이 생기면 그 수(1~3)만큼 더 늘어난다.
   - 거부(exit 3): 미등록 재실행 id, 목록·원 id 불일치, 원 기록 없음, 새 id 기록이 이미 있음(final).
-  - 보정 곡선(`tools/brain_weekly_report.py --calibration-*`)은 t5-r1과 t5-r1b의 같은 예측을 두 번 셀 수 있다. 수정 전에는 그 출력을 쓰지 않는다(ADR-080 보강 2 후속).
+  - 재실행 기록이 원 기록을 대체한다(c3fix2). 보정 곡선(`tools/brain_weekly_report.py --calibration-*`)과 사전 점검의 영역 근거는 t5-r1을 빼고 t5-r1b만 센다. 보고에는 `t5-r1: superseded_by t5-r1b`가 나온다. 원 기록 파일은 그대로 두고, 그 trial은 prior N에 남는다.
 
 ## 26. F1b 확인 측정 (2026-12-09, ADR-079 결정 5, task `f1bimpl`)
 - 등록 문서: `docs/measurements/2026-12-09-f1b-confirm-registration.md`. 도구: `tools/measure_f1b_confirm.py`. 설계와 판정: `validator/f1b_confirm.py`.

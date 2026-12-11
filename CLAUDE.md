@@ -177,7 +177,10 @@ Stack: Python (uv)
   flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected. Re-evaluation (addendum 2,
   c3fix1): t5-r1 only, as the registered re-run `t5-r1b` (`tools/precheck_ingredients.py --rerun-as`,
   `REGISTERED_RERUNS`, same list and predictions; user-run, operations §25); c1 / c2 S3 are not re-judged and stay in
-  N 479. The absence ledger's `Versions.rules` (`backtest.run.evaluation_rules()`) reopens entries on a rule change
+  N 479. The absence ledger's `Versions.rules` (`backtest.run.evaluation_rules()`) reopens entries on a rule change.
+  A re-run record supersedes the one it repeats (c3fix2: `search.precheck.superseded_by`, read-time only): the
+  calibration curve (`brain.calibration_curve.points_of_prechecks`) and the pre-check's area batches
+  (`area_states`) count the re-run alone; the superseded record's trials stay in the prior N
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
