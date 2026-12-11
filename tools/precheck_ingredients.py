@@ -42,6 +42,17 @@ if TYPE_CHECKING:
 # separate addendum before the run"). t5-r1: docs/precheck-lists/2026-12-08-t5-r1.json, "ADR-073 보강: 재료 목록
 # `t5-r1` 등록 (2026-12-08, task `t5reg`)" in docs/decisions.md.
 REGISTERED_LISTS: frozenset[str] = frozenset({"22fc6b17d5509d82e131bfc75372b6759c3566ec4e2e8ed86106d9137c7dfb2b"})
+# c3fix1 (ADR-080 addendum 2): registered re-runs of a finished pre-check under a new id: new id -> (the list's
+# sha256, the id it repeats, why). The list file and its predictions stay as registered; the re-run is new trials
+# (its own record, the original's trials stay in the prior N). One run per id: its record makes it final.
+REGISTERED_RERUNS: dict[str, tuple[str, str, str]] = {
+    "t5-r1b": (
+        "22fc6b17d5509d82e131bfc75372b6759c3566ec4e2e8ed86106d9137c7dfb2b",
+        "t5-r1",
+        "ADR-080 addendum 2: t5-r1 again under funding_rule 2 (the settlement fix), same list and predictions",
+    ),
+}
+Rerun = tuple[str, str]  # (the pre-check id it repeats, the reason)
 ENV_ID = "ENV-2026.11.09"
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # the research windows of seal epoch 2
 MINUTE_NS = 60 * 10**9
@@ -195,7 +206,14 @@ def unready(root: Path) -> frozenset[str]:
     return unready_datasets({str(k): parse_state(str(k), v) for k, v in raw.items()})
 
 
-def run_registered(plist: PrecheckList, sha: str) -> int:
+def mark_rerun(record: dict[str, object], rerun: Rerun | None) -> dict[str, object]:
+    """A re-run's record names the pre-check it repeats and why (c3fix1); a first run's record is unchanged."""
+    if rerun is not None:
+        record["rerun_of"], record["rerun_reason"] = rerun
+    return record
+
+
+def run_registered(plist: PrecheckList, sha: str, rerun: Rerun | None = None) -> int:
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
     from quant_research.config import load_settings
     from quant_research.search.precheck import missing_predictions
@@ -214,16 +232,16 @@ def run_registered(plist: PrecheckList, sha: str) -> int:
     except AlreadyRunningError as e:
         return refuse(f"another research process holds run/research.lock: {e}", 2)
     try:  # from here on every exit, an exception included, releases the lock
-        return _run_locked(plist, sha, root, run_dir)
+        return _run_locked(plist, sha, root, run_dir, rerun)
     finally:
         lock.__exit__(None, None, None)
 
 
-def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int:
+def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path, rerun: Rerun | None = None) -> int:
     """`run_registered` under the research lock."""
     from quant_research.backtest.panel import PanelConfig
     from quant_research.backtest.panel_store import PanelStore, Window, load_universe_panel
-    from quant_research.backtest.run import policy_versions
+    from quant_research.backtest.run import evaluation_rules, policy_versions
     from quant_research.brain.absence_ledger import area_versions, record_exhausted
     from quant_research.brain.absence_ledger import load as load_ledger
     from quant_research.brain.absence_ledger import save as save_ledger
@@ -254,6 +272,10 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
         states = load_states(run_dir)
     except PrecheckError as e:
         return refuse(str(e), 1)
+    if rerun is not None and not any(
+        s.get("precheck_id") == rerun[0] and s.get("list_sha256") == sha for s in states
+    ):  # c3fix1: a re-run repeats a pre-check that ran (on this very list)
+        return refuse(f"re-run {plist.precheck_id} needs the record of {rerun[0]} for this list (run/precheck-*.json)")
     for earlier in states:
         if earlier.get("precheck_id") != plist.precheck_id:
             continue
@@ -319,6 +341,7 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
             return refuse(str(e))
         record["list_sha256"] = sha
         record["data"] = "lake"
+        mark_rerun(record, rerun)
         area = record.get("area")
         if plist.area is not None and isinstance(area, str):  # ADR-072 exhausted rule for the combination's area
             numbers = plist.area
@@ -339,6 +362,7 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path) -> int
                 seals=seals,
                 harness=f"harness-v{HARNESS_V2}",
                 space=f"v{plist.space_version}",
+                rules=evaluation_rules(),  # c3fix1: the entry holds for the backtest evaluation rules too
             )
             after = record_exhausted(
                 before,
@@ -370,6 +394,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--out", type=Path, default=None, help="the folder a --trial --synthetic run writes to (required for it)"
     )
+    ap.add_argument(
+        "--rerun-as",
+        default=None,
+        help="run a finished registered list again under this new pre-check id (REGISTERED_RERUNS only)",
+    )
     a = ap.parse_args(argv)
     from quant_research.search.precheck import PrecheckError, list_sha, parse_list
 
@@ -381,6 +410,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     sha = list_sha(raw)
     if a.trial != a.synthetic:
         return refuse("--trial and --synthetic go together: a trial never reads the lake, the lake takes no trial")
+    if a.trial and a.rerun_as is not None:
+        return refuse("--rerun-as repeats a registered pre-check on the lake: a trial cannot be one")
     if a.trial:
         if a.out is None:
             return refuse("--trial --synthetic needs --out <folder> (a trial writes nowhere by default)")
@@ -390,7 +421,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"list {a.list_path.name} (sha256 {sha[:12]}) is not registered: only --trial --synthetic may run it "
             "(ADR-073: the list and its predictions are registered by an addendum before the run)"
         )
-    return run_registered(plist, sha)
+    if a.rerun_as is None:
+        return run_registered(plist, sha)
+    entry = REGISTERED_RERUNS.get(str(a.rerun_as))
+    if entry is None:
+        return refuse(f"re-run id {a.rerun_as} is not registered (REGISTERED_RERUNS, by an ADR addendum)")
+    list_sha256, original, reason = entry
+    if list_sha256 != sha or original != plist.precheck_id:
+        return refuse(
+            f"re-run {a.rerun_as} is registered for list {list_sha256[:12]} / {original}, "
+            f"not {sha[:12]} / {plist.precheck_id}"
+        )
+    return run_registered(plist.model_copy(update={"precheck_id": str(a.rerun_as)}), sha, (original, reason))
 
 
 if __name__ == "__main__":

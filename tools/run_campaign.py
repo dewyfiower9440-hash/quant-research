@@ -168,11 +168,16 @@ def versions_by_area(
     *,
     harness: str,
     space: str,
+    rules: str | None = None,
 ) -> dict[str, Any]:
     """c3 to-do (1) (ADR-072 decision 6): each closing area's ledger versions, from the datasets its cells read
     (`panel_datasets` of the base family; the model area reads its families' union) and their research coverage in
-    every window (`window=count:max_fetched_ns`), lag-policy version and seal epoch."""
+    every window (`window=count:max_fetched_ns`), lag-policy version and seal epoch; with the backtest evaluation
+    rules (c3fix1, ADR-080 addendum 2; default `backtest.run.evaluation_rules()`)."""
+    from quant_research.backtest.run import evaluation_rules
     from quant_research.brain.absence_ledger import area_versions
+
+    judged_under = evaluation_rules() if rules is None else rules
     from quant_research.search.campaign_runner import area_of
     from quant_research.search.pipeline import panel_datasets
     from quant_research.strategy.templates import base_family
@@ -185,7 +190,15 @@ def versions_by_area(
         every |= ds_set
     per_dataset = {ds: ";".join(f"{w}={coverage[w].get(ds, 'none')}" for w in sorted(coverage)) for ds in sorted(every)}
     return {
-        area: area_versions(sorted(ds), coverage=per_dataset, lags=lags, seals=seals, harness=harness, space=space)
+        area: area_versions(
+            sorted(ds),
+            coverage=per_dataset,
+            lags=lags,
+            seals=seals,
+            harness=harness,
+            space=space,
+            rules=judged_under,
+        )
         for area, ds in sorted(reads.items())
     }
 
@@ -259,7 +272,7 @@ def main() -> int:
     from quant_research.adapters.jobhost import write_json
     from quant_research.backtest.panel import Panel, PanelConfig
     from quant_research.backtest.panel_store import DEFAULT_DATASETS, PanelStore, Window, load_universe_panel
-    from quant_research.backtest.run import policy_versions
+    from quant_research.backtest.run import evaluation_rules, policy_versions
     from quant_research.brain.absence_ledger import Versions, record_exhausted
     from quant_research.brain.absence_ledger import load as load_ledger
     from quant_research.brain.absence_ledger import save as save_ledger
@@ -564,7 +577,7 @@ def main() -> int:
                     recorded=datetime.now(UTC).date(),
                     # each area holds for the data it read: a data change reopens its entry (ADR-072 decision 6);
                     # `versions` is only the fallback of an area without cells
-                    versions=Versions({}, f"harness-v{HARNESS_V2}", f"v{a.space_version}"),
+                    versions=Versions({}, f"harness-v{HARNESS_V2}", f"v{a.space_version}", rules=evaluation_rules()),
                     versions_by_area=by_area,
                 )
                 if after != before:

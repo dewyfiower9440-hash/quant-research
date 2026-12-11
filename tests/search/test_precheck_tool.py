@@ -298,3 +298,106 @@ def test_the_lock_is_released_when_opening_a_database_fails(
         main(["--list", str(path)])
     with InstanceLock(run_dir / "research.lock"):  # free again: the failed run let it go
         pass
+
+
+# --- c3fix1 (ADR-080 addendum 2): a registered re-run of a finished list under a new id ---
+
+
+def test_the_only_registered_re_run_is_t5_r1b_of_the_unchanged_t5_r1_list() -> None:
+    """The user's re-evaluation decision (a): t5-r1 again, same registered list and predictions, under the
+    settlement fix (funding_rule 2), as a new pre-check id."""
+    reruns = cast(dict[str, tuple[str, str, str]], TOOL["REGISTERED_RERUNS"])
+    assert set(reruns) == {"t5-r1b"}
+    sha, original, reason = reruns["t5-r1b"]
+    assert (sha, original) == (T5_R1_SHA, "t5-r1") and "funding_rule 2" in reason
+    assert list_sha(T5_R1.read_bytes()) == T5_R1_SHA  # the list file itself is not changed
+
+
+def _rerun_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, record_of: str | None) -> tuple[Path, Path, str]:
+    """The example list registered, with a registered re-run `<id>-b` of it; `record_of`: write that pre-check's
+    record (with this list's sha) first."""
+    path, run_dir = _registered_example(tmp_path, monkeypatch)
+    plist = parse_list(path.read_bytes())
+    sha = list_sha(path.read_bytes())
+    new_id = f"{plist.precheck_id}-b"
+    tool_main = TOOL["main"]
+    assert isinstance(tool_main, types.FunctionType)
+    monkeypatch.setitem(
+        tool_main.__globals__, "REGISTERED_RERUNS", {new_id: (sha, plist.precheck_id, "test: rule change")}
+    )
+    if record_of is not None:
+        record = {"precheck_id": record_of, "list_sha256": sha, "trials": {PRECHECK_PRIOR: 13}}
+        (run_dir / f"precheck-{record_of}.json").write_text(json.dumps(record), encoding="utf-8")
+    return path, run_dir, new_id
+
+
+def test_a_re_run_id_must_be_registered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _run_dir, _new_id = _rerun_setup(tmp_path, monkeypatch, record_of=None)
+    assert main(["--list", str(path), "--rerun-as", "not-registered"]) == 3
+    assert "not registered" in refusal(capsys)
+
+
+def test_a_re_run_must_name_its_list_and_original_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _run_dir, new_id = _rerun_setup(tmp_path, monkeypatch, record_of=None)
+    tool_main = TOOL["main"]
+    assert isinstance(tool_main, types.FunctionType)
+    monkeypatch.setitem(tool_main.__globals__, "REGISTERED_RERUNS", {new_id: ("0" * 64, "other", "x")})
+    assert main(["--list", str(path), "--rerun-as", new_id]) == 3
+    assert "registered for list" in refusal(capsys)
+
+
+def test_a_re_run_needs_the_record_of_the_pre_check_it_repeats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, _run_dir, new_id = _rerun_setup(tmp_path, monkeypatch, record_of=None)
+    assert main(["--list", str(path), "--rerun-as", new_id]) == 3
+    assert "needs the record of" in refusal(capsys)
+
+
+def test_a_re_run_that_has_its_record_is_final_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, run_dir, new_id = _rerun_setup(tmp_path, monkeypatch, record_of=None)
+    plist = parse_list(path.read_bytes())
+    sha = list_sha(path.read_bytes())
+    for pid in (plist.precheck_id, new_id):
+        record = {"precheck_id": pid, "list_sha256": sha, "trials": {PRECHECK_PRIOR: 13}}
+        (run_dir / f"precheck-{pid}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert main(["--list", str(path), "--rerun-as", new_id]) == 3
+    assert "already ran" in refusal(capsys)
+
+
+def test_a_re_run_with_its_original_record_passes_the_checks_and_counts_it_in_the_prior_n(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The checks pass and the run goes on to its next requirement (here the cost table, absent in a test folder);
+    the original pre-check's 13 trials stay in the prior N of the re-run (the user's decision: nothing is taken
+    back out)."""
+    from quant_research.search.precheck import prior_precheck_trials
+
+    path, run_dir, new_id = _rerun_setup(tmp_path, monkeypatch, record_of=parse_list(EXAMPLE.read_bytes()).precheck_id)
+    assert main(["--list", str(path), "--rerun-as", new_id]) == 3
+    assert "no table file" in refusal(capsys)  # past every re-run check
+    assert not (run_dir / f"precheck-{new_id}.json").exists()
+    states = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(run_dir.glob("precheck-*.json"))]
+    assert prior_precheck_trials(states, own_id=new_id) == 13
+
+
+def test_a_re_run_record_names_the_pre_check_it_repeats() -> None:
+    mark = cast(Callable[..., dict[str, object]], TOOL["mark_rerun"])
+    record: dict[str, object] = {"precheck_id": "t5-r1b"}
+    assert mark(record, ("t5-r1", "ADR-080 addendum 2")) == {
+        "precheck_id": "t5-r1b",
+        "rerun_of": "t5-r1",
+        "rerun_reason": "ADR-080 addendum 2",
+    }
+    assert mark({"precheck_id": "t5-r1"}, None) == {"precheck_id": "t5-r1"}
+
+
+def test_a_trial_cannot_be_a_re_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--list", str(EXAMPLE), "--trial", "--synthetic", "--out", str(tmp_path), "--rerun-as", "x"]) == 3
+    assert "--rerun-as" in refusal(capsys)

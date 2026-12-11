@@ -205,6 +205,14 @@ def experiment_config(
 FUNDING_RULE = 2
 
 
+def evaluation_rules() -> str:
+    """The backtest evaluation rule values a real panel's experiment key carries, as one sorted `name=value` string
+    (c3fix1, ADR-080 addendum 2): the absence ledger's rule version, so a rule change reopens its entries. Add a
+    rule here when the key gains one (`test_the_evaluation_rules_name_every_rule_value_of_a_real_panels_key`)."""
+    rules = {"funding_rule": FUNDING_RULE}
+    return ",".join(f"{k}={v}" for k, v in sorted(rules.items()))
+
+
 def real_settlements(panel: Panel) -> bool:
     """Whether the panel's settlements come from real data: `load_panel` names each one's price source
     (`settlement_prices`); the synthetic markets (`settlements`) have no source column. Not judged by whether a

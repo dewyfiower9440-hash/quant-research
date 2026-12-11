@@ -532,6 +532,44 @@ def test_a_data_change_reopens_the_campaigns_exhausted_area_and_records_it_once(
     assert only_momentum == first
 
 
+def test_a_changed_evaluation_rule_reopens_the_entry_and_the_same_rule_keeps_it(tmp_path: Path) -> None:
+    """c3fix1 (ADR-080 addendum 2): an entry holds for the backtest evaluation rules it was judged under
+    (`backtest.run.evaluation_rules`, e.g. funding_rule); a rule change reopens it like a data change."""
+    ruled = al.Versions(V1.data, "cs-0", "v4", "funding_rule=2")
+    e = al.entry_from_statement(
+        "A-0009", ps.state("H-001", found=0, points=[ps.DetectionPoint(6.0, 43, 43)], power=0.8, holdout_days=700),
+        scope_kind="hypothesis", tested="c3", batches=40, recorded=date(2026, 12, 11), versions=ruled,
+    )  # fmt: skip
+    assert al.reopen_reasons(e, ruled) == []
+    assert al.reopen_reasons(e, al.Versions(V1.data, "cs-0", "v4", "funding_rule=3")) == [
+        "rules: funding_rule=2 -> funding_rule=3"
+    ]
+    p = tmp_path / "ledger.json"
+    al.save([e], p)
+    assert al.load(p) == [e]  # the rules round-trip
+
+
+def test_an_entry_written_before_the_rules_field_reopens_under_a_rule() -> None:
+    """An entry saved without `rules` loads with "" (judged before any recorded rule): a run under a rule reopens it,
+    a run without one does not."""
+    import json
+
+    rows = json.loads(al.to_json([entry()]))
+    del rows[0]["versions"]["rules"]  # as written before c3fix1
+    [e] = al.from_json(json.dumps(rows))
+    assert e.versions.rules == ""
+    assert al.reopen_reasons(e, V1) == []
+    assert al.reopen_reasons(e, al.Versions(V1.data, "cs-0", "v4", "funding_rule=2")) == ["rules:  -> funding_rule=2"]
+
+
+def test_area_versions_carry_the_evaluation_rules() -> None:
+    v = al.area_versions(
+        ["k"], coverage={"k": "1:1"}, lags={}, seals={}, harness="h", space="v5", rules="funding_rule=2"
+    )
+    assert v.rules == "funding_rule=2"
+    assert al.area_versions(["k"], coverage={}, lags={}, seals={}, harness="h", space="v5").rules == ""
+
+
 def test_bad_ledger_files_are_refused() -> None:
     good = al.to_json([entry()])
     with pytest.raises(al.LedgerError):

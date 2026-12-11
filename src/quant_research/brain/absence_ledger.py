@@ -41,6 +41,10 @@ class Versions:
     data: Mapping[str, str]
     harness: str  # funnel power harness / calibration set version the power came from
     space: str  # search space version
+    # c3fix1 (ADR-080 addendum 2): the backtest evaluation rules the conclusion was judged under (the rule values of
+    # the experiment key, `backtest.run.evaluation_rules`, e.g. "funding_rule=2"); "" = judged before any recorded
+    # rule. A change reopens the entry like a data change.
+    rules: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +147,8 @@ def reopen_reasons(e: Entry, current: Versions) -> list[str]:
         out.append(f"harness: {e.versions.harness} -> {current.harness}")
     if current.space != e.versions.space:
         out.append(f"space: {e.versions.space} -> {current.space}")
+    if current.rules != e.versions.rules:  # c3fix1: a changed evaluation rule (e.g. funding_rule) reopens
+        out.append(f"rules: {e.versions.rules} -> {current.rules}")
     return out
 
 
@@ -154,10 +160,12 @@ def area_versions(
     seals: Mapping[str, int],
     harness: str,
     space: str,
+    rules: str = "",
 ) -> Versions:
     """The versions an area's conclusion holds for (ADR-072 decision 6, c3 to-do (1)): for every dataset the area
     reads, its research coverage (`count:max_fetched_ns`, `catalog.coverage`) with its lag-policy version and seal
-    epoch. A dataset without coverage is "none": its arrival is a data change too."""
+    epoch. A dataset without coverage is "none": its arrival is a data change too. `rules`: the backtest evaluation
+    rules (c3fix1, `backtest.run.evaluation_rules`; this module stays pure, so the caller passes them)."""
     return Versions(
         {
             ds: f"{coverage.get(ds, 'none')}|lag{lags.get(ds, 'none')}|seal{seals.get(ds, 'none')}"
@@ -165,6 +173,7 @@ def area_versions(
         },
         harness,
         space,
+        rules,
     )
 
 
@@ -296,7 +305,12 @@ def to_json(ledger: Sequence[Entry]) -> str:
     for e in ledger:
         d = asdict(e)
         d["recorded"] = e.recorded.isoformat()
-        d["versions"] = {"data": dict(e.versions.data), "harness": e.versions.harness, "space": e.versions.space}
+        d["versions"] = {
+            "data": dict(e.versions.data),
+            "harness": e.versions.harness,
+            "space": e.versions.space,
+            "rules": e.versions.rules,
+        }
         rows.append(d)
     return json.dumps(rows, ensure_ascii=False, indent=1, sort_keys=True)
 
@@ -359,7 +373,8 @@ def parse(raw: Mapping[str, object]) -> Entry:
         min_detectable_z=mdz,
         min_detectable_daily_sr=_num(raw, "min_detectable_daily_sr", optional=True),
         recorded=recorded,
-        versions=Versions(data_map, _str(vv, "harness"), _str(vv, "space")),
+        # an entry written before the rules field (c3fix1) has none: judged before any recorded rule
+        versions=Versions(data_map, _str(vv, "harness"), _str(vv, "space"), _str(vv, "rules") if "rules" in vv else ""),
         status=status,
         reopen_reason=_str(raw, "reopen_reason"),
         k_batches=_count(raw, "k_batches"),

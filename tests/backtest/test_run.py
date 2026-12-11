@@ -20,7 +20,14 @@ from quant_research.backtest.panel import (
     settlement_prices,
     settlements,
 )
-from quant_research.backtest.run import RunConfig, experiment_config, run_backtest, unblob
+from quant_research.backtest.run import (
+    FUNDING_RULE,
+    RunConfig,
+    evaluation_rules,
+    experiment_config,
+    run_backtest,
+    unblob,
+)
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
@@ -200,6 +207,18 @@ def test_a_real_panel_with_marks_keys_the_funding_rule_and_a_synthetic_one_does_
     assert real["funding_rule"] == 2
     assert "funding_rule" not in synthetic
     assert {k: v for k, v in real.items() if k != "funding_rule"} == synthetic
+
+
+def test_the_evaluation_rules_name_every_rule_value_of_a_real_panels_key(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """c3fix1: `evaluation_rules()` (the absence ledger's rule version) is built from the same values the experiment
+    key of a real panel carries, so the two cannot drift apart."""
+    catalog, _ = env
+    _, key = experiment_config(_spec(), panel, catalog, RunConfig(engine="event"))
+    rules = {k: v for k, v in key.items() if k.endswith("_rule")}
+    assert rules == {"funding_rule": FUNDING_RULE}
+    assert evaluation_rules() == ",".join(f"{k}={v}" for k, v in sorted(rules.items()))
 
 
 def test_a_run_records_settlements_in_and_applied(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:

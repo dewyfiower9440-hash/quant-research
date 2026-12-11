@@ -157,6 +157,34 @@ def test_each_area_carries_the_versions_of_the_datasets_its_cells_read() -> None
         assert v.data[datasets[1]].startswith("w1=10:1;w2=none|")
 
 
+def test_each_area_carries_the_evaluation_rules_the_campaign_judges_under() -> None:
+    """c3fix1 (ADR-080 addendum 2): the entries also hold for the backtest evaluation rules (funding_rule), so a
+    rule change reopens them; the tool's default is the backtest's own `evaluation_rules()`."""
+    from quant_research.backtest.run import evaluation_rules
+    from quant_research.search.campaign import Cell
+
+    versions_by_area = cast(Callable[..., dict[str, Any]], TOOL["versions_by_area"])
+    cells = [Cell("momentum", "1d", 100, "w1")]
+    got = versions_by_area(cells, {"w1": {}}, {}, {}, harness="h", space="v5")
+    assert got["momentum"].rules == evaluation_rules() == "funding_rule=2"
+    other = versions_by_area(cells, {"w1": {}}, {}, {}, harness="h", space="v5", rules="funding_rule=3")
+    assert other["momentum"].rules == "funding_rule=3"
+
+
+def test_every_ledger_versions_the_tools_build_name_the_evaluation_rules() -> None:
+    """The fallback `Versions(...)` of run_campaign and the pre-check's `area_versions(...)` pass `rules=`: an entry
+    written without them would read as judged before any rule."""
+    root = Path(__file__).resolve().parents[2] / "tools"
+    for name, func in (("run_campaign.py", "Versions"), ("precheck_ingredients.py", "area_versions")):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"))
+        calls = [
+            n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == func
+        ]
+        assert calls, f"{name}: no {func}(...) call"
+        for call in calls:
+            assert any(k.arg == "rules" for k in call.keywords) or len(call.args) >= 4, f"{name}:{call.lineno}"
+
+
 def test_the_tool_builds_its_campaign_config_in_one_place() -> None:
     """No path of the tool builds a CampaignConfig outside `campaign_config` (where the residual default lives)."""
     tree = ast.parse((Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py").read_text(encoding="utf-8"))
