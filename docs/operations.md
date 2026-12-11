@@ -460,7 +460,10 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - 새 플래그: `--space-version 5`, `--selection-sr`(기본 residual; c1·c2를 이어 돌릴 때는 `--selection-sr raw`), `--stage1-rule`, `--selection-rule`(f1b는 v5 + `--selection-sr raw`).
     - `measure_funnel_power.py`의 `--seed`는 이제 기본값이 없다. 시험 실행은 9를 쓰고, 등록 실행은 씨앗을 명시한다.
     - c3 기본값(A / B / C)은 H5에서 사용자가 정한다.
-    - **주의(리뷰 지적):** `tools/register_campaign_task.ps1`은 아직 `--selection-sr`와 c3 플래그를 넘기지 못하고 `-SpaceVersion`도 (2, 3)만 받는다. `qr-campaign`(Disabled, 2026-12-10 확인)을 c2로 다시 켜면 매 틱이 "resume with other settings"(exit 1)로 끝난다. c2를 다시 돌리려면 스크립트에 `--selection-sr raw`를 넣어야 하고, c3 예약은 c3 등록 때 스크립트를 고친다(이번 범위 밖).
+    - **(2026-12-10, task `fundfix` 8-c) 위 주의 해소:** `tools/register_campaign_task.ps1`이 `-SpaceVersion`(2, 3, 5), `-SelectionSr`(raw | residual; 빼면 v2·v3은 raw(c1·c2 이어 돌리기), v5는 거부: c3는 명시해야 한다, 리뷰 지적으로 2026-12-11 변경), `-Stage1Rule`(r0 | r1 | r2, 기본 r0), `-SelectionRule`(funnel | f1b, 기본 funnel)을 받아 넘긴다. f1b는 v5와 raw만 허용하고, 아니면 등록 때 거부한다. Pester는 `tests/powershell`에서 `-WhatIf`로 돈다. `qr-campaign`은 Disabled 그대로다(등록하지 않음). 참고로 기존 Pester 'refuses a space version that does not exist'는 한국어 로캘에서 오류 문구가 달라 main에서도 실패한다(기존 실패).
+    - **H5 결정 항목 추가(2026-12-10, task `fundfix`, ADR-080 후속):** 주식·ETF 토큰 무기한 선물(AAPL, NVDA, SPY, QQQ, SAMSUNG 등; 2026년 상장, 1h 펀딩, 같은 분 두 정산이 있는 상품군)을 c3 연구 유니버스에 넣을지 정한다.
+    - **재평가 정책(ADR-080 초안, 채택 전):** 펀딩 정산 결함(F-027)에 영향받은 백테스트 4,362건의 판정을 c3 등록 전에 재평가할지 정한다.
+    - **(해소됨, 위 fundfix 8-c 줄)** **주의(리뷰 지적):** `tools/register_campaign_task.ps1`은 아직 `--selection-sr`와 c3 플래그를 넘기지 못하고 `-SpaceVersion`도 (2, 3)만 받는다. `qr-campaign`(Disabled, 2026-12-10 확인)을 c2로 다시 켜면 매 틱이 "resume with other settings"(exit 1)로 끝난다. c2를 다시 돌리려면 스크립트에 `--selection-sr raw`를 넣어야 하고, c3 예약은 c3 등록 때 스크립트를 고친다(이번 범위 밖).
 - c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. `--min-s1-exposure`는 쓰지 않는다(S1 노출 스위치 미채택, ADR-070 보강 2026-12-07; 이 줄의 옛 값 0.05는 2026-12-07에 뺐다). `--harness-recovery`의 z 4 회수는 현행 검증기 규칙(C4(0.25))으로 다시 잰 값을 쓴다(ADR-070~078 정정 보강 1). 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
 
 ## 25. T5 재료 사전 점검 (2026-12-07, ADR-073 구현 메모, task `t5impl`)

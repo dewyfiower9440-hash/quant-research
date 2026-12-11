@@ -356,3 +356,25 @@
 - **잡지 못한 이유:** 벌크 펀딩은 QA 격자 없이 받는다(`tools/bulk_extras.py` grid `None`). gapscan은 실시간 1 Hz 원본만 본다.
 - **수정:** `bulk.extras.missing_settlements` / `interval_boundaries`와 `tools/funding_scan.py`(dry run 기본)를 추가했다. dry run 결과는 받은 달 안의 결측 112건이다. catalog 기록(`--write`)은 사용자 승인 뒤에 한다.
 - **영향:** 그 회차 펀딩 현금 흐름은 0이고, 특성은 as-of로 직전 값을 잇는다. t5-r1 영향 상한은 ΔSR 0.0005였다. c3 영향은 [미확인]이다. 벌크 재수집으로는 메울 수 없다.
+
+## F-027 (2026-11-22 ~ 2026-12-10, 백테스트, 발견 2026-12-10 c3prep 검증 후속; 수정 2026-12-10 fundfix, ADR-080) 밀리초가 붙은 펀딩 정산이 mark를 못 받아 현금 흐름에서 빠짐
+- **증상:** 레이크 펀딩 행의 46.0 %가 분 경계 밖에 있다. 실제 `settlements()`로 BTC·ETH·SOL·DOGE·XRP 2020~2026을 돌리면 정산의 45.8 %(36,155건 중 16,558건)가 mark null이었다.
+- **원인:**
+  - `backtest/panel.py` `settlements()`가 mark 1분봉을 `(symbol, event_ns)`의 정확한 일치로만 붙였다.
+  - 펀딩 `event_ns`는 Binance `calc_time`이라 정산 뒤 밀리초가 붙는다(예: `00:00:00.001`).
+  - mark가 null인 정산은 `market.py`가 버렸다.
+- **잡지 못한 이유:**
+  - 테스트(`tests/backtest/test_panel.py:110`)가 분 경계 정산만 넣었다.
+  - 합성 하네스는 정산에 mark를 붙이지 않아 펀딩 현금 흐름이 늘 0이다(`validator/null_pipeline.py:592`). 그래서 하네스로도 드러나지 않았다.
+- **수정:**
+  - mark를 정산이 속한 분의 시가로 붙인다(미래 분은 쓰지 않음).
+  - 같은 분 두 행은 둘 다 정산한다(원천 대조, 사용자 결정).
+  - 실험 키에 `funding_rule: 2`를 넣는다.
+  - 정산 수(in / applied)를 기록하고, 차이가 있으면 flag를 단다.
+  - 고친 뒤 같은 5종목에서 남은 미정산은 93건(0.26 %)이고, mark 1분봉이 없는 분이다.
+- **열린 것:** 같은 분 두 행 중 두 rate가 모두 0이 아닌 6건(MU 07, NVDA 09, QQQ 06, SAMSUNG 06, SAMSUNG 09, SPY 06)이 **실제 계좌에서 이중 정산됐는지는 [미확인]**이다. 계좌 income 이력이 필요하고 키는 쓰지 않는다.
+- **영향:**
+  - 2026-11-22 ~ 12-08 시작 백테스트 4,362건(S2 3,743, S3 593, reference 26)이 정산의 약 절반만 냈다.
+  - N은 불변이다. 검증기 제출은 0건이다.
+  - 재평가 정책 초안은 ADR-080에 있다(채택 전).
+  - 측정 문서는 `docs/measurements/2026-12-10-funding-settlement-join.md`다.

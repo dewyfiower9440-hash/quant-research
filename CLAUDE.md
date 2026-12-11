@@ -163,6 +163,14 @@ Stack: Python (uv)
   `bulk.extras.missing_settlements`; D0 basis `endTime` (F-024) and boot-aware locks (F-025, deploy = reinstall
   `qr-d0-env`); pre-check predictions into the calibration curve (`calibration_curve.points_of_precheck`,
   `brain_weekly_report.py --calibration-*`)
+- Funding settlement fix (fundfix, 2026-12-10, ADR-080, F-027; record `docs/measurements/2026-12-10-funding-settlement-join.md`):
+  `backtest/panel.py` `settlements` marks a settlement with the 1m mark open of ITS minute (Binance calc_time has
+  milliseconds; the old exact-time join left 46 % unpaid), two rows in one minute both settle; experiment key
+  `funding_rule: 2` (`backtest/run.py` `FUNDING_RULE`, only for panels whose settlements carry marks, so the synthetic
+  harness keys stay); every run records `funding_settlements_in` / `_applied` and real-data gaps flag
+  `funding_dropped` (never "not_modelled": that word makes a `missing_data` cause). The synthetic markets settle no
+  funding cash flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected; the
+  re-evaluation policy is a draft (user decision)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
@@ -250,3 +258,4 @@ Stack: Python (uv)
 - A plan approved in a session started in `C:/dev/auto/code` whose `## 변경 범위` lists relative paths has them resolved against that folder, so edits in another work tree (`C:/dev/auto/code-t5`) counted as out of scope and the turn stopped at the fifth file → write the scope as absolute paths of the work tree, one per bullet (a folder glob such as `.../tests/search/*.py` is accepted) (2026-12-07)
 - `runpy.run_path` returns a COPY of the tool's globals: setting `TOOL["CONSTANT"]` does not change what the tool's functions read → patch through the function (`monkeypatch.setitem(TOOL["main"].__globals__, ...)` after `assert isinstance(TOOL["main"], types.FunctionType)`) (2026-12-07)
 - pyright does not narrow `object` to a `Literal` in a `match` / `case "a" | "b"` → pick the typed value out of the registered tuple (`[t for t in TYPES if t == name]`) (2026-12-07)
+- Binance bulk funding `calc_time` carries milliseconds past the settlement (46 % of the lake's rows), and an exact `event_ns` join with 1m bars silently dropped those settlements (F-027) → join event data to bars on the floored minute and count rows in vs matched; test fixtures must include off-minute timestamps (2026-12-10)
