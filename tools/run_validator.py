@@ -51,7 +51,8 @@ def main() -> int:
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
     from quant_research.capture.run import git_sha, repo_root
     from quant_research.catalog.store import Catalog
-    from quant_research.catalog.universe_load import PIT_RULE
+    from quant_research.catalog.universe_load import PIT_RULE_V2, rule_rows, v2_membership
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
     from quant_research.config import load_settings
     from quant_research.data.access import PointInTime
     from quant_research.log import configure_logging
@@ -101,6 +102,18 @@ def main() -> int:
         print(json.dumps({"refused": f"another validator holds run/validator.lock: {e}"}))
         return 2
     catalog = Catalog.open(root / "meta" / "catalog.db")
+    # c3reg: the holdout universe is rule v2 (no non-crypto products). The run stops unless the catalog's v2 rows are
+    # exactly what today's v1 rows and the frozen list give (no fall-back to v1, no stale v2 after a v1 reload), so
+    # the logged sha names the rows used. Not stored in validator.db: no schema change, the rule hash is unchanged
+    have = sorted((iid, a, b) for iid, _, a, b in rule_rows(catalog, PIT_RULE_V2))
+    frozen = load_exclusions((repo_root() / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
+    if not have or have != v2_membership(catalog, frozen):
+        catalog.close()
+        lock.__exit__(None, None, None)
+        why = "has no" if not have else "holds stale"
+        print(json.dumps({"refused": f"catalog {why} {PIT_RULE_V2} rows: run tools/universe_v2.py load-catalog"}))
+        return 3
+    log.info("validator.universe", universe="v2", rule=PIT_RULE_V2, exclusions_sha256=EXCLUSIONS_SHA256, rows=len(have))
     store = ValidatorStore.open(root / "meta" / "validator.db")
     trials = ResearchStore.open(root / "meta" / "validator-trials.db")
     research_ro = open_readonly(root / "meta" / "research.db")
@@ -125,7 +138,7 @@ def main() -> int:
                 window,
                 PanelConfig(tf, latency_ns=latency_ns),
                 top_m=None,
-                rule=PIT_RULE,
+                rule=PIT_RULE_V2,
                 datasets=datasets,
             )
             if universe.missing:  # holdout-side information: the validator's log, not stdout (ack bits only)
@@ -155,7 +168,8 @@ def main() -> int:
         lock.__exit__(None, None, None)
     for o in outcomes:  # the ack bit only (null: no verdict); "error" requests are retried on the next run
         print(json.dumps({"request_id": o.request_id, "ack": o.passed, "retry": o.status == "error"}))
-    print(json.dumps({"processed": len(outcomes), "epoch": 2, "k": k, "used": used}))
+    summary = {"processed": len(outcomes), "epoch": 2, "k": k, "used": used}
+    print(json.dumps(summary | {"universe": "v2", "rule": PIT_RULE_V2, "exclusions_sha256": EXCLUSIONS_SHA256}))
     return 0
 
 

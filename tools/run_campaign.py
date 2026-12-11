@@ -157,6 +157,7 @@ def campaign_config(a: argparse.Namespace) -> Any:
         stage1_rule=a.stage1_rule,
         selection_sr=selection_sr,
         selection_rule=a.selection_rule,
+        universe=a.universe,
     )
 
 
@@ -228,6 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--selection-sr", choices=("raw", "residual"), default=None, help="default: residual (ADR-078)")
     ap.add_argument("--stage1-rule", choices=("r0", "r1", "r2"), default="r0", help="T1 stage-1 rule (ADR-067)")
     ap.add_argument("--selection-rule", choices=("funnel", "f1b"), default="funnel", help="ADR-079: f1b needs v5")
+    # c3reg: the universe rule (v2 = v1 without the non-crypto products); c1 / c2 resume on the v1 default
+    ap.add_argument("--universe", choices=("v1", "v2"), default="v1", help="pit_top100 rule version (c3: v2)")
     ap.add_argument("--s1-count", type=int, default=60)
     ap.add_argument("--top-k", type=int, default=5)
     ap.add_argument("--seed", type=int, default=0)
@@ -283,7 +286,7 @@ def main() -> int:
     from quant_research.capture.run import git_sha, repo_root
     from quant_research.catalog.coverage import research_coverage
     from quant_research.catalog.store import Catalog
-    from quant_research.catalog.universe_load import PIT_RULE
+    from quant_research.catalog.universe_load import UNIVERSE_RULES
     from quant_research.config import load_settings
     from quant_research.data.access import PointInTime
     from quant_research.errors import AppError
@@ -445,7 +448,7 @@ def main() -> int:
                     window,
                     PanelConfig(TIMEFRAME_S[cell.timeframe] * 10**9),
                     top_m=cell.top_m,
-                    rule=PIT_RULE,
+                    rule=UNIVERSE_RULES[config.universe],
                     datasets=datasets,
                 )
                 loaded[key] = split_window(universe.panel, window, rule=split_rule)

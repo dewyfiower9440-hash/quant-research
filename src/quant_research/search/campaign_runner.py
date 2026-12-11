@@ -102,6 +102,7 @@ SR_METRIC: dict[str, str] = {"raw": "sr_daily", "residual": "sr_residual_daily"}
 # ADR-079: "funnel" = S1 sample -> promotion -> S2 -> the best S2's S3 (every campaign before); "f1b" = the 1d rule
 # cells combine the top of their whole signal grid at the reference structure (`search.f1b`)
 SelectionRule = Literal["funnel", "f1b"]
+UniverseVersion = Literal["v1", "v2"]  # c3reg: rule pit_top100.v1 / .v2 (`catalog.universe_load.UNIVERSE_RULES`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,8 +141,13 @@ class CampaignConfig:
     n_cap: int | None = None
     family_budget: float | None = None
     selection_rule: SelectionRule = "funnel"  # ADR-079; the default is left out of `identity()`
+    # c3reg: the universe rule the panels are drawn from (v1 = `binance.um.pit_top100.v1`, v2 = without the
+    # non-crypto products, `catalog.universe_v2`); v1 is left out of `identity()`, so c1 / c2 resume on v1
+    universe: UniverseVersion = "v1"
 
     def __post_init__(self) -> None:
+        if self.universe not in ("v1", "v2"):
+            raise ValueError(f"universe must be 'v1' or 'v2', got {self.universe!r}")
         if not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0):
             raise ValueError(f"min_s1_exposure must be finite and >= 0, got {self.min_s1_exposure}")
         if self.n_cap is not None and self.n_cap < 1:
@@ -190,6 +196,8 @@ class CampaignConfig:
             out.pop("family_budget")
         if self.selection_rule == "funnel":
             out.pop("selection_rule")
+        if self.universe == "v1":
+            out.pop("universe")
         return out
 
 

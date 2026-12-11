@@ -28,6 +28,7 @@ _MULTIPLIER = {"1000000": 1e6, "100000": 1e5, "10000": 1e4, "1000": 1e3, "1M": 1
 PIT_RULE_V1 = "binance.um.pit_top100.v1"
 PIT_RULE_V2 = "binance.um.pit_top100.v2"  # v1 without the non-crypto products (`catalog.universe_v2`, c3reg)
 PIT_RULE = PIT_RULE_V1  # c1 / c2 and every tool that does not choose a rule stay on v1
+UNIVERSE_RULES = {"v1": PIT_RULE_V1, "v2": PIT_RULE_V2}  # `CampaignConfig.universe` -> rule version
 COLLECTOR_BINANCE_RULE = "binance.um.collector_top.v1"
 COLLECTOR_UPBIT_RULE = "upbit.collector_krw.v1"
 
@@ -150,8 +151,9 @@ def v2_membership(catalog: Catalog, exclusions: Sequence[Exclusion]) -> list[tup
     by_symbol: dict[str, list[Span]] = {}
     ids: dict[str, int] = {}
     for iid, symbol, start, end in rule_rows(catalog, PIT_RULE_V1):
+        if ids.setdefault(symbol, iid) != iid:  # a relisted symbol as a second instrument: spans would merge
+            raise CatalogError(f"{PIT_RULE_V1} holds {symbol} under two instruments ({ids[symbol]}, {iid})")
         by_symbol.setdefault(symbol, []).append((start, end))
-        ids[symbol] = iid
     kept = v2_spans(by_symbol, exclusions)
     return sorted((ids[s], a, b) for s, spans in kept.items() for a, b in spans)
 

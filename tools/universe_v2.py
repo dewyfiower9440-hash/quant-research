@@ -136,7 +136,8 @@ def cmd_load_catalog(a: argparse.Namespace) -> int:
             source.close()
         for row in monthly_counts(v1, v2, months):
             print(json.dumps(row))
-        summary = {"applied": False, "v1_rows": len(v1), "v2_rows": inserted, "exclusions_sha256": EXCLUSIONS_SHA256}
+        summary: dict[str, object] = {"applied": False, "v1_rows": len(v1), "v2_rows": len(v2)}
+        summary |= {"would_insert": inserted, "exclusions_sha256": EXCLUSIONS_SHA256}
         print(json.dumps(summary))
         return 0
     catalog = cal.open_for_registration(path)  # no migration before the backup

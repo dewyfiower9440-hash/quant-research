@@ -127,6 +127,50 @@ def test_a_version_5_campaign_gets_the_v3_round_groups() -> None:
     assert round_groups(families, 2) == preregistered_groups(families)
 
 
+def test_a_v2_campaign_refuses_to_resume_as_v1() -> None:
+    """c3reg: the universe rule is part of what defines the batches; a v2 campaign resumed without --universe v2
+    (or the reverse) is refused, and the identity names the rule only when it is not v1."""
+    from quant_research.search.campaign_runner import CampaignConfig
+
+    v2 = CampaignConfig(space_version=5, selection_sr="residual", universe="v2").identity()
+    v1 = CampaignConfig(space_version=5, selection_sr="residual").identity()
+    assert v2["universe"] == "v2" and "universe" not in v1
+    run: dict[str, object] = {"grid_mode": "cli", "grid": []}
+    assert not resumable(run | {"config": v2}, run | {"config": v1}, [])
+    assert not resumable(run | {"config": v1}, run | {"config": v2}, [])
+    assert resumable(run | {"config": v2}, run | {"config": v2}, [])
+
+
+def test_c2_settings_still_resume() -> None:
+    """c2's saved settings (state file `campaign-c2.json`): space v3, raw selection, the c2 budget; with the tool's
+    c2 flags (`--space-version 3 --selection-sr raw`, no --universe) its identity is still exactly that."""
+    campaign_config = cast(Callable[[argparse.Namespace], Any], TOOL["campaign_config"])
+    a = cast(Callable[[list[str]], argparse.Namespace], TOOL["build_parser"]().parse_args)(
+        ["--run-id", "c2", "--space-version", "3", "--selection-sr", "raw"]
+    )
+    saved = {
+        "seed": 0,
+        "s1_count": 60,
+        "top_k": 5,
+        "promote_rate": 0.05,
+        "s3_top": 1,
+        "s3_random_rate": 0.05,
+        "min_exposure": 0.05,
+        "space_version": 3,
+    }
+    assert campaign_config(a).identity() == saved
+
+
+def test_n_cap_counts_pooled_n_with_the_precheck_prior() -> None:
+    """ADR-072 decision 1 / c3reg: the cap compares the pooled N (earlier campaigns, the pre-check trials, this
+    batch's two), not the campaign's own trials: c1 + c2 466, pre-checks 26 -> the first c3 batch is at 494."""
+    from quant_research.search.campaign_runner import PRECHECK_PRIOR, pooled_n
+
+    prior = {"w1": 200, "w2": 266, PRECHECK_PRIOR: 26}
+    assert pooled_n([], prior) == 494
+    assert 957 - pooled_n([], prior) == 463  # what c3 may still spend under --n-cap 957
+
+
 def test_resuming_a_raw_campaign_without_the_flag_is_refused_with_the_hint() -> None:
     """c1 / c2 ran with the raw selection: resumed under the new default the identity differs, and the refusal says
     which flag resumes them."""

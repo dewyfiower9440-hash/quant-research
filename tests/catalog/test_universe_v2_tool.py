@@ -89,7 +89,8 @@ def test_load_catalog_dry_run_leaves_production_and_write_backs_up_first(
     monkeypatch.setitem(main.__globals__, "load_frozen", lambda: frozen)
     assert main(["load-catalog", "--catalog", str(db)]) == 0
     out = capsys.readouterr().out.strip().splitlines()
-    assert json.loads(out[-1])["applied"] is False and json.loads(out[-1])["v2_rows"] == 1
+    summary = json.loads(out[-1])
+    assert summary["applied"] is False and summary["v2_rows"] == 1 and summary["would_insert"] == 1
     feb = next(json.loads(r) for r in out if json.loads(r).get("month") == "2026-02")
     assert (feb["v1"], feb["v2"], feb["excluded"]) == (2, 1, 1)
     assert _rows(db, PIT_RULE_V2) == 0 and _rows(db, PIT_RULE_V1) == 2  # the dry run wrote nothing

@@ -88,7 +88,100 @@ def test_a_judging_run_hands_the_pinned_table_to_process_pending(
         seen.append(calibration)
         return []
 
+    _add_v2_row(root)
     monkeypatch.setattr(process, "process_pending", fake_pending)
     code, out = _run(monkeypatch, capsys, [])
     assert code == 0 and json.loads(out.splitlines()[-1])["processed"] == 0
     assert len(seen) == 1 and seen[0] is not None and seen[0].version_id == table.version_id
+
+
+def _add_v2_row(root: Path) -> None:
+    """A v1 universe and the v2 rows the frozen exclusion list derives from it (BTC: not excluded)."""
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import load_universe, load_universe_v2
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+
+    frozen = load_exclusions((TOOL.parents[1] / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
+    c = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        load_universe(c, [], {"BTCUSDT": [["2023-01", None]]}, [], [])
+        load_universe_v2(c, frozen)
+    finally:
+        c.close()
+
+
+def _ready(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from quant_research.catalog.bootstrap import bootstrap
+    from quant_research.catalog.store import Catalog
+    from quant_research.research.store import ResearchStore
+
+    _pin(root, monkeypatch)
+    c = Catalog.open(root / "meta" / "catalog.db")
+    bootstrap(c)
+    c.close()
+    ResearchStore.open(root / "meta" / "research.db").close()
+
+    def no_pending(*_a: object, store: ValidatorStore, rule: DecisionRule, **_k: object) -> list[process.Outcome]:
+        store.ensure_budget(process.EPOCH, rule.k, rule_hash=rule.hash())
+        return []
+
+    monkeypatch.setattr(process, "process_pending", no_pending)
+
+
+def test_validator_refuses_without_v2_rows(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """c3reg: the holdout universe is rule v2; without its rows the validator does not fall back to v1."""
+    _ready(root, monkeypatch)
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3
+    assert "has no binance.um.pit_top100.v2" in json.loads(out.splitlines()[-1])["refused"]
+    assert not (root / "meta" / "validator.db").exists()  # refused before the validator's own database
+    _add_v2_row(root)
+    code, _ = _run(monkeypatch, capsys, [])
+    assert code == 0  # the refusal released run/validator.lock
+
+
+def test_validator_refuses_stale_v2_rows_after_a_v1_reload(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A v1 reload (a new member) without reloading v2 leaves v2 behind: the validator stops instead of judging on
+    the smaller universe."""
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import load_universe
+
+    _ready(root, monkeypatch)
+    _add_v2_row(root)
+    c = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        load_universe(c, [], {"ETHUSDT": [["2024-01", None]]}, [], [])
+    finally:
+        c.close()
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "holds stale" in json.loads(out.splitlines()[-1])["refused"]
+
+
+def test_validator_logs_universe_and_exclusion_sha(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """User addition 1 (c3reg): every run names its universe and the frozen exclusion list, in the run summary and
+    as the structlog event `validator.universe` (stderr); the rule hash and validator.db are unchanged."""
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_SHA256
+
+    _ready(root, monkeypatch)
+    _add_v2_row(root)
+    monkeypatch.setattr("sys.argv", [str(TOOL)])
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(str(TOOL), run_name="__main__")
+    captured = capsys.readouterr()
+    summary = json.loads(captured.out.splitlines()[-1])
+    assert int(done.value.code or 0) == 0 and summary["universe"] == "v2"
+    assert summary["rule"] == "binance.um.pit_top100.v2" and summary["exclusions_sha256"] == EXCLUSIONS_SHA256
+    events = [json.loads(line) for line in captured.err.splitlines() if line.startswith("{")]
+    logged = [e for e in events if e.get("event") == "validator.universe"]
+    assert logged and logged[0]["universe"] == "v2" and logged[0]["rule"] == "binance.um.pit_top100.v2"
+    assert logged[0]["exclusions_sha256"] == EXCLUSIONS_SHA256
+
+
+def test_validator_rule_hash_unchanged() -> None:
+    assert DecisionRule().hash() == "cd87ba40a31843a377ddbf6f5e52a1e9328f82e0b83b42b24b04071bdecfce09"

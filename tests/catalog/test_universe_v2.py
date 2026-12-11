@@ -13,13 +13,14 @@ from pathlib import Path
 import pytest
 
 from quant_research.backtest.panel_store import top_m_by_month
-from quant_research.catalog.store import Catalog, CatalogError
+from quant_research.catalog.store import Catalog, CatalogError, Instrument
 from quant_research.catalog.universe_load import (
     PIT_RULE_V1,
     PIT_RULE_V2,
     load_universe,
     load_universe_v2,
     month_start_ns,
+    rule_rows,
 )
 from quant_research.catalog.universe_v2 import (
     EXCLUSIONS_FILE,
@@ -155,6 +156,37 @@ def test_load_universe_v2_inserts_cut_rows_and_leaves_v1(tmp_path: Path) -> None
         assert v1_after == v1_before
         with pytest.raises(CatalogError, match="v1 or the exclusion list changed"):
             load_universe_v2(catalog, V2_LIST[1:])  # another list (TSLA kept) is another rule version
+    finally:
+        catalog.close()
+
+
+def test_a_failure_mid_insert_leaves_no_v2_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = _catalog_with_v1(tmp_path)
+    calls: list[int] = []
+    real = Catalog.add_membership
+
+    def flaky(self: Catalog, instrument_id: int, rule_version: str, *, from_ns: int, to_ns: int | None) -> None:
+        calls.append(instrument_id)
+        if len(calls) == 2:
+            raise CatalogError("disk said no")
+        real(self, instrument_id, rule_version, from_ns=from_ns, to_ns=to_ns)
+
+    monkeypatch.setattr(Catalog, "add_membership", flaky)
+    try:
+        with pytest.raises(CatalogError, match="disk said no"):
+            load_universe_v2(catalog, V2_LIST)
+        assert rule_rows(catalog, PIT_RULE_V2) == []  # one transaction: the first insert was rolled back
+    finally:
+        catalog.close()
+
+
+def test_a_symbol_under_two_v1_instruments_is_refused(tmp_path: Path) -> None:
+    catalog = _catalog_with_v1(tmp_path)
+    try:
+        second = catalog.add_instrument(Instrument("binance", "BTCUSDT", "BTC", "USDT", "usdm_perp", onboard_ns=7))
+        catalog.add_membership(second, PIT_RULE_V1, from_ns=month_start_ns("2019-01"), to_ns=month_start_ns("2019-02"))
+        with pytest.raises(CatalogError, match="two instruments"):
+            load_universe_v2(catalog, V2_LIST)
     finally:
         catalog.close()
 
