@@ -118,6 +118,26 @@ def test_the_metrics_the_validator_reads_are_there_and_the_cost_caveat_is_flagge
     assert out.result is not None and len(out.result.equity) == m["days"]
 
 
+def test_a_combination_records_the_settlements_of_all_its_ingredients(
+    env: tuple[Catalog, TrialLedger], funded_panels: tuple[Panel, Panel]
+) -> None:
+    """ADR-080 recurrence check (review finding): the combination trial carries the summed settlement counts."""
+    catalog, ledger = env
+    sel, _ = funded_panels
+    a, b = ingredient(24), ingredient(48)
+    oa = run_backtest(a, sel, catalog, ledger, EVENT)
+    ob = run_backtest(b, sel, catalog, ledger, EVENT)
+    out = run_backtest(combination((a, b), EQUAL), sel, catalog, ledger, EVENT)
+    for key in ("funding_settlements_in", "funding_settlements_applied"):
+        assert out.metrics[key] == num(oa.metrics[key]) + num(ob.metrics[key])
+    # settlements on the panel (its marks are absent, so none is applied): a first-ingredient-only or max "sum"
+    # would fail here
+    assert num(oa.metrics["funding_settlements_in"]) > 0 and num(ob.metrics["funding_settlements_in"]) > 0
+    assert num(out.metrics["funding_settlements_in"]) > max(
+        num(oa.metrics["funding_settlements_in"]), num(ob.metrics["funding_settlements_in"])
+    )
+
+
 def test_an_ingredient_the_engine_refuses_refuses_the_combination(
     env: tuple[Catalog, TrialLedger], panels: tuple[Panel, Panel]
 ) -> None:

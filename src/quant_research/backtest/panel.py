@@ -133,11 +133,7 @@ def assemble(
         else:
             out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias(f"{prefix}close"))
     if funding is not None and funding.height:
-        rate = pl.col("last_funding_rate")
-        if "funding_interval_hours" in funding.columns:  # 8h-equivalent: 4 h and 8 h payers rank alike (B6 review)
-            rate = rate * 8.0 / pl.col("funding_interval_hours").cast(pl.Float64)
-        rates = funding.select("symbol", rate.alias("funding_rate"), "available_ns")
-        out = _asof(out, rates, "available_ns").drop("available_ns")
+        out = _asof(out, funding_feature(funding), "available_ns").drop("available_ns")
     else:
         out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias("funding_rate"))
     out = _join_metrics(out, metrics)
@@ -373,16 +369,61 @@ def membership_spans(pit: PointInTime, rule: str | None) -> pl.DataFrame | None:
     return members
 
 
+HOUR_NS = 60 * MINUTE_NS
+
+
+def funding_feature(funding: pl.DataFrame) -> pl.DataFrame:
+    """(symbol, funding_rate, available_ns): the 8h-equivalent rate of every settlement row, so 1 h, 4 h and 8 h
+    payers rank alike (B6 review). The rate accrued over the time since the symbol's previous settlement, capped at
+    the stated interval (c3prep H3-b option 2, user decision 2026-12-10): the first row after an interval change
+    (1 h -> 4 h after 2 h, 4 h -> 8 h after 4 h) is not shrunk by the new, longer interval. Times are compared by
+    the minute (calc_time carries milliseconds); the second row of a same-minute pair is measured from the previous
+    minute with a settlement. A first row, or a gap longer than the interval (a missing settlement), uses the
+    interval. Rows without `funding_interval_hours` keep the rate as it is."""
+    if "funding_interval_hours" not in funding.columns:
+        return funding.select("symbol", pl.col("last_funding_rate").alias("funding_rate"), "available_ns")
+    minute = pl.col("event_ns").cast(pl.Int64) // MINUTE_NS * MINUTE_NS
+    interval = pl.col("funding_interval_hours").cast(pl.Float64)
+    ordered = funding.with_columns(minute.alias("_minute")).sort(["symbol", "event_ns"])
+    previous = pl.col("_minute").shift(1).over("symbol")
+    ordered = ordered.with_columns(
+        pl.when(previous == pl.col("_minute")).then(None).otherwise(previous).alias("_prev")
+    ).with_columns(
+        # a same-minute row takes the earlier row's previous minute; the first row of a symbol stays null
+        pl.when(pl.col("_minute").shift(1).over("symbol") == pl.col("_minute"))
+        .then(pl.col("_prev").shift(1).over("symbol"))
+        .otherwise(pl.col("_prev"))
+        .alias("_prev")
+    )
+    observed = ((pl.col("_minute") - pl.col("_prev")).cast(pl.Float64) / HOUR_NS).fill_null(interval)
+    hours = pl.min_horizontal(observed, interval)
+    return ordered.select("symbol", (pl.col("last_funding_rate") * 8.0 / hours).alias("funding_rate"), "available_ns")
+
+
 def settlements(funding: pl.DataFrame | None, mark: pl.DataFrame | None) -> pl.DataFrame:
-    """Funding events with the mark price at settlement (the 1m mark open at that minute; §9)."""
+    """Funding events with the mark price at settlement: the open of the 1m mark bar of the settlement's minute (§9).
+    ADR-080 / F-027: Binance calc_time carries milliseconds past the settlement, so the bar is found by the minute
+    the settlement falls in (never a later minute: no look-ahead); a minute without a mark bar leaves the event
+    unmarked. Two rows inside one minute (the 2026 equity perps) are two settlements: the Binance monthly file and
+    REST /fapi/v1/fundingRate both list them as separate funding records, so both are paid (ADR-080)."""
     schema = {"symbol": pl.String, "event_ns": pl.Int64, "rate": pl.Float64, "mark": pl.Float64}
     if funding is None or not funding.height:
         return pl.DataFrame(schema=schema)
-    events = funding.select("symbol", pl.col("event_ns").cast(pl.Int64), pl.col("last_funding_rate").alias("rate"))
+    minute = (pl.col("event_ns") // MINUTE_NS * MINUTE_NS).alias("_minute")
+    events = funding.select(
+        "symbol", pl.col("event_ns").cast(pl.Int64), pl.col("last_funding_rate").alias("rate")
+    ).with_columns(minute)
     if mark is None or not mark.height:
-        return events.with_columns(pl.lit(None, dtype=pl.Float64).alias("mark"))
-    prices = mark.select("symbol", pl.col("event_ns").cast(pl.Int64), pl.col("open").alias("mark"))
-    return events.join(prices, on=["symbol", "event_ns"], how="left").sort(["symbol", "event_ns"])
+        return events.drop("_minute").with_columns(pl.lit(None, dtype=pl.Float64).alias("mark"))
+    prices = mark.select(
+        "symbol", pl.col("event_ns").cast(pl.Int64).alias("_minute"), pl.col("open").alias("mark")
+    ).unique(subset=["symbol", "_minute"], keep="first", maintain_order=True)
+    return (
+        events.join(prices, on=["symbol", "_minute"], how="left")
+        .drop("_minute")
+        .select("symbol", "event_ns", "rate", "mark")
+        .sort(["symbol", "event_ns"])
+    )
 
 
 def slice_panel(panel: Panel, first_decision_ns: int, last_decision_ns: int, *, warmup_ns: int = 0) -> Panel:

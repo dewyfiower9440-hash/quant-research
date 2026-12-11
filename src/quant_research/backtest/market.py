@@ -57,6 +57,10 @@ class Market:
     # None = the cost model's prior
     half_spread: F64 | None = None
     impact_k: F64 | None = None
+    # ADR-080 recurrence check: settlements of the panel's symbols inside the simulated intervals, and those of them
+    # that carry a rate and a mark (the ones the engines pay)
+    funding_input: int = 0
+    funding_applied: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,15 +244,20 @@ def prepare(
     fund = np.zeros(price.shape)
     events: dict[tuple[int, int], list[tuple[float, float]]] = {}
     funding_known = funding_events.height > 0
+    funding_input = funding_applied = 0
     if fidelity == "L1" and funding_known:
         starts = np.array(decisions, dtype=np.int64) + config_latency_ns
         col = {s: i for i, s in enumerate(symbols)}
         for sym, event_ns, rate, mark in funding_events.select("symbol", "event_ns", "rate", "mark").iter_rows():
-            if sym not in col or rate is None or mark is None:
+            if sym not in col:
                 continue
             t = int(np.searchsorted(starts, int(event_ns), side="right")) - 1
             if t < 0 or t >= len(decisions) - 1:
                 continue  # before the first or after the last interval
+            funding_input += 1
+            if rate is None or mark is None:
+                continue  # unpaid: counted by the recurrence check (ADR-080)
+            funding_applied += 1
             i = col[sym]
             events.setdefault((t, i), []).append((float(rate), float(mark)))
             if not np.isnan(price[t, i]):
@@ -277,6 +286,8 @@ def prepare(
         funding_known=funding_known,
         half_spread=half_spread,
         impact_k=impact_k,
+        funding_input=funding_input,
+        funding_applied=funding_applied,
     )
     return market, Targets(weight=weight, desire=desire)
 

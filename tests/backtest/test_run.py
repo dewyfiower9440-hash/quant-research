@@ -19,7 +19,7 @@ from quant_research.backtest.panel import (
     select_top_liquidity,
     settlements,
 )
-from quant_research.backtest.run import RunConfig, run_backtest, unblob
+from quant_research.backtest.run import RunConfig, experiment_config, run_backtest, unblob
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
@@ -164,6 +164,79 @@ def test_every_evaluation_is_one_trial_with_its_configuration(panel: Panel, env:
     assert isinstance(out.metrics["costs"], float) and out.metrics["costs"] > 0
     row = ledger.store.conn.execute("select fidelity, data_version, length(pnl_daily) > 0 from backtest_run").fetchone()
     assert row[0] == "L1" and len(row[1]) == 64 and row[2] == 1
+
+
+def _with_millis(panel: Panel, ms: int) -> Panel:
+    """The same settlements stamped like Binance calc_time: some milliseconds past the settlement minute."""
+    raw = panel.funding.select("symbol", (pl.col("event_ns") + ms * 10**6).alias("event_ns"), "rate")
+    funding = raw.rename({"rate": "last_funding_rate"})
+    minutes = pl.concat([_minutes(s, k) for k, s in enumerate(["AAA", "BBB", "CCC"])])
+    return Panel(panel.frame, settlements(funding, minutes), panel.files, panel.config)
+
+
+def test_settlements_with_milliseconds_are_paid_by_both_engines(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """F-027: a settlement at hh:00:00.007 pays exactly what the same settlement at hh:00:00.000 pays."""
+    catalog, ledger = env
+    stamped = _with_millis(panel, 7)
+    for engine in ("event", "vector"):
+        exact = run_backtest(_spec(), panel, catalog, ledger, RunConfig(engine=engine))
+        late = run_backtest(_spec(), stamped, catalog, ledger, RunConfig(engine=engine))
+        assert exact.metrics["funding"] != 0.0
+        assert late.metrics["funding"] == pytest.approx(exact.metrics["funding"], rel=1e-12)
+
+
+def test_a_real_panel_with_marks_keys_the_funding_rule_and_a_synthetic_one_does_not(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """ADR-080: results before and after the settlement fix never share an experiment key; a panel without marks
+    (the synthetic harness markets) keeps the key it always had."""
+    catalog, _ = env
+    _, real = experiment_config(_spec(), panel, catalog, RunConfig(engine="event"))
+    raw = panel.funding.select("symbol", "event_ns", pl.col("rate").alias("last_funding_rate"))
+    unmarked = Panel(panel.frame, settlements(raw, None), panel.files, panel.config)
+    _, synthetic = experiment_config(_spec(), unmarked, catalog, RunConfig(engine="event"))
+    assert real["funding_rule"] == 2
+    assert "funding_rule" not in synthetic
+    assert {k: v for k, v in real.items() if k != "funding_rule"} == synthetic
+
+
+def test_a_run_records_settlements_in_and_applied(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """ADR-080 recurrence check: every run says how many settlements of its window reached the P&L."""
+    catalog, ledger = env
+    out = run_backtest(_spec(), _with_millis(panel, 7), catalog, ledger, RunConfig(engine="event"))
+    n = out.metrics["funding_settlements_in"]
+    assert isinstance(n, int) and n > 0
+    assert out.metrics["funding_settlements_applied"] == n
+    assert not any("funding_dropped" in str(f) for f in cast(list[object], out.metrics["flags"]))
+
+
+def test_a_dropped_settlement_is_flagged_on_the_trial(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    catalog, ledger = env
+    first = int(panel.funding["event_ns"].sort()[5])  # a settlement inside the window
+    holed = Panel(
+        panel.frame,
+        panel.funding.with_columns(
+            pl.when(pl.col("event_ns") == first).then(None).otherwise(pl.col("mark")).alias("mark")
+        ),
+        panel.files,
+        panel.config,
+    )
+    out = run_backtest(_spec(), holed, catalog, ledger, RunConfig(engine="event"))
+    n_in, applied = out.metrics["funding_settlements_in"], out.metrics["funding_settlements_applied"]
+    assert isinstance(n_in, int) and isinstance(applied, int) and n_in - applied == 3  # one per symbol
+    flags = [str(f) for f in cast(list[object], out.metrics["flags"])]
+    assert any(f.startswith(f"funding_dropped: 3 of {n_in} settlements") for f in flags)
+    assert not any("not_modelled" in f for f in flags)  # a dropped settlement is not a missing_data cause
+
+
+def test_a_panel_without_marks_gets_counts_but_no_new_flag(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """The synthetic harness markets (settlements without marks) keep their flags: their causes must not move."""
+    catalog, ledger = env
+    raw = panel.funding.select("symbol", "event_ns", pl.col("rate").alias("last_funding_rate"))
+    unmarked = Panel(panel.frame, settlements(raw, None), panel.files, panel.config)
+    out = run_backtest(_spec(), unmarked, catalog, ledger, RunConfig(engine="event"))
+    assert out.metrics["funding_settlements_applied"] == 0
+    assert out.metrics["flags"] == []
 
 
 def test_refusals_are_trials_with_reasons(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:

@@ -195,7 +195,18 @@ def experiment_config(
         "symbols": sorted(set(frame["symbol"].to_list())),
         "evaluate_from_ns": panel.evaluate_from_ns,
     }
+    if marked_settlements(panel):  # ADR-080: settled by minute; a panel without marks keeps its old key
+        run_config["funding_rule"] = FUNDING_RULE
     return h, run_config
+
+
+FUNDING_RULE = 2  # ADR-080: settlement marks by the settlement's minute (1 = the exact-time join, F-027)
+
+
+def marked_settlements(panel: Panel) -> bool:
+    """Whether any funding settlement of the panel carries a mark (real data; the synthetic markets have none)."""
+    funding = panel.funding
+    return funding.height > 0 and "mark" in funding.columns and funding["mark"].is_not_null().any()
 
 
 def _evaluate(
@@ -253,6 +264,9 @@ class Simulation:
     targets: Targets
     frame: pl.DataFrame  # the panel rows of the spec's universe
     funding_known: bool
+    funding_input: int = 0  # ADR-080: settlements inside the simulated intervals / the ones paid
+    funding_applied: int = 0
+    funding_marked: bool = False  # the panel's settlements carry marks (real data; the synthetic markets do not)
 
 
 def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
@@ -313,7 +327,16 @@ def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
         targets = Targets(targets.weight[start:], targets.desire[start:])
         if abs(float(res.equity[0]) - config.capital) > 1e-6:
             raise RuntimeError(f"equity moved during warm-up ({float(res.equity[0])} != {config.capital})")
-    return Simulation(res, decisions, targets, frame, market.funding_known)
+    return Simulation(
+        res,
+        decisions,
+        targets,
+        frame,
+        market.funding_known,
+        funding_input=market.funding_input,
+        funding_applied=market.funding_applied,
+        funding_marked=marked_settlements(panel),
+    )
 
 
 def _metrics(spec: StrategySpec, sim: Simulation, config: RunConfig) -> dict[str, object]:
@@ -325,6 +348,11 @@ def _metrics(spec: StrategySpec, sim: Simulation, config: RunConfig) -> dict[str
         flags.append("funding_not_modelled: no funding data loaded (OPS-003/006)")
     if config.fidelity == "L0":
         flags.append("L0: close fills without costs, research upper bound only")
+    metrics["funding_settlements_in"] = sim.funding_input
+    metrics["funding_settlements_applied"] = sim.funding_applied
+    dropped = sim.funding_input - sim.funding_applied
+    if sim.funding_marked and dropped:  # ADR-080; worded without "not_modelled" (no missing_data cause)
+        flags.append(f"funding_dropped: {dropped} of {sim.funding_input} settlements had no mark or rate")
     flags += sim.res.notes
     metrics["flags"] = flags
     return metrics
@@ -393,6 +421,8 @@ def _evaluate_combination(
     combined = combine_parts(parts, spec.combiner, config.capital)
     metrics = combined.metrics
     metrics["flags"] = flags
+    for key in ("funding_settlements_in", "funding_settlements_applied"):  # ADR-080: every ingredient's settlements
+        metrics[key] = sum(cast(int, p.metrics.get(key, 0)) for p in parts)
     frame = select_top_liquidity(panel.frame, spec.universe.n)
     eligible = "selected" if "selected" in frame.columns else "member"
     resid, beta = residual_series(combined.daily, benchmark_daily(frame, decisions, eligible))

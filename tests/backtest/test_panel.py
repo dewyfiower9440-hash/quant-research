@@ -12,6 +12,7 @@ from quant_research.backtest.panel import (
     assemble,
     bars,
     decision_grid,
+    funding_feature,
     load_panel,
     select_top_liquidity,
     settlements,
@@ -113,6 +114,69 @@ def test_settlements_carry_the_mark_open_at_the_funding_minute() -> None:
     assert events.rows() == [("A", T0 + 2 * M, 0.0001, 102.0)]
 
 
+MS = 10**6
+
+
+def test_a_settlement_with_milliseconds_gets_the_mark_open_of_its_minute() -> None:
+    """F-027: Binance calc_time carries milliseconds past the settlement; an exact-time join left it unmarked."""
+    funding = pl.DataFrame({"symbol": ["A"], "event_ns": [T0 + 2 * M + 7 * MS], "last_funding_rate": [0.0001]})
+    events = settlements(funding, minutes("A", 5))
+    assert events.rows() == [("A", T0 + 2 * M + 7 * MS, 0.0001, 102.0)]
+
+
+def test_a_settlement_on_the_minute_keeps_its_mark() -> None:
+    funding = pl.DataFrame({"symbol": ["A", "A"], "event_ns": [T0, T0 + 3 * M], "last_funding_rate": [0.1, 0.2]})
+    assert settlements(funding, minutes("A", 5))["mark"].to_list() == [100.0, 103.0]
+
+
+def test_a_settlement_without_a_mark_in_its_minute_stays_unmarked() -> None:
+    funding = pl.DataFrame({"symbol": ["A"], "event_ns": [T0 + 2 * M + 1 * MS], "last_funding_rate": [0.0001]})
+    events = settlements(funding, minutes("A", 5, skip=(2,)))
+    assert events.rows() == [("A", T0 + 2 * M + 1 * MS, 0.0001, None)]
+
+
+def test_a_settlement_never_takes_a_mark_from_a_later_minute() -> None:
+    """The settlement's own minute is missing and the next minute exists: no look-ahead to that later open."""
+    funding = pl.DataFrame({"symbol": ["A"], "event_ns": [T0 + 2 * M + 999 * MS], "last_funding_rate": [0.0001]})
+    events = settlements(funding, minutes("A", 5, skip=(2,)))
+    assert events["mark"].to_list() == [None]
+    late = settlements(funding, minutes("A", 5))  # with its minute present: that minute's open, not minute 3's
+    assert late["mark"].to_list() == [102.0]
+
+
+def test_two_rows_in_one_minute_are_both_settled_on_that_minutes_mark() -> None:
+    """ADR-080: two funding rows inside one minute (the 2026 equity perps) are two settlements in the Binance
+    monthly file and in REST /fapi/v1/fundingRate; both are paid, each at the mark of that minute."""
+    funding = pl.DataFrame(
+        {
+            "symbol": ["A", "A"],
+            "event_ns": [T0 + 2 * M + 1 * MS, T0 + 2 * M + 1001 * MS],
+            "last_funding_rate": [0.0002, -0.0009],
+        }
+    )
+    events = settlements(funding, minutes("A", 5))
+    assert events.rows() == [("A", T0 + 2 * M + 1 * MS, 0.0002, 102.0), ("A", T0 + 2 * M + 1001 * MS, -0.0009, 102.0)]
+
+
+def test_rows_in_different_minutes_are_all_settled() -> None:
+    funding = pl.DataFrame(
+        {
+            "symbol": ["A", "A", "B"],
+            "event_ns": [T0 + 1 * M + 5 * MS, T0 + 2 * M + 5 * MS, T0 + 2 * M + 5 * MS],
+            "last_funding_rate": [0.1, 0.2, 0.3],
+        }
+    )
+    mark = pl.concat([minutes("A", 5), minutes("B", 5)])
+    events = settlements(funding, mark)
+    assert events.select("symbol", "rate", "mark").rows() == [("A", 0.1, 101.0), ("A", 0.2, 102.0), ("B", 0.3, 102.0)]
+
+
+def test_a_duplicated_mark_minute_does_not_duplicate_the_settlement() -> None:
+    funding = pl.DataFrame({"symbol": ["A"], "event_ns": [T0 + 2 * M + 3 * MS], "last_funding_rate": [0.0001]})
+    mark = pl.concat([minutes("A", 5), minutes("A", 5)])
+    assert settlements(funding, mark).height == 1
+
+
 def _write(root: Path, dataset: str, frame: pl.DataFrame, symbol: str) -> None:
     write_frame(
         frame.drop("available_ns", "symbol"),
@@ -199,6 +263,54 @@ def test_the_funding_feature_is_an_8h_equivalent_rate_while_settlements_keep_the
     last = frame.filter(pl.col("decision_ns") == frame["decision_ns"].max()).sort("symbol")
     assert last["funding_rate"].to_list() == pytest.approx([0.0002, 0.0001])  # A pays every 4 h: twice per 8 h
     assert settlements(funding, None)["rate"].to_list() == pytest.approx([0.0001, 0.0001])
+
+
+H = 60 * M
+
+
+def _feature(rows: list[tuple[int, int, float]]) -> list[float]:
+    """funding_feature of one symbol's (event_ns, interval_hours, rate) rows, in row order."""
+    funding = pl.DataFrame(
+        {
+            "symbol": ["A"] * len(rows),
+            "event_ns": [r[0] for r in rows],
+            "funding_interval_hours": [r[1] for r in rows],
+            "last_funding_rate": [r[2] for r in rows],
+            "available_ns": [r[0] + M for r in rows],
+        }
+    )
+    return funding_feature(funding)["funding_rate"].to_list()
+
+
+def test_a_one_to_four_hour_boundary_row_is_converted_by_its_observed_interval() -> None:
+    """c3prep H3-b option 2 (user decision 2026-12-10): the first 4 h row after 1 h rows accrued over the 2 h since
+    the last settlement, not 4 h; its 8h-equivalent is rate * 8 / 2."""
+    got = _feature([(T0, 1, 0.0001), (T0 + H, 1, 0.0001), (T0 + 3 * H, 4, 0.0001), (T0 + 7 * H, 4, 0.0001)])
+    assert got == pytest.approx([0.0008, 0.0008, 0.0004, 0.0002])
+
+
+def test_a_four_to_eight_hour_boundary_row_is_converted_by_its_observed_interval() -> None:
+    got = _feature([(T0, 4, 0.0001), (T0 + 4 * H, 4, 0.0001), (T0 + 8 * H, 8, 0.0001), (T0 + 16 * H, 8, 0.0001)])
+    assert got == pytest.approx([0.0002, 0.0002, 0.0002, 0.0001])
+
+
+def test_the_first_row_and_a_gap_after_a_missing_settlement_use_the_stated_interval() -> None:
+    """No previous settlement, or more time than the interval (a missing settlement): the interval is the cap."""
+    got = _feature([(T0, 4, 0.0001), (T0 + 12 * H, 4, 0.0001)])
+    assert got == pytest.approx([0.0002, 0.0002])
+
+
+def test_the_observed_interval_is_measured_in_minutes_and_skips_a_same_minute_row() -> None:
+    """calc_time milliseconds do not shorten the interval; the second row of a same-minute pair is measured from
+    the previous minute that had a settlement (both rows are settlements of the same hour, ADR-080)."""
+    got = _feature([(T0 + 1 * MS, 1, 0.0001), (T0 + H + 2 * MS, 1, 0.0), (T0 + H + 1001 * MS, 1, -0.0009)])
+    assert got == pytest.approx([0.0008, 0.0, -0.0072])
+
+
+def test_a_constant_eight_hour_series_is_unchanged() -> None:
+    """The synthetic markets (8 h every 8 h) keep their feature values."""
+    got = _feature([(T0 + k * 8 * H, 8, 0.0001 * (k + 1)) for k in range(4)])
+    assert got == pytest.approx([0.0001, 0.0002, 0.0003, 0.0004])
 
 
 def _metrics(symbol: str, rows: list[tuple[int, float, float, float, int]]) -> pl.DataFrame:
