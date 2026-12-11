@@ -1075,3 +1075,10 @@
 - **영역 근거**: `tools/precheck_ingredients.py` `area_states`.
 - **상태**: 작업 트리 `C:\dev\auto\code-c3fix2`(브랜치 `c3fix2`)에서 게이트 통과 뒤 멈춘다. main 병합은 t5-r1b가 끝나고 사용자가 지시한 뒤에 한다.
 - **t5-r1b 결과(2026-12-11)**: t5-r1 결론이 유지됐다. 자격 있는 재료 0개, 조합 없음, N 479 → 492. 펀딩 캐리 일 SR이 w1 +0.020, w2 +0.027 올랐지만 0 이하다(`docs/measurements/2026-12-11-t5-r1b-verdict.md`, ADR-080 보강 3).
+
+## c3reg (2026-12-11): c3 등록 준비 — F1b 판정 기록, 유니버스 v2, c3 옵션 전달, H4·H6·H7 (계획 `docs/plans/2026-12-11-c3reg.md`)
+- **F1b 확인 측정 판정: 아니오.**
+  - 관문 (a): bootstrap 귀무에서 팔 B R1이 6/888로 기준 ≤ 3을 넘었다.
+  - 관문 (b): 충족. 통과 A 14 / B 72, 이득 +0.2248.
+  - 기록: `docs/measurements/2026-12-11-f1b-confirm-verdict.md`, ADR-079 보강 2.
+  - c3 기본값은 A(funnel + r0 + residual)다(사용자 결정 2026-12-11).
