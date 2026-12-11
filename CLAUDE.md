@@ -165,12 +165,17 @@ Stack: Python (uv)
   `brain_weekly_report.py --calibration-*`)
 - Funding settlement fix (fundfix, 2026-12-10, ADR-080, F-027; record `docs/measurements/2026-12-10-funding-settlement-join.md`):
   `backtest/panel.py` `settlements` marks a settlement with the 1m mark open of ITS minute (Binance calc_time has
-  milliseconds; the old exact-time join left 46 % unpaid), two rows in one minute both settle; experiment key
-  `funding_rule: 2` (`backtest/run.py` `FUNDING_RULE`, only for panels whose settlements carry marks, so the synthetic
-  harness keys stay); every run records `funding_settlements_in` / `_applied` and real-data gaps flag
-  `funding_dropped` (never "not_modelled": that word makes a `missing_data` cause). The synthetic markets settle no
-  funding cash flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected; the
-  re-evaluation policy is a draft (user decision)
+  milliseconds; the old exact-time join left 46 % unpaid), two rows in one minute both settle. Real panels use
+  `settlement_prices` (addendum 1, 2026-12-11): the minute's mark open, else index open (`load_panel` reads the index
+  files only for such a symbol, but a funded symbol's index files are always in its data version and in the panel
+  store's shard key: `price_datasets`), else futures open, never another minute; `price_source` per settlement and
+  `funding_price_mark` / `_index` / `_last` per trial. Experiment key `funding_rule: 2` (`backtest/run.py`
+  `FUNDING_RULE`) for real panels (`real_settlements` = settlements with a source column; the synthetic markets use
+  `settlements` without one, so the harness keys stay; S1 keys never get it: S1 has no funding cash flow); every run
+  records `funding_settlements_in` / `_applied` and real-data gaps flag `funding_dropped` (also "all n settlements
+  unpaid"; never "not_modelled": that word makes a `missing_data` cause). The synthetic markets settle no funding cash
+  flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected; the re-evaluation scope is
+  fixed (every judged real-data result, new trials, no picking), its order and timing are a user decision
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

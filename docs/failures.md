@@ -372,9 +372,17 @@
   - 실험 키에 `funding_rule: 2`를 넣는다.
   - 정산 수(in / applied)를 기록하고, 차이가 있으면 flag를 단다.
   - 고친 뒤 같은 5종목에서 남은 미정산은 93건(0.26 %)이고, mark 1분봉이 없는 분이다.
+  - 보강(2026-12-11, ADR-080 보강 1): 그런 정산은 같은 분의 index 시가, 그다음 선물 시가로 정산한다. 다른 분의 값은 쓰지 않는다. 정산마다 가격 출처를 남기고 trial 지표에 출처별 건수를 둔다. 세 가격이 모두 없을 때만 `funding_dropped`다.
+  - 리뷰 지적(2026-12-11): 가격 레이크가 통째로 없는 실데이터 패널은 하나도 지급하지 않으면서 표시가 없었다. 이제 실데이터 판정을 출처 열로 하므로, 그런 패널에도 키와 `funding_dropped: all n settlements unpaid ...`가 붙는다.
 - **열린 것:** 같은 분 두 행 중 두 rate가 모두 0이 아닌 6건(MU 07, NVDA 09, QQQ 06, SAMSUNG 06, SAMSUNG 09, SPY 06)이 **실제 계좌에서 이중 정산됐는지는 [미확인]**이다. 계좌 income 이력이 필요하고 키는 쓰지 않는다.
 - **영향:**
   - 2026-11-22 ~ 12-08 시작 백테스트 4,362건(S2 3,743, S3 593, reference 26)이 정산의 약 절반만 냈다.
   - N은 불변이다. 검증기 제출은 0건이다.
-  - 재평가 정책 초안은 ADR-080에 있다(채택 전).
+  - 재평가 정책은 ADR-080에 있다. 범위는 보강 1의 결정 4로 확정됐고(2026-12-11), 순서와 시점은 사용자 결정이다.
   - 측정 문서는 `docs/measurements/2026-12-10-funding-settlement-join.md`다.
+
+## F-028 (2026-11-24 ~ , PowerShell 테스트, 기존 문제; 기록 2026-12-11 fundfix) Pester 1건이 한국어 Windows에서 영어 오류 문구를 기대해 실패
+- **증상:** `tests/powershell/RegisterTasks.Tests.ps1`의 'refuses a space version that does not exist'가 실패한다. 스크립트는 기대대로 거부한다(exit ≠ 0). 그러나 출력이 한국어("... ValidateSet 특성의 ... 집합에 속하지 않습니다")라서, 영어 문구 `does not belong to the set "2,3,5"`와 맞지 않는다.
+- **원인:** 단언이 PowerShell 오류 메시지의 영어 문구에 묶여 있다(`db7b285`, 2026-11-24부터). 이 PC는 한국어 Windows(PowerShell 5.1)다.
+- **영향:** 게이트와 CI 밖이다(Pester는 게이트에 없음). main에서도 같은 1건이 실패한다. 다른 42건은 통과한다(2026-12-11).
+- **조치:** 기록만 한다(사용자 결정 2026-12-11). 고친다면 문구 대신 `FullyQualifiedErrorId`(`ParameterArgumentValidationError`)나 집합 값 "2,3,5"만 확인한다.

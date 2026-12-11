@@ -40,12 +40,14 @@ The 93 settlements still unmarked after the fix fall in minutes where the mark 1
 - The mark of a settlement is the open of the 1m mark bar of the minute the settlement falls in
   (`event_ns // 60 s * 60 s`).
 - That open is at or before the settlement, so there is no look-ahead. A later minute is never used.
-- A minute without a mark bar leaves the settlement unpaid, and the run counts it (section 6).
-- The experiment key gains `funding_rule: 2` when the panel's settlements carry marks. S1 is the exception: S1's
-  own experiment key (`search/s1_stage.py`, from `s1_config`, plus data version, window and fold) has no
-  `funding_rule`, so a resumed campaign may reuse S1 results computed with the old funding feature. Whether to add the rule
-  there is a user decision (ADR-080 decision 3). Panels without marks keep
-  their key; these are the synthetic harness markets.
+- A minute without a mark bar: first left unpaid and counted. Addendum 1 (2026-12-11, ADR-080) prices it by the same
+  minute's index open, then the same minute's futures open, never another minute; only a minute with none of the
+  three stays unpaid (section 6). Each settlement names its source (`price_source`).
+- The experiment key gains `funding_rule: 2` on real panels (settlements with a source column). S1 is the exception:
+  S1's own experiment key (`search/s1_stage.py`, from `s1_config`, plus data version, window and fold) has no
+  `funding_rule`. It stays so (ADR-080 addendum 1, decision 2): the S1 label has no funding cash flow
+  (`search/s1.py:12`, `:277-278`); a resumed campaign may still reuse S1 results computed with the old funding
+  feature, which the re-evaluation scope covers. The synthetic harness markets keep their key.
 
 ## 4. Two rows inside one minute (18 pairs)
 
@@ -99,7 +101,10 @@ changed.
 
 - Every backtest (a t5 combination: the sum over its ingredients) records `funding_settlements_in` (settlements of the panel's symbols inside the simulated
   intervals) and `funding_settlements_applied` (those with a rate and a mark).
-- A real-data run with a difference gets the flag `funding_dropped: k of n settlements had no mark or rate`.
+- Real-data runs also record `funding_price_mark` / `_index` / `_last` (addendum 1).
+- A real-data run with a difference gets the flag `funding_dropped: k of n settlements had no mark, index or last
+  price in their minute, or no rate`; one that paid none of them gets `funding_dropped: all n settlements unpaid
+  (...): check the panel's price lake files` (review finding, 2026-12-11).
 - The flag is worded without `not_modelled`: `director/failures.py` turns that word into a `missing_data` cause.
 - Panels without marks (the synthetic markets) get the counts but no new flag, so harness causes do not move.
 

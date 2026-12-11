@@ -1751,22 +1751,21 @@
   - 레이크 펀딩 행의 46.0 %가 분 경계 밖이다. BTC·ETH·SOL·DOGE·XRP 2020~2026 정산의 45.8 %(36,155건 중 16,558건)가 현금 흐름에서 빠졌다.
 - **결정 1 (mark).** 정산의 mark는 정산이 속한 분(`event_ns // 60 s * 60 s`)의 mark 1분봉 시가다.
   - 그 시가는 정산 시각 이전의 가격이고, 더 늦은 분은 쓰지 않는다(미래 정보 없음, 테스트로 고정).
-  - 그 분의 mark가 없으면 정산하지 않고 센다(결정 4). 같은 5종목에서 남은 것은 93건(0.26 %)이고, 모두 mark 1분봉 자체가 없는 분이다.
-  - 직전 N분의 as-of로 메울지는 열린 결정이다.
+  - 그 분의 mark가 없을 때: 처음에는 정산하지 않고 셌다(같은 5종목에서 93건, 0.26 %, 모두 mark 1분봉 자체가 없는 분). **보강 1(2026-12-11)이 대체 가격 순서를 정해 이것을 대신한다.**
 - **결정 2 (같은 분 두 행, 사용자 결정 2026-12-10).** 한 분 안의 두 펀딩 행은 **둘 다 정산**한다.
   - 근거는 원천이다(결과를 보고 고르지 않았다). 18건 모두 Binance 월 파일(sha256이 `.CHECKSUM`과 일치)과 REST `/fapi/v1/fundingRate`가 두 행을 별개의 펀딩 기록으로 낸다.
   - 18건은 모두 2026-06~10의 주식·ETF 토큰 무기한 선물(1h 주기)이다. 12건은 앞 행 rate가 0.0이고, **6건(MU 07, NVDA 09, QQQ 06, SAMSUNG 06, SAMSUNG 09, SPY 06)은 두 rate가 모두 0이 아니다.**
   - 이 6건이 실제 계좌에서 두 번 정산됐는지는 [미확인]이다. 확인하려면 계좌 income 이력이 필요하고, 키는 쓰지 않는다.
-- **결정 3 (실험 키).** 정산에 mark가 하나라도 있는 패널의 실험 구성에 `funding_rule: 2`(`backtest/run.py` `FUNDING_RULE`)를 넣는다.
+- **결정 3 (실험 키).** 실데이터 패널의 실험 구성에 `funding_rule: 2`(`backtest/run.py` `FUNDING_RULE`)를 넣는다. 실데이터 판정은 처음에는 "정산에 mark가 하나라도 있는 패널"이었고, 보강 1에서 "정산이 가격 출처를 가진 패널"(`real_settlements`)로 바뀌었다.
   - 고치기 전과 뒤의 백테스트(S2·S3·reference·조합)는 같은 실험 키를 공유하지 않는다.
   - mark가 없는 패널(합성 하네스 시장)은 키와 결과가 그대로다.
   - **S1은 예외다(리뷰 지적, 2026-12-10).** S1 재사용 키는 `s1_config(batch_config)` + `data_version`이다(`campaign_runner.py:722`, `pipeline.py:289`). `experiment_config`를 거치지 않으므로 `funding_rule`이 들어가지 않는다.
     - 이번 변경 중 S1 값을 바꾸는 것은 펀딩 특성 환산(주기 경계 156행, 같은 분 18쌍)뿐이다. 정산 현금 흐름은 S1에 없다.
     - 캠페인을 이어 돌리면 S0 중복 spec이 옛 특성으로 계산된 S1 결과를 재사용할 수 있다.
-    - `s1_config`에 같은 조건으로 `funding_rule`을 넣을지는 S1 키가 바뀌는 일이라 **사용자 결정**이다(재평가 정책과 함께).
+    - `s1_config`에 `funding_rule`을 넣지 않는다(보강 1의 결정 2, 근거는 그곳).
 - **결정 4 (재발 방지).**
   - 모든 백테스트가 `funding_settlements_in` / `funding_settlements_applied`를 지표에 남긴다. t5 조합 trial은 재료들의 합을 남긴다.
-  - 실데이터 패널에서 차이가 있으면 flag `funding_dropped: k of n settlements had no mark or rate`를 남긴다.
+  - 실데이터 패널에서 차이가 있으면 flag `funding_dropped`를 남긴다(문구는 보강 1의 결정 3).
   - flag 문구에 `not_modelled`를 쓰지 않는다. `director/failures.py`가 그 낱말을 `missing_data` 원인으로 바꾸기 때문이다.
   - 합성 패널에는 새 flag를 달지 않는다. 하네스 원인 분포를 바꾸지 않기 위해서다(계획 설계 4에서 바꾼 점).
 - **전수 점검.** 시각을 정확히 일치시켜 붙이는 조인은 이것 하나였다. 나머지는 as-of, 생성 격자끼리의 조인, 분·시간 내림이다(측정 문서 §5).
@@ -1776,7 +1775,7 @@
   - 그 전의 1,718건은 펀딩을 아예 싣지 않았다(`funding_not_modelled`).
   - N(시도 수)은 바뀌지 않는다. 바뀌는 것은 영향 실행의 SR과 그에 걸린 판정이다(S2·S3 판정, 셀 원인, 부재 장부 항목, t5-r1 자격).
   - 검증기 판정은 없다. `validation_request` 0행으로, 제출된 적이 없다.
-- **재평가 정책 초안 (채택 전, 결정은 사용자).**
+- **재평가 정책 (초안 2026-12-10; 범위는 보강 1의 결정 4로 2026-12-11 확정, 순서와 시점은 사용자 결정).**
   1. 이 결함에 영향받은 판정은 **모두** 재평가 대상이다. 대상은 L1 USD-M이고 정산이 1건 이상 빠진 실행으로, 위 4,362건과 그 판정을 쓰는 셀 원인, 부재 장부 항목, t5-r1 자격이다. 결과를 보고 일부만 고르지 않는다.
   2. 재평가는 새 trial로 세어 N에 더한다(`funding_rule: 2` 키로 기록). 옛 trial은 지우지 않는다(trial 불변 규칙).
   3. 비용은 [미확인]이다. 실행 시간은 trial 기록의 `cost_s`로 따로 셀 수 있고, 채택 때 센다.
@@ -1785,3 +1784,31 @@
 - **후속 과제(사용자 지정 2026-12-10).**
   1. 합성 하네스의 펀딩 현금 흐름은 0이다(정산에 mark 없음, `validator/null_pipeline.py:592`). 그래서 하네스로는 펀딩 현금 흐름 결함을 잡지 못한다.
   2. 18건이 모두 주식·ETF 토큰 무기한 선물이다. 이 상품군을 연구 유니버스에 넣을지를 **H5 결정 항목에 추가**한다.
+
+### ADR-080 보강 1 (2026-12-11, 사용자 결정, task `fundfix`; 병합 전 리뷰 지적 반영)
+
+- **결정 1 — mark 없는 정산의 가격.**
+  - 정산을 빼지 않는다. 정산이 속한 분의 **mark 시가 → 없으면 같은 분 index 시가 → 없으면 같은 분 선물(last) 시가** 순으로 가격을 정한다.
+  - 다른 분의 값으로는 메우지 않는다. 앞 분도 뒤 분도 쓰지 않는다(미래 정보 없음, 테스트로 고정).
+  - 코드: `backtest/panel.py` `settlement_prices`(열 `mark` = 쓴 가격, `price_source` = mark | index | last | none).
+  - `load_panel`은 정산 분에 mark가 없는 종목만 index 파일을 읽는다(그 분의 행만 남김).
+  - 펀딩을 싣는 종목의 index 파일은 읽었든 안 읽었든 `data_version`과 패널 저장소의 shard 키에 들어간다(`panel.price_datasets`, `funding_index_files`).
+    - 리뷰 지적(2026-12-11): 처음에는 읽은 경우에만 넣었다. 그러자 저장소 키의 파일 목록과 달라져 mark 결측 종목의 shard 빌드가 매번 `ShardError`로 거부됐다(`tests/backtest/test_panel_store.py`로 재현).
+  - 세 가격이 모두 없으면(`none`) 그 정산은 지급하지 않고 `funding_dropped`로 센다.
+  - trial 지표에 출처별 건수 `funding_price_mark` / `_index` / `_last`를 남긴다. 조합 trial은 재료 합이다.
+  - 합성 시장(`settlements`, 출처 열 없음)은 키·지표·flag가 그대로다.
+  - 테스트 사례: 데이터 감사 A-M1의 mark 결측일(BTC 2021-07-25, 2026-06-29, 2026-10-28)과 출처별 판정, 다른 분 미사용(`tests/backtest/test_panel.py`).
+  - 규칙 번호는 `funding_rule: 2` 그대로다. 2로 기록된 trial이 아직 없어서(병합 전) 한 규칙으로 정의한다.
+- **결정 2 — S1 재사용 키에는 `funding_rule`을 넣지 않는다.**
+  - 근거: S1 지표는 펀딩 현금 흐름을 쓰지 않는다. `search/s1.py:12` "Funding is not in the label"과 `search/s1.py:277-278`(`S1_FLAGS` "funding cash flows are never part of the S1 label")이 근거이고, S1 라벨은 가격 수익(`forward_labels`)이다.
+  - 남는 차이: 펀딩 특성 환산(`funding_feature`: 주기 경계 행, 같은 분 쌍)은 바뀌었으므로, 캠페인을 이어 돌리면 펀딩 계열 S1 값이 옛 특성으로 재사용될 수 있다. 이것은 재평가 정책(결정 4)의 범위에서 다룬다.
+- **결정 3 — 정산이 하나도 지급되지 않은 실데이터 패널(리뷰 지적).**
+  - 실데이터 판정을 mark 유무가 아니라 출처 열(`real_settlements`)로 바꿨다. 그래서 가격 레이크가 통째로 없어도 키(`funding_rule`)와 표시가 붙는다.
+  - 정산 입력이 있는데 반영이 0이면 `funding_dropped: all n settlements unpaid (...): check the panel's price lake files`를 단다.
+  - 일부만 빠지면 `funding_dropped: k of n settlements had no mark, index or last price in their minute, or no rate`를 단다.
+  - 대체 규칙(결정 1)을 적용한 뒤에도 남는 경우만 해당한다.
+- **결정 4 — 재평가 정책의 범위(확정).**
+  - 대상: 판정 단계까지 간 실데이터 결과 전부다. S3 판정, 사전 점검 자격, 검증기 제출(현재 0건)이 들어간다. 위 초안 항목 1의 셀 원인·부재 장부 항목·t5-r1 자격도 포함한다.
+  - 재평가는 새 trial로 세어 N에 더한다(`funding_rule: 2` 키).
+  - 결과를 보고 일부만 고르지 않는다.
+  - 남은 사용자 결정은 순서, 그리고 c3 등록 전에 할지 c3로 대신할지다(초안 항목 4).
