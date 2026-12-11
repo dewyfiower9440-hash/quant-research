@@ -131,7 +131,8 @@ Stack: Python (uv)
   `spec.combiner`, built by `strategy.spec.combination`; plain specs keep their hash), run by `backtest/run.py`
   (`simulate` per ingredient, `backtest/composite.py` weighs the daily returns; one trial, costs not netted and
   weight moves not charged, `entries` = the smallest ingredient's) and
-  re-run by the validator through the unchanged outbox path (holdout datasets by `search.pipeline.spec_panel_datasets`);
+  re-run by the validator through the outbox path (`submit_candidate(..., kind="precheck")`, judged on all v2
+  members since c3reg; no tool submits it) (holdout datasets by `search.pipeline.spec_panel_datasets`);
   `search/combine.py` (causal weight rules equal / inv_vol / ridge, residual correlation, the composition rule),
   `strategy/space.py` `neighbours`, `search/precheck.py` (list format `PrecheckList`, confirmation splits only,
   eligibility, the gate at a pooled N that includes its own trials, cap 43, report), `tools/precheck_ingredients.py`
@@ -188,7 +189,10 @@ Stack: Python (uv)
   `catalog/universe_load.py` `PIT_RULE_V1` / `PIT_RULE_V2` / `UNIVERSE_RULES` / `load_universe_v2`, tool
   `tools/universe_v2.py exclusions|load-catalog`, dry run by default); `CampaignConfig.universe` (v1 left out of the
   identity) and `run_campaign.py --universe`; the validator judges on v2 and refuses (exit 3) unless the catalog's v2
-  rows equal what v1 and the list give, logging `validator.universe`; `Panel.universe` and the experiment key's
+  rows equal what v1 and the list give, logging `validator.universe`; P14 = B (ADR-081 addendum 1): a top-30 cell's
+  candidate is judged on the holdout top 30 (`validator.process.holdout_top_m` reads the top from the own S3's fold
+  `<run id>:<cell key>:<pull>` only for `validation_request.kind = 'cell'`, research migration 0005; `submit_candidate`
+  takes `kind=`; any request naming no universe stops the run, exit 3); `Panel.universe` and the experiment key's
   `universe: v2`; `register_campaign_task.ps1` passes the c3 options (`-Universe -NCap -FamilyBudget
   -CostCalibration -S1Calibrated -HarnessRecovery`, `-Project` = the fixed tree `C:\dev\auto\code-c3`);
   `tools/check_portfolio_warmup.py` (H4), `tools/backup_research_db.py` (H6, never overwrites, never deletes),

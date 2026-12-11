@@ -1926,6 +1926,27 @@
     - 복기 보고에 백업 수·용량·여유 공간을 표시하고, 여유가 50 GB 미만이면 경고한다.
   - 주간 복기 `--direction-share-min 0.3`: 근거 없는 시험값을 등록값으로 채택했다. 이 분류는 보고에만 쓰인다. 결과를 본 뒤에는 바꾸지 않는다.
 - **열린 항목.**
-  - P14(상위 30 셀의 검증 유니버스): 예약 등록(m단계) 전에 사용자가 정한다(2026-12-12 결정).
+  - P14(상위 30 셀의 검증 유니버스): 보강 1에서 B로 정했다.
   - 부재 장부의 `Versions`·`tested`가 universe를 모른다. 지금은 캠페인별로 갈린다.
   - `load_panel(rule=v2)`는 universe를 적지 않는다. 지금은 호출하는 곳이 없다.
+
+### ADR-081 보강 1 (2026-12-12, 채택: 사용자 결정 2026-12-12, task `c3reg` e3단계) P14 = B: 검증기는 셀의 top_m을 따른다
+- **결정.**
+  - 상위 30 셀의 후보는 holdout의 상위 30으로 판정한다. 고르는 방법은 연구와 같은 `panel_store.top_m_by_month`다(k월 = v2 구성원 중 k−1월 거래대금 상위 30). 경로는 `tools/run_validator.py`의 `load_universe_panel(top_m=30, rule=v2)`이다.
+  - 상위 100 셀과 셀이 아닌 요청(사전 점검 등)은 v2 구성원 전체로 판정한다(`top_m=None`; v2 구성원은 원래 100 이하).
+- **이유.** 연구와 검증의 유니버스 일치. 제출이 0건이라 변경 전 판정이 없다.
+  - ADR-059 검증기 경로의 지적: 상위 30 셀은 상관 추정·횡단면 순위·거래 종목이 연구(30)와 검증(100)에서 달랐다.
+- **요청 종류는 명시한다.**
+  - research 마이그레이션 0005가 `validation_request.kind`(`cell` | `precheck`, check 제약)를 더한다.
+  - `validator.process.submit_candidate(..., kind=)`는 필수 인자다. `submit_campaign_candidates`는 `cell`로 제출한다.
+  - 대안이었던 "캠페인 상태 파일로 판별"은 쓰지 않았다. 검증기가 연구 쪽 파일에 의존하게 되기 때문이다(사용자 선택 2026-12-12).
+- **top_m은 셀 요청의 fold에서만 읽는다**(`validator.process.holdout_top_m`).
+  - 형식은 캠페인 S3의 fold `<run id>:<cell key>:<pull>`(`campaign_runner`)이고, cell key는 `Cell.parse`로 읽는다. top이 `TOP_MS` 밖이면 거부한다.
+  - 거부는 실행 전체다. `process_pending`이 처리 전에 대기 요청 전부의 universe를 먼저 정한다. 종류가 null이거나 fold가 셀을 가리키지 않는 요청이 하나라도 있으면 `ValidatorError`를 낸다. 그러면 아무 요청도 등록·읽기·판정하지 않고, 도구는 exit 3으로 끝난다.
+  - outbox에 kind 열이 없으면(마이그레이션 전) 도구는 validator.db를 열기 전에 exit 3으로 멈춘다.
+  - 고정 목록 파일이 없거나 sha가 다르면 traceback 대신 exit 3이다(사용자 항목 6).
+- **바뀌지 않는 것.** rule hash `cd87ba40…`, validator.db 스키마(sha256 `9ea914ac…`, `tests/validator/test_holdout_universe.py`).
+  - validator-trials.db는 ResearchStore라서 검증기가 열 때 마이그레이션 0005가 적용된다. 판정에는 영향이 없다.
+- **운영 순서.** 검증기는 main 트리에서 돈다. 그래서 이 변경은 c3 첫 틱 전에 병합되어야 한다.
+  - 운영 research.db에는 k2(백업) 직후, 병합 전에 마이그레이션을 적용한다. main의 옛 코드는 더 높은 `user_version`을 건너뛴다(`adapters/sqlite.migrate`).
+  - 순서: operations §27.1.

@@ -26,8 +26,10 @@ from quant_research.validator.process import (
     VALIDATOR_CALIBRATION,
     HoldoutProvider,
     HoldoutRole,
+    RequestKind,
     final_bit,
     finite_detail,
+    has_request_kind,
     load_validator_calibration,
     pending_requests,
     process_pending,
@@ -94,14 +96,20 @@ def _spec(lookback: int = 24) -> StrategySpec:
 
 def _s3_trial(venv: Env, panel: Panel, lookback: int = 24) -> int:
     out = run_backtest(
-        _spec(lookback), panel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold=f"f{lookback}"
+        _spec(lookback),
+        panel,
+        venv.catalog,
+        venv.ledger,
+        RunConfig(engine="event"),
+        stage="S3",
+        fold=f"t:momentum@1h|top100|w2:{lookback}",
     )
     assert out.status == "done"
     return out.trial_id
 
 
 def _holdout(panel: Panel) -> HoldoutProvider:
-    def provider(_spec: StrategySpec, _role: HoldoutRole, _latency: int) -> Panel:
+    def provider(_spec: StrategySpec, _role: HoldoutRole, _latency: int, _top_m: int | None) -> Panel:
         return panel  # the synthetic market stands in for H_hist and H_fwd
 
     return provider
@@ -112,15 +120,15 @@ def test_only_a_finished_s3_trial_can_be_submitted_once_and_a_spec_only_once(
 ) -> None:
     sel, _conf = panels
     trial = _s3_trial(venv, sel)
-    assert submit_candidate(venv.research, trial, rule=LENIENT, now_ns=1) > 0
+    assert submit_candidate(venv.research, trial, rule=LENIENT, kind="cell", now_ns=1) > 0
     with pytest.raises(ValidatorError, match="already submitted"):
-        submit_candidate(venv.research, trial, rule=LENIENT, now_ns=2)
+        submit_candidate(venv.research, trial, rule=LENIENT, kind="cell", now_ns=2)
     again = run_backtest(_spec(), sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="other")
     with pytest.raises(ValidatorError, match="spec"):  # B8 review 6: the same spec from another cell, another query
-        submit_candidate(venv.research, again.trial_id, rule=LENIENT, now_ns=3)
+        submit_candidate(venv.research, again.trial_id, rule=LENIENT, kind="cell", now_ns=3)
     s2 = run_backtest(_spec(), sel, venv.catalog, venv.ledger, RunConfig(engine="vector"), stage="S2", fold="g")
     with pytest.raises(ValidatorError, match="S3"):
-        submit_candidate(venv.research, s2.trial_id, rule=LENIENT, now_ns=4)
+        submit_candidate(venv.research, s2.trial_id, rule=LENIENT, kind="cell", now_ns=4)
 
 
 def test_a_campaign_tick_submits_each_new_candidate_once_and_reports_the_rest(
@@ -150,7 +158,7 @@ def test_a_holdout_too_short_for_the_rule_is_refused_without_spending_a_query(
     """ADR-042 under the real rule: a 30-day holdout fails min_holdout_days = 600 -> refused, k unchanged."""
     sel, conf = panels
     rule = DecisionRule()
-    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=rule, now_ns=1)
+    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=rule, kind="cell", now_ns=1)
     assert venv.run(_holdout(conf), rule) == [(rid, "refused", None)]
     assert venv.vstore.budget(EPOCH) == (20, 0)  # (k, used): nothing spent
     assert venv.vstore.ack(rid) is None  # research learns nothing
@@ -167,7 +175,7 @@ def test_a_judged_request_leaves_one_bit_and_no_holdout_trial_in_research(
     venv: Env, panels: tuple[Panel, Panel]
 ) -> None:
     sel, conf = panels
-    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, now_ns=1)
+    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, kind="cell", now_ns=1)
     research_trials = int(venv.research.conn.execute("select count(*) from trial").fetchone()[0])
     ((_rid, status, passed),) = venv.run(_holdout(conf), LENIENT)
     assert status == "judged" and isinstance(passed, bool)
@@ -199,7 +207,7 @@ def test_the_access_log_names_every_dataset_the_holdout_panel_of_the_family_read
         stage="S3",
         fold="x",
     )
-    submit_candidate(venv.research, out.trial_id, rule=LENIENT, now_ns=1)
+    submit_candidate(venv.research, out.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
     venv.run(_holdout(conf), LENIENT)
     assert SPOT in {r.dataset_id for r in venv.vstore.access_log()}
 
@@ -207,8 +215,10 @@ def test_the_access_log_names_every_dataset_the_holdout_panel_of_the_family_read
 def test_a_bad_request_is_refused_and_does_not_block_the_queue(venv: Env, panels: tuple[Panel, Panel]) -> None:
     """B8 review 1a: a request under another rule raised before registration, so every later request was stuck."""
     sel, conf = panels
-    bad = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=DecisionRule(alpha=0.10), now_ns=1)
-    good = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=LENIENT, now_ns=2)
+    bad = submit_candidate(
+        venv.research, _s3_trial(venv, sel, 24), rule=DecisionRule(alpha=0.10), kind="cell", now_ns=1
+    )
+    good = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=LENIENT, kind="cell", now_ns=2)
     out = dict((r, s) for r, s, _p in venv.run(_holdout(conf), LENIENT))
     assert out == {bad: "refused", good: "judged"}
     assert venv.status(bad) == "refused" and venv.vstore.budget(EPOCH) == (LENIENT.k, 1)
@@ -220,9 +230,9 @@ def test_a_request_that_crashed_after_registration_is_retried_on_the_next_run(
 ) -> None:
     """B8 review 1b: a crash between registration and verdict left the submission 'registered' forever."""
     sel, conf = panels
-    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, now_ns=1)
+    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, kind="cell", now_ns=1)
 
-    def broken(spec: StrategySpec, role: HoldoutRole, latency: int) -> Panel:
+    def broken(spec: StrategySpec, role: HoldoutRole, latency: int, _top_m: int | None) -> Panel:
         if latency > 0:  # the lag-stress panel, after registration and the base run
             raise FileNotFoundError("no lake files for the stressed latency yet")
         return conf
@@ -237,8 +247,8 @@ def test_a_used_up_budget_refuses_before_any_holdout_read(venv: Env, panels: tup
     """B8 review 4: with k used up, H_hist and H_fwd were read and evaluated before judge() refused."""
     sel, conf = panels
     rule = replace(LENIENT, k=1)
-    first = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=rule, now_ns=1)
-    second = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=rule, now_ns=2)
+    first = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=rule, kind="cell", now_ns=1)
+    second = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=rule, kind="cell", now_ns=2)
     out = venv.run(_holdout(conf), rule)
     assert [(r, s) for r, s, _p in out] == [(first, "judged"), (second, "refused")]
     second_sid = venv.vstore.conn.execute("select submission_id from submission where request_id = ?", (second,))
@@ -256,10 +266,10 @@ def test_a_flat_forward_holdout_is_judged_not_stuck(venv: Env, panels: tuple[Pan
     sel, conf = panels
     flat = replace(conf, frame=conf.frame.with_columns(pl.lit(False).alias("complete")))  # never trades: SR NaN
 
-    def provider(_spec: StrategySpec, role: HoldoutRole, _latency: int) -> Panel:
+    def provider(_spec: StrategySpec, role: HoldoutRole, _latency: int, _top_m: int | None) -> Panel:
         return flat if role == "fwd" else conf
 
-    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, now_ns=1)
+    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, kind="cell", now_ns=1)
     ((_r, status, _p),) = venv.run(provider, LENIENT)
     assert status == "judged" and venv.status(rid) == "judged"
 
@@ -283,10 +293,10 @@ def test_a_retried_request_checks_the_budget_before_reading_again(venv: Env, pan
     and evaluated the holdout again and failed in judge(), forever."""
     sel, conf = panels
     rule = replace(LENIENT, k=1)
-    first = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=rule, now_ns=1)
-    second = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=rule, now_ns=2)
+    first = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=rule, kind="cell", now_ns=1)
+    second = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=rule, kind="cell", now_ns=2)
 
-    def crash_first(spec: StrategySpec, role: HoldoutRole, latency: int) -> Panel:
+    def crash_first(spec: StrategySpec, role: HoldoutRole, latency: int, _top_m: int | None) -> Panel:
         if spec == _spec(24) and latency > 0:
             raise FileNotFoundError("stressed panel missing")
         return conf
@@ -326,7 +336,7 @@ def test_the_validator_judges_a_portfolio_sized_spec_with_the_portfolio_weights(
     spec = sized("portfolio_vol_target")
     s3 = run_backtest(spec, sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="v4")
     assert s3.status == "done"
-    submit_candidate(venv.research, s3.trial_id, rule=LENIENT, now_ns=1)
+    submit_candidate(venv.research, s3.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
     ((_rid, status, _passed),) = venv.run(_holdout(conf), LENIENT)
     assert status == "judged"
     held = venv.vresearch.conn.execute(
@@ -429,6 +439,89 @@ def test_the_pinned_id_has_the_calibration_tool_s_form() -> None:
     assert re.fullmatch(r"cost-cal-v1:[0-9a-f]{12}", VALIDATOR_CALIBRATION)
 
 
+def _recording(panel: Panel, seen: list[int | None]) -> HoldoutProvider:
+    def provider(_spec: StrategySpec, _role: HoldoutRole, _latency: int, top_m: int | None) -> Panel:
+        seen.append(top_m)
+        return panel
+
+    return provider
+
+
+def _cell_trial(venv: Env, panel: Panel, fold: str, lookback: int = 24) -> int:
+    out = run_backtest(
+        _spec(lookback), panel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold=fold
+    )
+    assert out.status == "done"
+    return out.trial_id
+
+
+@pytest.mark.parametrize(
+    ("kind", "fold", "expected"),
+    [
+        ("cell", "c3:momentum@1h|top30|w2:0", 30),
+        ("cell", "c3:momentum@1h|top100|w2:0", None),
+        ("precheck", "t5-r2:combo", None),
+    ],
+)
+def test_the_holdout_provider_gets_the_cell_s_top_m(
+    venv: Env, panels: tuple[Panel, Panel], kind: RequestKind, fold: str, expected: int | None
+) -> None:
+    """P14 = B: a top-30 cell is judged on the holdout top 30, a top-100 cell and a non-cell request on all members."""
+    sel, conf = panels
+    submit_candidate(venv.research, _cell_trial(venv, sel, fold), rule=LENIENT, kind=kind, now_ns=1)
+    seen: list[int | None] = []
+    ((_rid, status, _p),) = venv.run(_recording(conf, seen), LENIENT)
+    assert status == "judged" and seen and set(seen) == {expected}  # every panel of the request (base, lags, fwd)
+
+
+def test_one_cell_request_without_a_cell_fold_stops_the_whole_run(venv: Env, panels: tuple[Panel, Panel]) -> None:
+    """P14 = B: no request is registered, read or judged while one cell request's fold names no cell (no silent run
+    on the whole universe); the run is refused as a whole and nothing is spent."""
+    sel, conf = panels
+    submit_candidate(
+        venv.research, _cell_trial(venv, sel, "c3:momentum@1h|top30|w2:0"), rule=LENIENT, kind="cell", now_ns=1
+    )
+    bad = submit_candidate(venv.research, _cell_trial(venv, sel, "f48", 48), rule=LENIENT, kind="cell", now_ns=2)
+    seen: list[int | None] = []
+    with pytest.raises(ValidatorError, match=f"request {bad}.*fold"):
+        venv.run(_recording(conf, seen), LENIENT)
+    assert seen == [] and venv.vstore.access_log() == []
+    assert int(venv.vstore.conn.execute("select count(*) from submission").fetchone()[0]) == 0
+
+
+def test_a_campaign_submits_its_candidates_as_cell_requests(venv: Env, panels: tuple[Panel, Panel]) -> None:
+    from quant_research.search.campaign import BatchSummary, CampaignState, Cell
+    from quant_research.validator.process import submit_campaign_candidates
+
+    sel, _conf = panels
+    trial = _cell_trial(venv, sel, "t:momentum@1h|top30|w2:0")
+    cell = Cell("momentum", "1h", 30, "w2")
+    state = CampaignState.new("t", [cell], max_pulls=5)
+    won = BatchSummary(10, 10, 3, 3, 0.1, 0.1, 0.0, 0.5, 0.05, (), s3_trial_id=trial)
+    state.record(cell, "candidate", won, reward=0.0)
+    submit_campaign_candidates(venv.research, state.history, rule=LENIENT, now_ns=1)
+    ro = open_readonly(venv.research_path)
+    try:
+        (req,) = pending_requests(ro, venv.vstore)
+    finally:
+        ro.close()
+    assert (req.kind, req.fold) == ("cell", "t:momentum@1h|top30|w2:0")
+
+
+def test_has_request_kind_tells_an_outbox_before_migration_0005(venv: Env) -> None:
+    ro = open_readonly(venv.research_path)
+    try:
+        assert has_request_kind(ro)
+    finally:
+        ro.close()
+    venv.research.conn.execute("alter table validation_request drop column kind")
+    ro = open_readonly(venv.research_path)
+    try:
+        assert not has_request_kind(ro)
+    finally:
+        ro.close()
+
+
 def test_process_pending_runs_every_holdout_evaluation_on_the_calibrated_floored_cost(
     venv: Env, panels: tuple[Panel, Panel]
 ) -> None:
@@ -436,7 +529,7 @@ def test_process_pending_runs_every_holdout_evaluation_on_the_calibrated_floored
     sel, conf = panels
     syms = sorted(set(conf.frame["symbol"].to_list()))
     table = CostCalibration(dict.fromkeys(syms, 0.0001), {}, {}, (), ())
-    submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, now_ns=1)
+    submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, kind="cell", now_ns=1)
     ((_rid, status, _passed),) = venv.run(_holdout(conf), LENIENT, calibration=table)
     assert status == "judged"
     rows = venv.vresearch.conn.execute("select config_json from experiment").fetchall()

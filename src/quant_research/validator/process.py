@@ -4,7 +4,10 @@ Research writes a `validation_request` (its S3 trial) into research.db's outbox 
 spec per epoch). The validator process reads the outbox read-only and, per request, in isolation:
 
 1. checks it can be judged at all: the experiment and spec exist, the request's rule is the epoch's rule, a query is
-   left (k = rule.k). Otherwise it is recorded `refused` before ANY holdout read and never retried.
+   left (k = rule.k). Otherwise it is recorded `refused` before ANY holdout read and never retried. Before any
+   request is processed, every pending request's holdout universe is resolved (`holdout_top_m`, P14 = B: a cell
+   request's top-M from its own S3's fold, a precheck request on all v2 members); a request without a kind, or a cell
+   request whose fold names no cell, raises ValidatorError and stops the whole run (nothing registered, nothing read).
 2. registers it (spec + rule) in validator.db, logs every holdout read (each dataset the panel provider reads) in
    the hash-chained access log, and evaluates the spec on the historical holdout H_hist [2023-01, 2024-12) with the
    pre-registered rule (base run + cost and lag stresses, `null_pipeline.holdout_evaluation`).
@@ -37,7 +40,7 @@ from quant_research.catalog.epochs import EPOCH2_WINDOWS, HOLDOUT_UNTIL_NS, RESE
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger
 from quant_research.research.store import ResearchStore
-from quant_research.search.campaign import candidate_trials
+from quant_research.search.campaign import TOP_MS, Cell, candidate_trials
 from quant_research.search.pipeline import spec_panel_datasets
 from quant_research.strategy.spec import StrategySpec
 from quant_research.validator.null_pipeline import holdout_evaluation, validator_run_config
@@ -49,7 +52,11 @@ H_HIST = next(Window(w.from_ns, w.to_ns) for w in EPOCH2_WINDOWS if w.role == "h
 H_FWD = Window(RESEARCH_UNTIL_NS, HOLDOUT_UNTIL_NS)
 EPOCH = 2
 HoldoutRole = Literal["hist", "fwd"]
-HoldoutProvider = Callable[[StrategySpec, HoldoutRole, int], Panel]  # (spec, holdout, latency_ns) -> panel
+# (spec, holdout, latency_ns, top_m) -> panel; top_m None = every member of the holdout universe (P14 = B)
+HoldoutProvider = Callable[[StrategySpec, HoldoutRole, int, int | None], Panel]
+# research migration 0005: what a request is, stated at submission ('cell': the own S3 of a campaign cell)
+RequestKind = Literal["cell", "precheck"]
+REQUEST_KINDS: tuple[RequestKind, ...] = ("cell", "precheck")
 # ADR-077 decision 6 (addendum 2): the one cost table the validator judges with. A new table takes a commit and an
 # ADR-077 addendum; tools/run_validator.py refuses to run when it cannot load exactly this table.
 VALIDATOR_CALIBRATION = "cost-cal-v1:ecb38effb8f1"
@@ -79,6 +86,36 @@ class Request:
     in_sample_sr: float
     rule_hash: str
     llm_origin: bool
+    kind: RequestKind | None  # None: a row written before research migration 0005 (refused, never guessed)
+    fold: str | None  # the submitted trial's fold
+
+
+def holdout_top_m(req: Request) -> int | None:
+    """P14 = B (ADR-081 addendum): the holdout universe of a request. A cell request is judged on its cell's top-M,
+    read from its own S3's fold `<run id>:<cell key>:<pull>` only (top 30 -> 30; top 100 -> None, all v2 members,
+    which are at most 100); a precheck request on all members. A request without a kind, or a cell request whose fold
+    names no cell, raises: the run stops rather than judging it on the whole universe."""
+    if req.kind is None:
+        raise ValidatorError(f"request {req.request_id}: no request kind (written before research migration 0005)")
+    if req.kind == "precheck":
+        return None
+    fold = req.fold or ""
+    run_id, _, rest = fold.partition(":")
+    key, _, pull = rest.rpartition(":")
+    try:
+        if not run_id or not key or not pull.isdigit():
+            raise ValueError(f"not <run id>:<cell key>:<pull>: {fold!r}")
+        cell = Cell.parse(key)
+        if cell.top_m not in TOP_MS:
+            raise ValueError(f"top {cell.top_m} is no cell's top-M {TOP_MS}")
+    except ValueError as e:
+        raise ValidatorError(f"request {req.request_id}: cell request fold {req.fold!r} names no cell ({e})") from e
+    return None if cell.top_m == max(TOP_MS) else cell.top_m
+
+
+def has_request_kind(research_ro: sqlite3.Connection) -> bool:
+    """Whether the outbox has research migration 0005's `validation_request.kind` column."""
+    return any(str(r[1]) == "kind" for r in research_ro.execute("pragma table_info(validation_request)"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,10 +125,15 @@ class Outcome:
     passed: bool | None  # None unless judged
 
 
-def submit_candidate(research: ResearchStore, trial_id: int, *, rule: DecisionRule, now_ns: int) -> int:
+def submit_candidate(
+    research: ResearchStore, trial_id: int, *, rule: DecisionRule, kind: RequestKind, now_ns: int
+) -> int:
     """Research side: put one finished S3 trial into the outbox (its SR on the confirmation split is the in-sample SR
     the rule shrinks). Refuses anything else, a trial already submitted and a spec already submitted (the same
-    strategy found in another cell would spend a second query on the same holdout run)."""
+    strategy found in another cell would spend a second query on the same holdout run). `kind` (research migration
+    0005) states what the request is: a campaign cell's own S3 ('cell') or anything else ('precheck')."""
+    if kind not in REQUEST_KINDS:
+        raise ValidatorError(f"request kind {kind!r} is not one of {REQUEST_KINDS}")
     row = research.conn.execute(
         "select stage, status, experiment_key, spec_hash, metrics_json from trial where trial_id = ?", (trial_id,)
     ).fetchone()
@@ -106,9 +148,9 @@ def submit_candidate(research: ResearchStore, trial_id: int, *, rule: DecisionRu
     if not isinstance(sr, int | float) or not math.isfinite(float(sr)):
         raise ValidatorError(f"trial {trial_id} has no in-sample SR")
     cur = research.conn.execute(
-        "insert into validation_request(trial_id, spec_hash, experiment_key, in_sample_sr, rule_hash, created_ns) "
-        "values (?,?,?,?,?,?)",
-        (trial_id, str(row[3]), str(row[2]), float(sr), rule.hash(), now_ns),
+        "insert into validation_request(trial_id, spec_hash, experiment_key, in_sample_sr, rule_hash, created_ns, "
+        "kind) values (?,?,?,?,?,?,?)",
+        (trial_id, str(row[3]), str(row[2]), float(sr), rule.hash(), now_ns, kind),
     )
     return int(cur.lastrowid or 0)
 
@@ -130,7 +172,10 @@ def submit_campaign_candidates(
     for trial in candidate_trials(history):
         try:
             submitted.append(
-                {"trial_id": trial, "request_id": submit_candidate(research, trial, rule=rule, now_ns=now_ns)}
+                {
+                    "trial_id": trial,
+                    "request_id": submit_candidate(research, trial, rule=rule, kind="cell", now_ns=now_ns),
+                }
             )
         except ValidatorError as e:
             skipped[str(trial)] = str(e)
@@ -143,11 +188,21 @@ def pending_requests(research_ro: sqlite3.Connection, store: ValidatorStore) -> 
         int(r[0]) for r in store.conn.execute("select request_id from submission where status in ('judged', 'refused')")
     }
     rows = research_ro.execute(
-        "select v.request_id, v.trial_id, v.spec_hash, v.experiment_key, v.in_sample_sr, v.rule_hash, t.model_id "
-        "from validation_request v join trial t on t.trial_id = v.trial_id order by v.request_id"
+        "select v.request_id, v.trial_id, v.spec_hash, v.experiment_key, v.in_sample_sr, v.rule_hash, t.model_id, "
+        "v.kind, t.fold from validation_request v join trial t on t.trial_id = v.trial_id order by v.request_id"
     ).fetchall()
     return [
-        Request(int(r[0]), int(r[1]), str(r[2]), str(r[3]), float(r[4]), str(r[5]), r[6] is not None)
+        Request(
+            int(r[0]),
+            int(r[1]),
+            str(r[2]),
+            str(r[3]),
+            float(r[4]),
+            str(r[5]),
+            r[6] is not None,
+            next((k for k in REQUEST_KINDS if k == r[7]), None),
+            None if r[8] is None else str(r[8]),
+        )
         for r in rows
         if int(r[0]) not in done
     ]
@@ -243,18 +298,19 @@ def process_request(
         return close(f"request rule {req.rule_hash} is not the epoch's rule {rule.hash()}")
     if used >= k:  # also for a retried request: it would read and evaluate, then fail in judge() forever
         return close(f"epoch {EPOCH} query budget k={k} is used up")
+    top_m = holdout_top_m(req)  # P14 = B; raises (nothing registered) for a request that names no universe
     # a request left `registered` by a crash is evaluated again (same seed, same holdout)
     sid = store.register(replace_datasets(placeholder, datasets)) if known is None else known[0]
     _log_reads(store, sid, datasets, H_HIST, "holdout_hist")
     verdict = holdout_evaluation(
         spec,
-        holdout(spec, "hist", 0),
+        holdout(spec, "hist", 0, top_m),
         catalog,
         ledger,
         rule,
         in_sample_sr=req.in_sample_sr,
         seed=seed,
-        panel_at_latency=lambda latency: holdout(spec, "hist", latency),
+        panel_at_latency=lambda latency: holdout(spec, "hist", latency, top_m),
         calibration=calibration,
     )
     if verdict.insufficient:  # ADR-042: no verdict, no query spent; research is told nothing either
@@ -263,7 +319,7 @@ def process_request(
     fwd_sr = None
     if verdict.passed:  # a failed H_hist verdict needs no forward read (it cannot change the bit)
         _log_reads(store, sid, datasets, H_FWD, "holdout_fwd")
-        fwd_sr = _fwd_sr(spec, holdout(spec, "fwd", 0), catalog, ledger, seed, calibration)
+        fwd_sr = _fwd_sr(spec, holdout(spec, "fwd", 0, top_m), catalog, ledger, seed, calibration)
     passed = final_bit(verdict.passed, fwd_sr, llm_origin=req.llm_origin)
     detail = dict(verdict.detail) | {
         "fwd_sr": fwd_sr,
@@ -293,10 +349,15 @@ def process_pending(
     calibration: CostCalibration | None = None,
 ) -> list[Outcome]:
     """Every pending request, in order, under the epoch-2 budget k = rule.k (bound to the rule once). One request's
-    failure is logged and leaves it registered for the next run; the queue goes on."""
+    failure is logged and leaves it registered for the next run; the queue goes on. P14 = B: the holdout universe of
+    every pending request is resolved first; one request that names none (`holdout_top_m`) raises ValidatorError
+    before any request is registered or any holdout read (the tool exits 3)."""
     store.ensure_budget(EPOCH, rule.k, rule_hash=rule.hash())
+    pending = pending_requests(research_ro, store)
+    for r in pending:
+        holdout_top_m(r)
     out: list[Outcome] = []
-    for r in pending_requests(research_ro, store):
+    for r in pending:
         try:
             out.append(
                 process_request(

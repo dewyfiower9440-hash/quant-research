@@ -474,7 +474,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - **H5 결정 항목 추가(2026-12-10, task `fundfix`, ADR-080 후속):** 주식·ETF 토큰 무기한 선물(AAPL, NVDA, SPY, QQQ, SAMSUNG 등; 2026년 상장, 1h 펀딩, 같은 분 두 정산이 있는 상품군)을 c3 연구 유니버스에 넣을지 정한다.
     - **재평가 정책(ADR-080 초안, 채택 전):** 펀딩 정산 결함(F-027)에 영향받은 백테스트 4,362건의 판정을 c3 등록 전에 재평가할지 정한다.
     - **(해소됨, 위 fundfix 8-c 줄)** **주의(리뷰 지적):** `tools/register_campaign_task.ps1`은 아직 `--selection-sr`와 c3 플래그를 넘기지 못하고 `-SpaceVersion`도 (2, 3)만 받는다. `qr-campaign`(Disabled, 2026-12-10 확인)을 c2로 다시 켜면 매 틱이 "resume with other settings"(exit 1)로 끝난다. c2를 다시 돌리려면 스크립트에 `--selection-sr raw`를 넣어야 하고, c3 예약은 c3 등록 때 스크립트를 고친다(이번 범위 밖).
-- c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. `--min-s1-exposure`는 쓰지 않는다(S1 노출 스위치 미채택, ADR-070 보강 2026-12-07; 이 줄의 옛 값 0.05는 2026-12-07에 뺐다). `--harness-recovery`의 z 4 회수는 현행 검증기 규칙(C4(0.25))으로 다시 잰 값을 쓴다(ADR-070~078 정정 보강 1). 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
+- c3 옵션(`tools/run_campaign.py`): `--n-cap 1000 --family-budget 1.5 --cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery <z 4 회수/심은 수>`. `--min-s1-exposure`는 쓰지 않는다(S1 노출 스위치 미채택, ADR-070 보강 2026-12-07; 이 줄의 옛 값 0.05는 2026-12-07에 뺐다). `--harness-recovery`의 z 4 회수는 현행 검증기 규칙(C4(0.25))으로 다시 잰 값을 쓴다(ADR-070~078 정정 보강 1). 모두 c3 등록 때 정해 켠다(기본은 꺼짐, c1·c2 재개 그대로; c3 등록값은 `--n-cap 957`, `--universe v2`, `--harness-recovery 2/60`, §27.3). 보정표를 못 읽거나 장부 파일이 깨져 있으면 시작 전에 거부(exit 3)한다.
 
 ## 25. T5 재료 사전 점검 (2026-12-07, ADR-073 구현 메모, task `t5impl`)
 - 도구: `tools/precheck_ingredients.py`. 목록 형식은 `search/precheck.py`의 `PrecheckList`, 예시는 `docs/examples/t5-precheck-list.example.json`(합성 시장용, 등록 목록 아님).
@@ -550,11 +550,20 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
    - 먼저 dry run(`load-catalog`)으로 월별 v1/v2 구성 수를 본다.
    - `--write`는 백업(`backups/catalog-before-universe-v2-<UTC>.db`)을 만든 뒤 INSERT만 한다.
 2. research.db를 백업한다: `uv run python tools/backup_research_db.py`. 이 백업은 영구 보존한다(등록 문서 7절에 경로와 sha256을 적는다).
-3. main을 병합한다. 검증기는 main 트리에서 돌고, v2 행이 없거나 낡았으면 exit 3으로 멈춘다.
+   - 그 직후 research 마이그레이션 0005(`validation_request.kind`, ADR-081 보강 1)를 적용한다.
+     1. mode=ro로 `select count(*) from validation_request`가 0인지 확인한다.
+     2. 작업 트리에서 `ResearchStore.open`을 한 번 연다.
+     3. `pragma user_version`이 5인지 확인한다.
+   - main의 옛 코드는 더 높은 user_version을 건너뛰므로 병합 전에 적용해도 된다.
+3. main을 병합한다(P14 = B 포함, c3 첫 틱 전). 검증기는 main 트리에서 돈다. 다음 경우에는 exit 3으로 멈춘다.
+   - v2 행이 없거나 낡았을 때
+   - 고정 목록 파일이 없거나 sha가 다를 때
+   - outbox에 kind 열이 없을 때
+   - 셀 요청의 fold가 셀을 가리키지 않을 때
 4. D0를 재배포한다(`docs/d0.md:262-278`, 관리자, 사용자 실행).
 5. 고정 작업 트리를 만든다: `git worktree add --detach C:/dev/auto/code-c3 <병합 sha>`, 그다음 `uv sync`.
 6. 첫 틱을 손으로 돌린다(27.2).
-7. 예약을 등록한다(27.3). P14는 그 전에 결정되어 있어야 한다.
+7. 예약을 등록한다(27.3). P14는 B로 정해졌다(2026-12-12).
 
 ### 27.2 첫 틱 점검(l단계)
 - 실행: `C:\dev\auto\code-c3`에서 등록 문서 2절의 인자에 `--max-batches 1`을 붙여 포그라운드로 돌린다.
@@ -588,4 +597,4 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 정보원 3개가 연속으로 닫히면 사람이 다시 본다.
   - R0 후보 0인 채로 예산 50%를 쓰면 중간 보고를 한다.
   - 첫 R0 후보가 나오면 ADR-075 α 재검토를 한다(대기 상한 14일).
-- P14 결정 기한은 c3 배치 200 전후다(등록 문서 6절). 실제로는 예약 전에 정한다.
+- P14 = B(등록 문서 6절): 상위 30 셀의 후보는 holdout 상위 30으로 판정한다. 검증기 exit 3이 나오면 validator.log의 `refused` 줄로 원인을 본다.

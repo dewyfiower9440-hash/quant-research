@@ -53,7 +53,7 @@ def fold_pnl(store: ResearchStore, fold: str) -> np.ndarray:
 
 
 def provider(panel: Panel, seen: list[StrategySpec]) -> HoldoutProvider:
-    def give(spec: StrategySpec, _role: HoldoutRole, _latency: int) -> Panel:
+    def give(spec: StrategySpec, _role: HoldoutRole, _latency: int, _top_m: int | None) -> Panel:
         seen.append(spec)
         return panel
 
@@ -66,7 +66,7 @@ def test_the_validator_re_runs_the_stored_combination_and_gets_the_same_daily_re
     sel, conf = panels
     own = run_backtest(combo(), sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="t5")
     assert own.status == "done"
-    rid = submit_candidate(venv.research, own.trial_id, rule=LENIENT, now_ns=1)
+    rid = submit_candidate(venv.research, own.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
     # what research would get for this spec on the holdout panel, with the validator's configuration
     expected = run_backtest(
         combo(), conf, venv.catalog, venv.ledger, validator_run_config(0, None), stage="reference", fold="expected"
@@ -85,7 +85,7 @@ def test_every_validator_run_of_a_combination_is_one_trial_in_the_validators_led
 ) -> None:
     sel, conf = panels
     own = run_backtest(combo(), sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="t5")
-    submit_candidate(venv.research, own.trial_id, rule=LENIENT, now_ns=1)
+    submit_candidate(venv.research, own.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
     venv.run(provider(conf, []), LENIENT)
     folds = [str(r[0]) for r in venv.vresearch.conn.execute("select fold from trial order by trial_id")]
     assert folds.count("holdout") == 1
@@ -103,7 +103,7 @@ def test_an_ingredient_evaluation_cannot_be_submitted(venv: Env, panels: tuple[P
     )
     assert out.status == "done"
     with pytest.raises(ValidatorError, match="S3"):
-        submit_candidate(venv.research, out.trial_id, rule=LENIENT, now_ns=1)
+        submit_candidate(venv.research, out.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
 
 
 def test_a_changed_ingredient_or_combiner_is_another_spec_for_the_one_query_per_spec_rule(
@@ -112,7 +112,7 @@ def test_a_changed_ingredient_or_combiner_is_another_spec_for_the_one_query_per_
     sel, _ = panels
     cfg = RunConfig(engine="event")
     first = run_backtest(combo(), sel, venv.catalog, venv.ledger, cfg, stage="S3", fold="a")
-    submit_candidate(venv.research, first.trial_id, rule=LENIENT, now_ns=1)
+    submit_candidate(venv.research, first.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
     same = run_backtest(
         combination((ingredient(48), ingredient(24)), INV_VOL),
         sel,
@@ -123,7 +123,7 @@ def test_a_changed_ingredient_or_combiner_is_another_spec_for_the_one_query_per_
         fold="b",
     )
     with pytest.raises(ValidatorError, match="spec"):  # the same ingredients in another order: the same spec
-        submit_candidate(venv.research, same.trial_id, rule=LENIENT, now_ns=2)
+        submit_candidate(venv.research, same.trial_id, rule=LENIENT, kind="precheck", now_ns=2)
     other = run_backtest(
         combination((ingredient(24), ingredient(72)), INV_VOL),
         sel,
@@ -133,7 +133,7 @@ def test_a_changed_ingredient_or_combiner_is_another_spec_for_the_one_query_per_
         stage="S3",
         fold="c",
     )
-    assert submit_candidate(venv.research, other.trial_id, rule=LENIENT, now_ns=3) > 0
+    assert submit_candidate(venv.research, other.trial_id, rule=LENIENT, kind="precheck", now_ns=3) > 0
 
 
 def test_the_access_log_names_the_datasets_of_every_ingredients_panel(venv: Env, panels: tuple[Panel, Panel]) -> None:
@@ -142,7 +142,7 @@ def test_the_access_log_names_the_datasets_of_every_ingredients_panel(venv: Env,
     spec = combination((ingredient(24), positioning), Combiner(kind="equal"))
     own = run_backtest(spec, sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="t5")
     assert own.status == "done"
-    submit_candidate(venv.research, own.trial_id, rule=LENIENT, now_ns=1)
+    submit_candidate(venv.research, own.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
     venv.run(provider(conf, []), LENIENT)
     logged = {r.dataset_id for r in venv.vstore.access_log()}
     assert METRICS in logged and "binance.um.bulk.funding" in logged

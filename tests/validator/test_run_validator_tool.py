@@ -183,5 +183,114 @@ def test_validator_logs_universe_and_exclusion_sha(
     assert logged[0]["exclusions_sha256"] == EXCLUSIONS_SHA256
 
 
+def test_validator_refuses_an_outbox_without_the_request_kind(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P14 = B: research.db before migration 0005 cannot say which request is a cell: exit 3 before validator.db."""
+    import sqlite3
+
+    _ready(root, monkeypatch)
+    _add_v2_row(root)
+    conn = sqlite3.connect(root / "meta" / "research.db")
+    try:
+        conn.execute("alter table validation_request drop column kind")
+    finally:
+        conn.close()
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "validation_request.kind" in json.loads(out.splitlines()[-1])["refused"]
+    assert not (root / "meta" / "validator.db").exists()
+    assert _lock_is_free(root)
+
+
+def _lock_is_free(root: Path) -> bool:
+    from quant_research.capture.lock import InstanceLock
+
+    with InstanceLock(root / "run" / "validator.lock"):
+        return True
+
+
+def test_validator_refuses_when_a_request_names_no_holdout_universe(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P14 = B: process_pending's refusal (a cell request whose fold names no cell) ends the run with exit 3 and
+    the lock released, never a run on the whole universe."""
+    from quant_research.validator.store import ValidatorError
+
+    _ready(root, monkeypatch)
+    _add_v2_row(root)
+
+    def refusing(*_a: object, **_k: object) -> list[process.Outcome]:
+        raise ValidatorError("request 1: cell request fold 'f48' names no cell")
+
+    monkeypatch.setattr(process, "process_pending", refusing)
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "names no cell" in json.loads(out.splitlines()[-1])["refused"]
+    assert _lock_is_free(root)
+
+
+def test_the_holdout_panel_is_built_on_the_request_s_top_m(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P14 = B: the tool's holdout provider loads the v2 panel with the cell's top_m (research's top_m_by_month path)
+    and keeps panels of different top_m apart."""
+    from types import SimpleNamespace
+
+    from quant_research.backtest import panel as panel_module
+    from quant_research.backtest import panel_store
+    from quant_research.strategy.spec import StrategySpec
+    from quant_research.strategy.templates import build
+
+    _ready(root, monkeypatch)
+    _add_v2_row(root)
+    loads: list[tuple[int | None, str]] = []
+
+    def fake_load(*_a: object, top_m: int | None, rule: str, **_k: object) -> SimpleNamespace:
+        loads.append((top_m, rule))
+        return SimpleNamespace(panel=object(), missing=())
+
+    monkeypatch.setattr(panel_store, "load_universe_panel", fake_load)
+
+    def fake_slice(panel: object, *_a: object, **_k: object) -> object:
+        return panel
+
+    monkeypatch.setattr(panel_module, "slice_panel", fake_slice)
+    spec = StrategySpec.model_validate(
+        build("momentum", {"lookback": 24, "quantile": 0.6}, n=2).model_dump(mode="json")
+    )
+
+    def pending(
+        *_a: object, store: ValidatorStore, rule: DecisionRule, holdout: process.HoldoutProvider, **_k: object
+    ) -> list[process.Outcome]:
+        store.ensure_budget(process.EPOCH, rule.k, rule_hash=rule.hash())
+        thirty = holdout(spec, "hist", 0, 30)
+        assert holdout(spec, "hist", 0, 30) is thirty  # cached
+        holdout(spec, "hist", 0, None)
+        return []
+
+    monkeypatch.setattr(process, "process_pending", pending)
+    code, _out = _run(monkeypatch, capsys, [])
+    assert code == 0
+    assert loads == [(30, "binance.um.pit_top100.v2"), (None, "binance.um.pit_top100.v2")]
+
+
+@pytest.mark.parametrize("damage", ["missing", "sha"])
+def test_validator_refuses_a_missing_or_changed_exclusion_list(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    """User item 6 (c3reg): the frozen list missing or not matching its pinned sha is a refusal (exit 3), not a
+    traceback; the lock is released."""
+    from quant_research.catalog import universe_v2
+
+    _ready(root, monkeypatch)
+    _add_v2_row(root)
+    if damage == "missing":
+        monkeypatch.setattr(universe_v2, "EXCLUSIONS_FILE", "docs/universe/no-such-file.json")
+    else:
+        monkeypatch.setattr(universe_v2, "EXCLUSIONS_SHA256", "0" * 64)
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "exclusion" in json.loads(out.splitlines()[-1])["refused"]
+    assert not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
+
+
 def test_validator_rule_hash_unchanged() -> None:
     assert DecisionRule().hash() == "cd87ba40a31843a377ddbf6f5e52a1e9328f82e0b83b42b24b04071bdecfce09"

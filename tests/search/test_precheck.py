@@ -423,10 +423,12 @@ def test_only_the_combinations_own_s3_trial_can_reach_the_validators_outbox(
     ingredient_trial = windows["w2"]["trial_id"]
     assert isinstance(ingredient_trial, int)
     with pytest.raises(ValidatorError, match="S3"):
-        submit_candidate(ledger.store, ingredient_trial, rule=rule, now_ns=1)
+        submit_candidate(ledger.store, ingredient_trial, rule=rule, kind="precheck", now_ns=1)
     own = section(result, "judgement")["s3_trial_id"]
     assert isinstance(own, int)
-    assert submit_candidate(ledger.store, own, rule=rule, now_ns=2) > 0  # the existing path takes it as it is
+    assert (
+        submit_candidate(ledger.store, own, rule=rule, kind="precheck", now_ns=2) > 0
+    )  # the existing path takes it as it is
 
 
 def test_correlated_ingredients_leave_no_combination_and_the_failure_is_recorded(

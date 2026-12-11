@@ -1095,7 +1095,17 @@
   - `tools/backup_research_db.py`.
   - 주간 복기 예약: 백업 다음 복기. 백업 현황과 50 GB 경고를 표시하고, `--direction-share-min 0.3`(등록값)을 쓴다.
 - **c3 등록 문서**: `docs/measurements/2026-12-12-c3-registration.md`(사용자 확정 2026-12-12), ADR-081, operations §27.
-- **다른 계획 셋의 상태**(파일 정리는 변경 범위 밖이라 보류)
-  - `2026-12-07-adr076c4.md`: 8단계 모두 체크돼 있고 끝났다. `status`만 in-progress로 남아 있다.
+- **P14 = B**(e3단계, 사용자 결정 2026-12-12, ADR-081 보강 1)
+  - 검증기는 셀의 top_m을 따른다. 상위 30 셀은 holdout 상위 30(`top_m_by_month`)으로, 상위 100 셀과 사전 점검은 v2 전체로 판정한다.
+  - 요청 종류는 research 마이그레이션 0005의 `validation_request.kind`로 명시한다.
+  - 다음 경우에는 exit 3으로 멈춘다.
+    - fold가 셀을 가리키지 않거나 종류가 없을 때
+    - kind 열이 없을 때
+    - 고정 목록 파일이 없거나 sha가 다를 때
+  - rule hash와 validator.db 스키마는 테스트로 고정했다.
+  - 운영 research.db 마이그레이션은 k2에서 한다.
+- **다른 계획 셋의 상태 정리**(c3reg 브랜치에서 `status: done`, 병합으로 반영)
+  - `2026-12-07-adr076c4.md`: 8단계 모두 체크돼 있고 끝났다.
   - `2026-12-07-causesim.md`: 결과 문서 `working/2026-12-07-funnel-cause-sim.md`가 있고 v3.1 개정 1이 인용한다. 실질적으로 끝났다.
   - `2026-12-08-f1bdesign.md`: 결과 문서 `working/2026-12-08-f1b-design.md`가 있고, ADR-079 등록과 측정이 끝났다. 실질적으로 끝났다.
+  - 뒤의 둘은 main에서 추적되지 않던 파일이다. 브랜치에 들어가므로 k3 병합 전에 main 사본을 지운다.
