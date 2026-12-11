@@ -53,10 +53,49 @@ Describe 'register_campaign_task.ps1' {
 
     It 'passes a c3 configuration on the v5 spaces' {
         $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @(
-            '-RunId', 'c3', '-SpaceVersion', '5', '-SelectionSr', 'residual', '-Stage1Rule', 'r1')
+            '-RunId', 'c3', '-SpaceVersion', '5', '-SelectionSr', 'residual', '-Stage1Rule', 'r1', '-Universe', 'v2')
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match '--run-id c3 --grid preregistered --space-version 5'
-        $r.Output | Should -Match '--selection-sr residual --stage1-rule r1 --selection-rule funnel'
+        $r.Output | Should -Match '--selection-sr residual --stage1-rule r1 --selection-rule funnel --universe v2 '
+    }
+
+    It 'passes the full c3 registration (c3reg) and nothing extra for c2' {
+        $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @(
+            '-Project', 'C:\dev\auto\code', '-RunId', 'c3', '-SpaceVersion', '5', '-SelectionSr', 'residual',
+            '-Universe', 'v2', '-NCap', '957', '-FamilyBudget', '1.5', '-CostCalibration', 'cost-cal-v1:ecb38effb8f1',
+            '-S1Calibrated', '-HarnessRecovery', '2/60')
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match ('--selection-rule funnel --universe v2 --n-cap 957 --family-budget 1\.5 ' +
+            '--cost-calibration cost-cal-v1:ecb38effb8f1 --s1-calibrated --harness-recovery 2/60 --timeframes')
+        $c2 = Invoke-RegisterScript -Name 'register_campaign_task'
+        $c2.Output | Should -Not -Match '--universe|--n-cap|--family-budget|--cost-calibration|--s1-calibrated|--harness'
+    }
+
+    It 'refuses the v5 spaces without an explicit universe' {
+        $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @(
+            '-RunId', 'c3', '-SpaceVersion', '5', '-SelectionSr', 'residual')
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'Universe'
+        $r.Output | Should -Not -Match 'Register per-user scheduled task'
+    }
+
+    It 'refuses c3 options that the campaign tool would refuse at every tick' {
+        $base = @('-RunId', 'c3', '-SpaceVersion', '5', '-SelectionSr', 'residual', '-Universe', 'v2')
+        foreach ($case in @(
+                @{ Args = @('-FamilyBudget', '1.5'); Says = 'NCap' },
+                @{ Args = @('-S1Calibrated'); Says = 'CostCalibration' },
+                @{ Args = @('-HarnessRecovery', '61/60'); Says = 'more than it planted' },
+                @{ Args = @('-HarnessRecovery', '2-60'); Says = 'HarnessRecovery' },
+                @{ Args = @('-CostCalibration', 'cost-cal-v1:XYZ'); Says = 'CostCalibration' },
+                @{ Args = @('-NCap', '0'); Says = 'NCap' },
+                @{ Args = @('-Universe', 'v3'); Says = 'Universe' },
+                @{ Args = @('-Universe', 'V2'); Says = 'Universe' },
+                @{ Args = @('-CostCalibration', 'COST-CAL-V1:ECB38EFFB8F1'); Says = 'CostCalibration' })) {
+            $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments ($base + $case.Args)
+            $r.ExitCode | Should -Not -Be 0
+            $r.Output | Should -Match $case.Says
+            $r.Output | Should -Not -Match 'Register per-user scheduled task'
+        }
     }
 
     It 'refuses an unknown selection SR or stage-1 rule' {
@@ -77,7 +116,7 @@ Describe 'register_campaign_task.ps1' {
             $r.Output | Should -Not -Match 'Register per-user scheduled task'
         }
         $ok = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @(
-            '-RunId', 'c3', '-SelectionRule', 'f1b', '-SpaceVersion', '5', '-SelectionSr', 'raw')
+            '-RunId', 'c3', '-SelectionRule', 'f1b', '-SpaceVersion', '5', '-SelectionSr', 'raw', '-Universe', 'v2')
         $ok.ExitCode | Should -Be 0
         $ok.Output | Should -Match '--selection-sr raw --stage1-rule r0 --selection-rule f1b'
     }
