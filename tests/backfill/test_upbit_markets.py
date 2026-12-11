@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from quant_research.backfill import upbit_markets
 from quant_research.backfill.upbit_markets import (
     BACKFILL_MARKETS,
     D0_MAX_WAIT_S,
@@ -72,14 +73,26 @@ def test_the_backfill_rate_leaves_d0_its_share_of_the_candle_group() -> None:
             check_rate(bad)
 
 
+UP = 10 * 86_400 * NS  # a machine up for days: the stale-age rule alone decides (F-029: never the host's uptime)
+
+
 def test_a_fresh_d0_lock_holds_the_backfill_and_a_stale_or_missing_one_does_not() -> None:
     now = 1_800_000_000 * NS
-    assert not d0_seconds_busy(None, None, now_ns=now)  # no lock file
-    assert d0_seconds_busy(f"{now - 60 * NS} 1234\n", now - 60 * NS, now_ns=now)
-    assert not d0_seconds_busy(f"{now - 901 * NS} 1234\n", now - 1 * NS, now_ns=now)  # stale by its written time
+    assert not d0_seconds_busy(None, None, now_ns=now, uptime_ns=UP)  # no lock file
+    assert d0_seconds_busy(f"{now - 60 * NS} 1234\n", now - 60 * NS, now_ns=now, uptime_ns=UP)
+    # stale by its written time
+    assert not d0_seconds_busy(f"{now - 901 * NS} 1234\n", now - 1 * NS, now_ns=now, uptime_ns=UP)
     # just created, not written yet: judged by the file's age
-    assert d0_seconds_busy("", now - 5 * NS, now_ns=now)
-    assert not d0_seconds_busy("", now - 1_000 * NS, now_ns=now)
+    assert d0_seconds_busy("", now - 5 * NS, now_ns=now, uptime_ns=UP)
+    assert not d0_seconds_busy("", now - 1_000 * NS, now_ns=now, uptime_ns=UP)
+
+
+def test_the_lock_tests_hold_on_a_machine_that_booted_seconds_ago(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F-029 (c3fix1): the CI runner's clock since boot (`time.monotonic_ns` on Linux) can be shorter than the lock
+    ages the tests use; a test that leaves `uptime_ns` out then judged a 60 s old lock "from before the boot" and
+    failed on CI only. The tests pass `uptime_ns`, so they hold whatever the machine's uptime is."""
+    monkeypatch.setattr(upbit_markets, "_since_boot_ns", lambda: 30 * NS)  # the host clock: a process boundary
+    test_a_fresh_d0_lock_holds_the_backfill_and_a_stale_or_missing_one_does_not()
 
 
 def test_a_d0_lock_from_before_this_boot_does_not_hold_the_backfill() -> None:

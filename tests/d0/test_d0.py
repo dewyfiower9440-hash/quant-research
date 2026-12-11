@@ -918,15 +918,27 @@ def test_root_inside_raw_is_refused(tmp_path: Path) -> None:
     assert store.check_root(tmp_path / "qr-data" / "d0").name == "d0"
 
 
+@pytest.mark.parametrize("since_boot_ns", [0, 500_000_000])
+def test_the_lock_tests_hold_on_a_machine_that_booted_moments_ago(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, since_boot_ns: int
+) -> None:
+    """F-029 (c3fix1): `job_lock` judges a lock older than the machine's uptime as left before the boot. The tests
+    pass `uptime_ns`, so a CI runner with a short clock since boot cannot make them take over a held lock."""
+    monkeypatch.setattr(store, "since_boot_ns", lambda: since_boot_ns)  # the host clock: a process boundary
+    test_job_lock_blocks_a_second_run_and_takes_over_a_stale_lock(tmp_path / "a")
+    test_an_empty_fresh_job_lock_is_held_not_taken_over(tmp_path / "b")
+
+
 def test_job_lock_blocks_a_second_run_and_takes_over_a_stale_lock(tmp_path: Path) -> None:
-    with store.job_lock(tmp_path, "1m", now_ns=T0_NS, stale_after_s=120):
+    up = 10 * 86_400 * 10**9  # F-029: a fixed uptime, never the host's (a fresh CI runner judged held locks stale)
+    with store.job_lock(tmp_path, "1m", now_ns=T0_NS, stale_after_s=120, uptime_ns=up):
         with (
             pytest.raises(store.LockedError),
-            store.job_lock(tmp_path, "1m", now_ns=T0_NS + 10**9, stale_after_s=120),
+            store.job_lock(tmp_path, "1m", now_ns=T0_NS + 10**9, stale_after_s=120, uptime_ns=up),
         ):
             pass
         # a crashed holder 10 minutes ago: taken over
-        with store.job_lock(tmp_path, "1m", now_ns=T0_NS + 600 * 10**9, stale_after_s=120) as path:
+        with store.job_lock(tmp_path, "1m", now_ns=T0_NS + 600 * 10**9, stale_after_s=120, uptime_ns=up) as path:
             assert path.exists()
     assert not (tmp_path / "_state" / "locks" / "1m.lock").exists()
 
@@ -986,7 +998,7 @@ def test_an_empty_fresh_job_lock_is_held_not_taken_over(tmp_path: Path) -> None:
     lock.write_text("", encoding="utf-8")  # created by another run a moment ago, pid not written yet
     with (
         pytest.raises(store.LockedError),
-        store.job_lock(tmp_path, "1d", now_ns=time.time_ns(), stale_after_s=3 * 3600),
+        store.job_lock(tmp_path, "1d", now_ns=time.time_ns(), stale_after_s=3 * 3600, uptime_ns=10 * 86_400 * 10**9),
     ):
         pass
     assert lock.exists()
