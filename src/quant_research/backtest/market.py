@@ -12,7 +12,7 @@ Fidelity (§9-5):
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -61,6 +61,8 @@ class Market:
     # that carry a rate and a mark (the ones the engines pay)
     funding_input: int = 0
     funding_applied: int = 0
+    # ADR-080 addendum: the paid settlements by price source ("mark" | "index" | "last"); empty for synthetic markets
+    funding_sources: dict[str, int] = field(default_factory=dict[str, int])
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,10 +247,14 @@ def prepare(
     events: dict[tuple[int, int], list[tuple[float, float]]] = {}
     funding_known = funding_events.height > 0
     funding_input = funding_applied = 0
+    funding_sources: dict[str, int] = {}
     if fidelity == "L1" and funding_known:
         starts = np.array(decisions, dtype=np.int64) + config_latency_ns
         col = {s: i for i, s in enumerate(symbols)}
-        for sym, event_ns, rate, mark in funding_events.select("symbol", "event_ns", "rate", "mark").iter_rows():
+        sourced = "price_source" in funding_events.columns  # real data only (ADR-080 addendum)
+        source_col = pl.col("price_source") if sourced else pl.lit(None, dtype=pl.String).alias("price_source")
+        rows = funding_events.select("symbol", "event_ns", "rate", "mark", source_col).iter_rows()
+        for sym, event_ns, rate, mark, source in rows:
             if sym not in col:
                 continue
             t = int(np.searchsorted(starts, int(event_ns), side="right")) - 1
@@ -258,6 +264,8 @@ def prepare(
             if rate is None or mark is None:
                 continue  # unpaid: counted by the recurrence check (ADR-080)
             funding_applied += 1
+            if source is not None:
+                funding_sources[str(source)] = funding_sources.get(str(source), 0) + 1
             i = col[sym]
             events.setdefault((t, i), []).append((float(rate), float(mark)))
             if not np.isnan(price[t, i]):
@@ -288,6 +296,7 @@ def prepare(
         impact_k=impact_k,
         funding_input=funding_input,
         funding_applied=funding_applied,
+        funding_sources=funding_sources,
     )
     return market, Targets(weight=weight, desire=desire)
 

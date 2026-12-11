@@ -17,6 +17,7 @@ from quant_research.backtest.panel import (
     assemble,
     decision_grid,
     select_top_liquidity,
+    settlement_prices,
     settlements,
 )
 from quant_research.backtest.run import RunConfig, experiment_config, run_backtest, unblob
@@ -92,7 +93,8 @@ def panel() -> Panel:
     frame = assemble(
         decisions, syms, minutes, cfg, mark=mark, funding=funding, members=members, metrics=metrics, spot=spot
     )
-    return Panel(frame, settlements(funding, mark), [("lake/x.parquet", 1)], cfg)
+    # real-data settlements (ADR-080 addendum): mark, else index, else last price of the settlement's minute
+    return Panel(frame, settlement_prices(funding, mark, None, minutes), [("lake/x.parquet", 1)], cfg)
 
 
 @pytest.fixture
@@ -171,7 +173,7 @@ def _with_millis(panel: Panel, ms: int) -> Panel:
     raw = panel.funding.select("symbol", (pl.col("event_ns") + ms * 10**6).alias("event_ns"), "rate")
     funding = raw.rename({"rate": "last_funding_rate"})
     minutes = pl.concat([_minutes(s, k) for k, s in enumerate(["AAA", "BBB", "CCC"])])
-    return Panel(panel.frame, settlements(funding, minutes), panel.files, panel.config)
+    return Panel(panel.frame, settlement_prices(funding, minutes, None, minutes), panel.files, panel.config)
 
 
 def test_settlements_with_milliseconds_are_paid_by_both_engines(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
@@ -216,7 +218,11 @@ def test_a_dropped_settlement_is_flagged_on_the_trial(panel: Panel, env: tuple[C
     holed = Panel(
         panel.frame,
         panel.funding.with_columns(
-            pl.when(pl.col("event_ns") == first).then(None).otherwise(pl.col("mark")).alias("mark")
+            pl.when(pl.col("event_ns") == first).then(None).otherwise(pl.col("mark")).alias("mark"),
+            pl.when(pl.col("event_ns") == first)
+            .then(pl.lit("none"))
+            .otherwise(pl.col("price_source"))
+            .alias("price_source"),
         ),
         panel.files,
         panel.config,
@@ -229,6 +235,52 @@ def test_a_dropped_settlement_is_flagged_on_the_trial(panel: Panel, env: tuple[C
     assert not any("not_modelled" in f for f in flags)  # a dropped settlement is not a missing_data cause
 
 
+def test_a_run_counts_its_settlements_by_price_source(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """ADR-080 addendum: the trial names how many settlements were priced by the mark, the index and the last price."""
+    catalog, ledger = env
+    events = panel.funding.sort("event_ns")
+    by_index, by_last = int(events["event_ns"][6]), int(events["event_ns"][9])
+    mixed = Panel(
+        panel.frame,
+        panel.funding.with_columns(
+            pl.when(pl.col("event_ns") == by_index)
+            .then(pl.lit("index"))
+            .when(pl.col("event_ns") == by_last)
+            .then(pl.lit("last"))
+            .otherwise(pl.col("price_source"))
+            .alias("price_source")
+        ),
+        panel.files,
+        panel.config,
+    )
+    out = run_backtest(_spec(), mixed, catalog, ledger, RunConfig(engine="event"))
+    m = out.metrics
+    assert m["funding_price_index"] == 3 and m["funding_price_last"] == 3  # one row per symbol at each time
+    assert m["funding_price_mark"] == cast(int, m["funding_settlements_applied"]) - 6
+    assert not any("funding_dropped" in str(f) for f in cast(list[object], m["flags"]))
+
+
+def test_a_real_panel_that_pays_no_settlement_is_flagged_with_the_cause(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """Review finding: a real panel whose settlement minutes have no mark, index or last price (a whole price
+    lake missing) paid nothing and said nothing; it now keeps its key and is flagged."""
+    catalog, ledger = env
+    unpriced = Panel(
+        panel.frame,
+        panel.funding.with_columns(pl.lit(None, dtype=pl.Float64).alias("mark"), pl.lit("none").alias("price_source")),
+        panel.files,
+        panel.config,
+    )
+    out = run_backtest(_spec(), unpriced, catalog, ledger, RunConfig(engine="event"))
+    n_in = out.metrics["funding_settlements_in"]
+    assert isinstance(n_in, int) and n_in > 0 and out.metrics["funding_settlements_applied"] == 0
+    flags = [str(f) for f in cast(list[object], out.metrics["flags"])]
+    assert any(f.startswith(f"funding_dropped: all {n_in} settlements unpaid") for f in flags)
+    _, key = experiment_config(_spec(), unpriced, catalog, RunConfig(engine="event"))
+    assert key["funding_rule"] == 2
+
+
 def test_a_panel_without_marks_gets_counts_but_no_new_flag(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
     """The synthetic harness markets (settlements without marks) keep their flags: their causes must not move."""
     catalog, ledger = env
@@ -237,6 +289,7 @@ def test_a_panel_without_marks_gets_counts_but_no_new_flag(panel: Panel, env: tu
     out = run_backtest(_spec(), unmarked, catalog, ledger, RunConfig(engine="event"))
     assert out.metrics["funding_settlements_applied"] == 0
     assert out.metrics["flags"] == []
+    assert not any(k.startswith("funding_price_") for k in out.metrics)  # no source counts on synthetic markets
 
 
 def test_refusals_are_trials_with_reasons(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:

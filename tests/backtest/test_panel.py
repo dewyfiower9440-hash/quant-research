@@ -8,6 +8,7 @@ import polars as pl
 import pytest
 
 from quant_research.backtest.panel import (
+    Panel,
     PanelConfig,
     assemble,
     bars,
@@ -15,6 +16,7 @@ from quant_research.backtest.panel import (
     funding_feature,
     load_panel,
     select_top_liquidity,
+    settlement_prices,
     settlements,
 )
 from quant_research.catalog.bootstrap import bootstrap
@@ -177,6 +179,63 @@ def test_a_duplicated_mark_minute_does_not_duplicate_the_settlement() -> None:
     assert settlements(funding, mark).height == 1
 
 
+# --- ADR-080 addendum (user decision 2026-12-11): a settlement without a mark is priced by the same minute's index
+# open, then the same minute's futures (last) open; never by another minute; every settlement names its source ----
+
+D = 86_400 * 10**9
+BTC_0725 = 1_627_200_000 * 10**9  # 2021-07-25T08:00Z: audit A-M1, the BTC mark files miss 2021-07-24..27
+DAY_0629 = 1_782_748_800 * 10**9  # 2026-06-29T16:00Z: A-M1 mark gap day
+DAY_1028 = 1_793_145_600 * 10**9  # 2026-10-28T00:00Z: A-M1 mark gap day (2026-10-28..29)
+
+
+def _one(symbol: str, at_ns: int, rate: float = 0.0001) -> pl.DataFrame:
+    return pl.DataFrame({"symbol": [symbol], "event_ns": [at_ns], "last_funding_rate": [rate]})
+
+
+def test_a_settlement_with_a_mark_keeps_the_mark_and_names_it() -> None:
+    at = T0 + 2 * M + 7 * MS
+    out = settlement_prices(_one("A", at), minutes("A", 5), minutes("A", 5, start=T0 + 10), minutes("A", 5))
+    assert out.rows() == [("A", at, 0.0001, 102.0, "mark")]
+
+
+def test_a_mark_gap_day_takes_the_same_minutes_index_open() -> None:
+    """A-M1, BTC 2021-07-25: no mark bar all day; the index bar of the settlement's minute prices it."""
+    at = BTC_0725 + 3 * MS
+    index = minutes("BTCUSDT", 3, start=BTC_0725 - M).with_columns(pl.col("open") + 1000.0)
+    out = settlement_prices(_one("BTCUSDT", at), None, index, minutes("BTCUSDT", 3, start=BTC_0725 - M))
+    assert out.rows() == [("BTCUSDT", at, 0.0001, 1101.0, "index")]  # minute 1 of the frames: open 101 + 1000
+
+
+def test_without_mark_and_index_the_same_minutes_futures_open_prices_it() -> None:
+    """A-M1, 2026-06-29: neither mark nor index in the settlement's minute; the futures (last) open is used."""
+    at = DAY_0629 + 2 * MS
+    holed_index = minutes("A", 3, start=DAY_0629 - M, skip=(1,))  # the index lacks exactly that minute
+    out = settlement_prices(_one("A", at), pl.DataFrame(), holed_index, minutes("A", 3, start=DAY_0629 - M))
+    assert out.rows() == [("A", at, 0.0001, 101.0, "last")]
+
+
+def test_no_price_in_the_settlements_minute_leaves_it_unpaid_and_never_borrows_another_minute() -> None:
+    """A-M1, 2026-10-28: all three prices miss the minute while the minutes before and after exist: no fill."""
+    at = DAY_1028 + 5 * MS
+    around = minutes("A", 3, start=DAY_1028 - M, skip=(1,))
+    out = settlement_prices(_one("A", at), around, around, around)
+    assert out.rows() == [("A", at, 0.0001, None, "none")]
+
+
+def test_the_sources_are_judged_per_settlement() -> None:
+    rows = _one("A", T0 + 1 * M).vstack(_one("A", T0 + 2 * M)).vstack(_one("A", T0 + 3 * M))
+    mark = minutes("A", 5, skip=(2, 3))
+    index = minutes("A", 5, skip=(3,))
+    out = settlement_prices(rows, mark, index, minutes("A", 5))
+    assert out["price_source"].to_list() == ["mark", "index", "last"]
+    assert out["mark"].to_list() == [101.0, 102.0, 103.0]
+
+
+def test_the_synthetic_settlements_carry_no_price_source() -> None:
+    """The harness markets keep their frame (and so their key and flags): no source column there."""
+    assert "price_source" not in settlements(_one("A", T0), None).columns
+
+
 def _write(root: Path, dataset: str, frame: pl.DataFrame, symbol: str) -> None:
     write_frame(
         frame.drop("available_ns", "symbol"),
@@ -204,6 +263,41 @@ def test_load_panel_reads_only_the_requested_symbols_and_refuses_the_sealed_hold
             load_panel(
                 pit, tmp_path, ["A"], first_bar_ns=T0, last_bar_ns=sealed, config=PanelConfig(86_400 * 10**9), rule=None
             )
+    finally:
+        catalog.close()
+
+
+def test_load_panel_prices_a_markless_settlement_by_the_index_and_lists_the_index_files(tmp_path: Path) -> None:
+    """ADR-080 addendum: a settlement without a mark in its minute is priced by the index. A funded symbol's index
+    files are part of its data version whether or not they were needed (the panel store keys shards by the same
+    files: review finding, a shard build was refused when only the loader listed them)."""
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    index_ds = "binance.um.bulk.index_klines_1m"
+    try:
+        for sym, mark_skip in (("A", (2,)), ("B", ())):
+            _write(tmp_path, "binance.um.bulk.klines_1m", minutes(sym, 30), sym)
+            _write(tmp_path, "binance.um.bulk.mark_klines_1m", minutes(sym, 30, skip=mark_skip), sym)
+            _write(tmp_path, index_ds, minutes(sym, 30).with_columns(pl.col("open") + 0.5), sym)
+            funding = pl.DataFrame({"event_ns": [T0 + 2 * M + 5 * MS], "last_funding_rate": [0.0001]})
+            write_frame(
+                funding,
+                tmp_path / "lake" / "binance.um.bulk.funding" / "2026-01" / f"{sym}-2026-01-v1.parquet",
+                symbol=sym,
+            )
+        pit = PointInTime(catalog)
+
+        def load(symbol: str) -> Panel:
+            return load_panel(
+                pit, tmp_path, [symbol], first_bar_ns=T0, last_bar_ns=T0 + 10 * M, config=PanelConfig(5 * M), rule=None
+            )
+
+        a = load("A")
+        assert a.funding.select("mark", "price_source").rows() == [(102.5, "index")]
+        assert any(index_ds in p for p, _s in a.files)
+        b = load("B")
+        assert b.funding.select("mark", "price_source").rows() == [(102.0, "mark")]
+        assert any(index_ds in p for p, _s in b.files)  # listed (data version), not needed for pricing
     finally:
         catalog.close()
 

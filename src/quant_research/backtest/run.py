@@ -27,7 +27,7 @@ from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.costs import CostModel, cost_config
 from quant_research.backtest.engines import EngineResult, EngineUnsupported, run_event, run_vector
 from quant_research.backtest.market import F64, Fidelity, FidelityUnavailable, Targets, prepare
-from quant_research.backtest.panel import Panel, select_top_liquidity
+from quant_research.backtest.panel import PRICE_SOURCES, Panel, select_top_liquidity
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import Stage, TrialHandle, TrialLedger, TrialOrigin
 from quant_research.search.archive import exposure_metrics, probe_vector
@@ -195,18 +195,21 @@ def experiment_config(
         "symbols": sorted(set(frame["symbol"].to_list())),
         "evaluate_from_ns": panel.evaluate_from_ns,
     }
-    if marked_settlements(panel):  # ADR-080: settled by minute; a panel without marks keeps its old key
+    if real_settlements(panel):  # ADR-080: settled by the minute's price; the synthetic markets keep their old key
         run_config["funding_rule"] = FUNDING_RULE
     return h, run_config
 
 
-FUNDING_RULE = 2  # ADR-080: settlement marks by the settlement's minute (1 = the exact-time join, F-027)
+# ADR-080 and its addendum: the price of the settlement's own minute, mark, else index, else last (1 = the
+# exact-time mark join, F-027). Defined before any trial used 2, so the addendum keeps the number.
+FUNDING_RULE = 2
 
 
-def marked_settlements(panel: Panel) -> bool:
-    """Whether any funding settlement of the panel carries a mark (real data; the synthetic markets have none)."""
-    funding = panel.funding
-    return funding.height > 0 and "mark" in funding.columns and funding["mark"].is_not_null().any()
+def real_settlements(panel: Panel) -> bool:
+    """Whether the panel's settlements come from real data: `load_panel` names each one's price source
+    (`settlement_prices`); the synthetic markets (`settlements`) have no source column. Not judged by whether a
+    mark exists, so a panel whose price lake is missing keeps its key and is flagged (review finding)."""
+    return panel.funding.height > 0 and "price_source" in panel.funding.columns
 
 
 def _evaluate(
@@ -266,7 +269,8 @@ class Simulation:
     funding_known: bool
     funding_input: int = 0  # ADR-080: settlements inside the simulated intervals / the ones paid
     funding_applied: int = 0
-    funding_marked: bool = False  # the panel's settlements carry marks (real data; the synthetic markets do not)
+    funding_real: bool = False  # the panel's settlements name their price source (real data, `real_settlements`)
+    funding_sources: dict[str, int] = field(default_factory=dict[str, int])  # paid settlements by price source
 
 
 def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
@@ -335,7 +339,8 @@ def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
         market.funding_known,
         funding_input=market.funding_input,
         funding_applied=market.funding_applied,
-        funding_marked=marked_settlements(panel),
+        funding_real=real_settlements(panel),
+        funding_sources=market.funding_sources,
     )
 
 
@@ -351,8 +356,21 @@ def _metrics(spec: StrategySpec, sim: Simulation, config: RunConfig) -> dict[str
     metrics["funding_settlements_in"] = sim.funding_input
     metrics["funding_settlements_applied"] = sim.funding_applied
     dropped = sim.funding_input - sim.funding_applied
-    if sim.funding_marked and dropped:  # ADR-080; worded without "not_modelled" (no missing_data cause)
-        flags.append(f"funding_dropped: {dropped} of {sim.funding_input} settlements had no mark or rate")
+    if sim.funding_real:  # ADR-080 addendum: real data names the price source of every paid settlement
+        for source in PRICE_SOURCES:
+            metrics[f"funding_price_{source}"] = sim.funding_sources.get(source, 0)
+    # ADR-080; worded without "not_modelled" (no missing_data cause). Dropped = no rate, or no mark, index or last
+    # price in the settlement's minute; a real panel that paid none of its settlements says so (review finding)
+    if sim.funding_real and dropped and not sim.funding_applied:
+        flags.append(
+            f"funding_dropped: all {dropped} settlements unpaid (no mark, index or last price in their minutes, "
+            "or no rate): check the panel's price lake files"
+        )
+    elif sim.funding_real and dropped:
+        flags.append(
+            f"funding_dropped: {dropped} of {sim.funding_input} settlements had no mark, index or last price in "
+            "their minute, or no rate"
+        )
     flags += sim.res.notes
     metrics["flags"] = flags
     return metrics
@@ -423,6 +441,10 @@ def _evaluate_combination(
     metrics["flags"] = flags
     for key in ("funding_settlements_in", "funding_settlements_applied"):  # ADR-080: every ingredient's settlements
         metrics[key] = sum(cast(int, p.metrics.get(key, 0)) for p in parts)
+    for source in PRICE_SOURCES:  # ADR-080 addendum: the price sources too, on real data only
+        key = f"funding_price_{source}"
+        if any(key in p.metrics for p in parts):
+            metrics[key] = sum(cast(int, p.metrics.get(key, 0)) for p in parts)
     frame = select_top_liquidity(panel.frame, spec.universe.n)
     eligible = "selected" if "selected" in frame.columns else "member"
     resid, beta = residual_series(combined.daily, benchmark_daily(frame, decisions, eligible))

@@ -23,7 +23,7 @@ from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog, Instrument, LagPolicy
 from quant_research.data.access import PointInTime, SealViolationError
 from quant_research.data.lake import write_frame
-from quant_research.strategy.ops import KLINES, MARK, SPOT
+from quant_research.strategy.ops import FUNDING, KLINES, MARK, SPOT
 
 M = 60 * 10**9
 H = 60 * M
@@ -128,6 +128,41 @@ def test_a_shard_is_built_once_and_rebuilt_when_its_inputs_change(env: tuple[Cat
     catalog.add_lag_policy(LagPolicy(KLINES, 30 * M, "test: re-calibrated"))
     lagged, rebuilt_lag = store.shard(pit, root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=(KLINES,))
     assert rebuilt_lag and lagged.key != changed.key
+
+
+def test_a_shard_with_a_markless_settlement_is_built_and_keyed_by_the_index_files(env: tuple[Catalog, Path]) -> None:
+    """Review finding (ADR-080 addendum 1): the loader reads the index files for a settlement minute without a
+    mark; the store's key did not list them, so the shard build was refused as 'files changed' on every run. The
+    index files of a funded symbol are part of the key (and the data version), read or not."""
+    catalog, root = env
+    index_ds = "binance.um.bulk.index_klines_1m"
+    settle = JAN + 10 * D
+    holed = _minutes(JAN, FEB, 1.0, seed=hash(("AUSDT", "2026-01")) % 1000).filter(pl.col("event_ns") != settle)
+    write_frame(holed, root / "lake" / MARK / "2026-01" / "AUSDT-2026-01-v2.parquet", symbol="AUSDT")
+    funding = pl.DataFrame({"event_ns": [settle + 5 * 10**6], "last_funding_rate": [0.0001]})
+    write_frame(funding, root / "lake" / FUNDING / "2026-01" / "AUSDT-2026-01-v1.parquet", symbol="AUSDT")
+    for month, lo, hi in (("2026-01", JAN, FEB), ("2026-02", FEB, MAR)):
+        _write(root, "AUSDT", month, lo, hi, 1.0, ds=index_ds)
+    store = PanelStore(root / "cache" / "panels")
+    pit = PointInTime(catalog)
+    datasets = (KLINES, MARK, FUNDING)
+    meta, built = store.shard(pit, root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=datasets)
+    assert built and sum(index_ds in p for p, _s in meta.files) == 2
+    direct = load_panel(
+        pit,
+        root,
+        ["AUSDT"],
+        first_bar_ns=JAN,
+        last_bar_ns=WINDOW.last_bar_ns(CONFIG),
+        config=CONFIG,
+        rule=RULE,
+        datasets=datasets,
+    )
+    assert sorted(direct.files) == sorted(meta.files)  # one data version whichever path built the panel
+    assert direct.funding["price_source"].to_list() == ["index"]
+    _write(root, "AUSDT", "2026-01", JAN, FEB, 1.0, version="v2", ds=index_ds)  # a regenerated index file
+    changed, rebuilt = store.shard(pit, root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=datasets)
+    assert rebuilt and changed.key != meta.key
 
 
 def test_a_multiplier_contract_reads_its_spot_pair_under_the_spot_name_through_the_store(

@@ -22,7 +22,7 @@ import polars as pl
 
 from quant_research.catalog.universe_load import split_multiplier
 from quant_research.data.access import PointInTime
-from quant_research.data.lake import load_bulk
+from quant_research.data.lake import bulk_files, load_bulk
 from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT, TAKER_BUY_QUOTE
 
 MINUTE_NS = 60 * 10**9
@@ -348,7 +348,28 @@ def load_panel(
                 spot_multiplier=multiplier,
             )
         )
-        funding_parts.append(settlements(frames.get(FUNDING), frames.get(MARK)))
+        priced = settlement_prices(frames.get(FUNDING), frames.get(MARK), None, frames[KLINES])
+        index_files = funding_index_files(data_root, symbol, months, datasets)
+        # ADR-080 addendum: a funded symbol's index files are part of its data version (and of the panel store's
+        # key, `price_datasets`), read or not, so both paths name the same files (review finding)
+        files += index_files
+        if index_files and FUNDING in frames and priced["price_source"].is_in(["last", "none"]).any():
+            # a settlement minute without a mark is priced by the index first; the index is read only for such a
+            # symbol, its 1m rows kept only for those minutes
+            read = load_bulk(data_root, INDEX, [symbol], months)
+            if read.frame.height:
+                pit.check_span(INDEX, first_bar_ns, latest)
+                needed = priced.filter(pl.col("price_source") != "mark").select(
+                    (pl.col("event_ns") // MINUTE_NS * MINUTE_NS).alias("event_ns")
+                )
+                index = pit.rows_visible(read.frame, INDEX).join(needed.unique(), on="event_ns", how="semi")
+                priced = settlement_prices(
+                    frames.get(FUNDING),
+                    frames.get(MARK),
+                    index.with_columns(pl.lit(symbol).alias("symbol")),
+                    frames[KLINES],
+                )
+        funding_parts.append(priced)
         del frames
     frame = pl.concat(parts, how="diagonal_relaxed").sort(["decision_ns", "symbol"])
     return Panel(frame, pl.concat(funding_parts, how="diagonal_relaxed"), files, config)
@@ -422,6 +443,75 @@ def settlements(funding: pl.DataFrame | None, mark: pl.DataFrame | None) -> pl.D
         events.join(prices, on=["symbol", "_minute"], how="left")
         .drop("_minute")
         .select("symbol", "event_ns", "rate", "mark")
+        .sort(["symbol", "event_ns"])
+    )
+
+
+INDEX = "binance.um.bulk.index_klines_1m"  # read by the loader only to price a settlement without a mark
+PRICE_SOURCES = ("mark", "index", "last")  # ADR-080 addendum: the order a settlement's price is taken in
+
+
+def price_datasets(datasets: Sequence[str]) -> list[str]:
+    """The datasets a panel of `datasets` may read: with funding also the index klines (the second settlement price,
+    ADR-080 addendum 1). The panel store keys a shard by the files of all of them."""
+    extra = [INDEX] if FUNDING in datasets and INDEX not in datasets else []
+    return [*datasets, *extra]
+
+
+def funding_index_files(
+    data_root: Path, symbol: str, months: Sequence[str], datasets: Sequence[str]
+) -> list[tuple[str, int]]:
+    """(path, size) of the symbol's index files a funded panel depends on (empty without funding)."""
+    if INDEX not in price_datasets(datasets) or INDEX in datasets:
+        return []
+    return [
+        (f.relative_to(data_root).as_posix(), f.stat().st_size) for f in bulk_files(data_root, INDEX, [symbol], months)
+    ]
+
+
+def _minute_open(frame: pl.DataFrame | None, name: str) -> pl.DataFrame:
+    schema = {"symbol": pl.String, "_minute": pl.Int64, name: pl.Float64}
+    if frame is None or not frame.height:
+        return pl.DataFrame(schema=schema)
+    return (
+        frame.select("symbol", pl.col("event_ns").cast(pl.Int64).alias("_minute"), pl.col("open").cast(pl.Float64))
+        .rename({"open": name})
+        .unique(subset=["symbol", "_minute"], keep="first", maintain_order=True)
+    )
+
+
+def settlement_prices(
+    funding: pl.DataFrame | None,
+    mark: pl.DataFrame | None,
+    index: pl.DataFrame | None,
+    last: pl.DataFrame | None,
+) -> pl.DataFrame:
+    """Real-data settlements (ADR-080 and its addendum, user decision 2026-12-11): (symbol, event_ns, rate, mark,
+    price_source). The price is the open of the settlement's own minute (`event_ns` floored to the minute, never a
+    later or an earlier minute) from the mark klines, else the index klines, else the futures (last) klines; the
+    `mark` column holds the price used and `price_source` names it ("mark" | "index" | "last"), "none" when no
+    source has a bar in that minute (then the settlement is not paid and counts as dropped). Both rows of a
+    same-minute pair are settled (ADR-080 decision 2). The synthetic markets use `settlements` (no source column)."""
+    schema = {
+        "symbol": pl.String,
+        "event_ns": pl.Int64,
+        "rate": pl.Float64,
+        "mark": pl.Float64,
+        "price_source": pl.String,
+    }
+    if funding is None or not funding.height:
+        return pl.DataFrame(schema=schema)
+    out = funding.select(
+        "symbol", pl.col("event_ns").cast(pl.Int64), pl.col("last_funding_rate").cast(pl.Float64).alias("rate")
+    ).with_columns((pl.col("event_ns") // MINUTE_NS * MINUTE_NS).alias("_minute"))
+    for name, frame in zip(PRICE_SOURCES, (mark, index, last), strict=True):
+        out = out.join(_minute_open(frame, f"_{name}"), on=["symbol", "_minute"], how="left")
+    source = pl.when(pl.col("_mark").is_not_null()).then(pl.lit("mark"))
+    source = source.when(pl.col("_index").is_not_null()).then(pl.lit("index"))
+    source = source.when(pl.col("_last").is_not_null()).then(pl.lit("last")).otherwise(pl.lit("none"))
+    return (
+        out.with_columns(pl.coalesce("_mark", "_index", "_last").alias("mark"), source.alias("price_source"))
+        .select(list(schema))
         .sort(["symbol", "event_ns"])
     )
 
