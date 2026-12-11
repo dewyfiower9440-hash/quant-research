@@ -713,3 +713,20 @@ def test_a_neighbour_without_data_takes_the_ingredients_eligibility() -> None:
     result = IngredientResult(planned[0], good, (("a+1", {"w1": blank, "w2": good["w2"]}),), False, tuple(reasons))
     found = failures(listed_, [result], Selection((), (), (), ()), None)
     assert found[0]["type"] == "ingredient_no_data"
+
+
+# --- c3fix2: a registered re-run supersedes the pre-check it repeats (ADR-080 addendum 2) ---
+
+
+def test_a_re_run_supersedes_the_pre_check_it_repeats() -> None:
+    """The original record judged with the code before funding_rule 2: only the re-run counts in what is summed
+    over records (area batches, calibration points); a trial record never supersedes anything."""
+    from quant_research.search.precheck import superseded_by
+
+    original = {"precheck_id": "t5-r1", "trial": False}
+    rerun = {"precheck_id": "t5-r1b", "trial": False, "rerun_of": "t5-r1"}
+    trial = {"precheck_id": "x", "trial": True, "rerun_of": "other"}
+    assert superseded_by([original, rerun, trial]) == {"t5-r1": "t5-r1b"}
+    assert superseded_by([original]) == {}
+    with pytest.raises(PrecheckError, match="two re-runs"):
+        superseded_by([original, rerun, {"precheck_id": "t5-r1c", "trial": False, "rerun_of": "t5-r1"}])

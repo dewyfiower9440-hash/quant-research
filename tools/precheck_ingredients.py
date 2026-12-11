@@ -206,6 +206,19 @@ def unready(root: Path) -> frozenset[str]:
     return unready_datasets({str(k): parse_state(str(k), v) for k, v in raw.items()})
 
 
+def area_states(
+    states: Sequence[Mapping[str, object]], *, own_id: str, record: Mapping[str, object]
+) -> list[Mapping[str, object]]:
+    """The records a pre-check's area evidence counts: every other record, then its own (c3fix2): a record a re-run
+    supersedes (`search.precheck.superseded_by`, this run included) is left out, so one list is never two batches of
+    one area. The superseded record's trials stay in the prior N (only the batch count changes)."""
+    from quant_research.search.precheck import superseded_by
+
+    gone = superseded_by([*states, record])
+    others = [s for s in states if s.get("precheck_id") != own_id and s.get("precheck_id") not in gone]
+    return [*others, record]
+
+
 def mark_rerun(record: dict[str, object], rerun: Rerun | None) -> dict[str, object]:
     """A re-run's record names the pre-check it repeats and why (c3fix1); a first run's record is unchanged."""
     if rerun is not None:
@@ -276,6 +289,17 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path, rerun:
         s.get("precheck_id") == rerun[0] and s.get("list_sha256") == sha for s in states
     ):  # c3fix1: a re-run repeats a pre-check that ran (on this very list)
         return refuse(f"re-run {plist.precheck_id} needs the record of {rerun[0]} for this list (run/precheck-*.json)")
+    if rerun is not None:
+        # c3fix2 re-review: a record of another re-run of the same pre-check refuses this one now, before any trial
+        # (the area evidence would otherwise raise only after the whole run)
+        from quant_research.search.precheck import superseded_by
+
+        try:
+            # its own earlier record is left out here: that one is "already ran" below, not a second re-run
+            not_mine = [s for s in states if s.get("precheck_id") != plist.precheck_id]
+            superseded_by([*not_mine, {"precheck_id": plist.precheck_id, "trial": False, "rerun_of": rerun[0]}])
+        except PrecheckError as e:
+            return refuse(str(e))
     for earlier in states:
         if earlier.get("precheck_id") != plist.precheck_id:
             continue
@@ -346,8 +370,7 @@ def _run_locked(plist: PrecheckList, sha: str, root: Path, run_dir: Path, rerun:
         if plist.area is not None and isinstance(area, str):  # ADR-072 exhausted rule for the combination's area
             numbers = plist.area
             rule = ExhaustRule(numbers.max_undetermined_share, numbers.min_power, RHO_UPPER_COVERAGE_OK)
-            others = [s for s in states if s.get("precheck_id") != plist.precheck_id]
-            evidence = area_evidence([*others, record], area, numbers)
+            evidence = area_evidence(area_states(states, own_id=plist.precheck_id, record=record), area, numbers)
             state, why = area_state(evidence, rule)
             record["area_state"] = {"state": state, "why": why, "batches": evidence.batches, "budget": evidence.budget}
             ledger_path = run_dir / "absence-ledger.json"
@@ -432,6 +455,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"re-run {a.rerun_as} is registered for list {list_sha256[:12]} / {original}, "
             f"not {sha[:12]} / {plist.precheck_id}"
         )
+    if twins := sorted(k for k, v in REGISTERED_RERUNS.items() if v[1] == original and k != a.rerun_as):
+        # c3fix2: one pre-check is superseded by one re-run at most (`search.precheck.superseded_by`)
+        return refuse(f"two re-runs of {original} are registered: {a.rerun_as}, {', '.join(twins)}")
     return run_registered(plist.model_copy(update={"precheck_id": str(a.rerun_as)}), sha, (original, reason))
 
 

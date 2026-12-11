@@ -35,6 +35,17 @@ def test_the_weekly_report_shows_the_calibration_of_the_precheck_predictions(tmp
     assert "t5-r1" in text
 
 
+def test_a_re_run_replaces_its_original_in_the_weekly_calibration(tmp_path: Path) -> None:
+    """c3fix2: t5-r1b (rerun_of t5-r1) supersedes t5-r1; the report counts the re-run's four points once and names
+    the superseded record."""
+    (tmp_path / "precheck-t5-r1.json").write_text(json.dumps(RECORD), encoding="utf-8")
+    rerun = RECORD | {"precheck_id": "t5-r1b", "rerun_of": "t5-r1"}
+    (tmp_path / "precheck-t5-r1b.json").write_text(json.dumps(rerun), encoding="utf-8")
+    text = section(tmp_path, n_bins=None, min_count=None, max_ece_pp=None, min_dense_share=None)
+    assert "예측 4개" in text and "기록: t5-r1b," in text
+    assert "t5-r1: superseded_by t5-r1b" in text
+
+
 def test_without_the_curves_numbers_the_section_says_so(tmp_path: Path) -> None:
     (tmp_path / "precheck-t5-r1.json").write_text(json.dumps(RECORD), encoding="utf-8")
     text = section(tmp_path, n_bins=None, min_count=None, max_ece_pp=None, min_dense_share=None)

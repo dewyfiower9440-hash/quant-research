@@ -46,17 +46,21 @@ def precheck_calibration(
     points of every `precheck-*.json` record (trial records are `trial-precheck-*`, never read), one curve per kind
     (eligibility and R0 live on different scales). The curve's numbers are arguments with no default (brain rule):
     without them the section lists the points only. An unreadable record is an error, never skipped."""
-    from quant_research.brain.calibration_curve import CalibrationPoint, calibrate, points_of_precheck, to_markdown
+    from quant_research.brain.calibration_curve import calibrate, points_of_precheck, points_of_prechecks, to_markdown
 
-    points: list[CalibrationPoint] = []
+    records: list[Mapping[str, object]] = []
     for f in sorted(run.glob("precheck-*.json")):
         try:
             record = cast(Mapping[str, object], json.loads(f.read_text(encoding="utf-8")))
-            points += points_of_precheck(record)
+            points_of_precheck(record)  # each record is checked on its own (a bad one is named)
         except (ValueError, OSError) as e:
             raise ValueError(f"unreadable pre-check record {f.name}: {e}") from e
+        records.append(record)
+    # c3fix2 (ADR-080 addendum 2): a re-run replaces the record it repeats (judged before funding_rule 2)
+    points, superseded = points_of_prechecks(records)
     sources = sorted({p.precheck_id for p in points})
     lines = ["## 사전 점검 예측의 보정 (ADR-075)", "", f"- 기록: {', '.join(sources) or '없음'}, 예측 {len(points)}개"]
+    lines += [f"- {old}: superseded_by {new} (재실행만 센다)" for old, new in sorted(superseded.items())]
     numbers = (n_bins, min_count, max_ece_pp, min_dense_share)
     if any(x is None for x in numbers):
         lines.append("- 보정 곡선 수치(구간 수, 최소 표본, ECE 상한, 조밀 비율): 인자 없음 (미등록 수치), 점만 센다")

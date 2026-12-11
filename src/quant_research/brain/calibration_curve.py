@@ -178,6 +178,35 @@ def points_of_precheck(record: Mapping[str, object]) -> list[CalibrationPoint]:
     return out
 
 
+def superseded_by(records: Sequence[Mapping[str, object]]) -> dict[str, str]:
+    """original pre-check id -> the registered re-run that replaces it (c3fix2, ADR-080 addendum 2): the original
+    was judged with the code before funding_rule 2, so only the re-run's outcome counts. The same rule as
+    `search.precheck.superseded_by` (this module stays pure; a test holds the two equal). A trial record
+    supersedes nothing; two re-runs of one id are refused."""
+    out: dict[str, str] = {}
+    for r in records:
+        original = r.get("rerun_of")
+        if r.get("trial") is True or not isinstance(original, str):
+            continue
+        if original in out:
+            raise ValueError(
+                f"two re-runs supersede pre-check {original!r}: {out[original]!r}, {r.get('precheck_id')!r}"
+            )
+        out[original] = str(r.get("precheck_id"))
+    return out
+
+
+def points_of_prechecks(records: Sequence[Mapping[str, object]]) -> tuple[list[CalibrationPoint], dict[str, str]]:
+    """The calibration points of several registered pre-check records, a superseded record left out (its re-run's
+    points stand for the same registered predictions), and the table of what was superseded (for the report)."""
+    gone = superseded_by(records)
+    points: list[CalibrationPoint] = []
+    for r in records:
+        if str(r.get("precheck_id", "")) not in gone:
+            points += points_of_precheck(r)
+    return points, gone
+
+
 def to_markdown(c: Calibration) -> str:
     def f(x: float | None, pct: bool = True) -> str:
         if x is None:

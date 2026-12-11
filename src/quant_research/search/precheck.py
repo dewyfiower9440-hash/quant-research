@@ -764,6 +764,25 @@ def load_states(run_dir: Path) -> list[Json]:
     return out
 
 
+def superseded_by(states: Sequence[Mapping[str, object]]) -> dict[str, str]:
+    """original pre-check id -> the registered re-run that supersedes it (c3fix2, ADR-080 addendum 2): a record that
+    names `rerun_of` (tools/precheck_ingredients.py `--rerun-as`) repeats a pre-check judged with the code before
+    funding_rule 2, so only the re-run counts wherever records are summed (area batches, calibration points). The
+    original record stays on disk and its trials stay in the prior N; a trial record supersedes nothing. Two re-runs
+    of one id are refused, never one picked."""
+    out: dict[str, str] = {}
+    for s in states:
+        original = s.get("rerun_of")
+        if s.get("trial") is True or not isinstance(original, str):
+            continue
+        if original in out:
+            raise PrecheckError(
+                f"two re-runs supersede pre-check {original!r}: {out[original]!r}, {s.get('precheck_id')!r}"
+            )
+        out[original] = str(s.get("precheck_id"))
+    return out
+
+
 def area_evidence(states: Sequence[Mapping[str, object]], area: str, numbers: AreaNumbers) -> AreaEvidence:
     """ADR-072 decision 3 for a combination area (ADR-073 decision 6): the registered pre-checks that judged a
     combination of this area are its batches; the ones that passed the gate its R0 candidates. A pre-check that

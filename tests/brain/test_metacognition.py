@@ -114,6 +114,40 @@ def test_a_precheck_record_gives_one_point_per_ingredient_and_one_for_r0() -> No
     assert [(p.kind, p.prediction.passed) for p in got] == [("eligible", True), ("r0", True)]
 
 
+def test_a_re_run_supersedes_the_points_of_the_precheck_it_repeats() -> None:
+    """c3fix2 (ADR-080 addendum 2): the original record judged with the code before funding_rule 2; its re-run
+    (rerun_of) replaces it, so the same registered predictions are never counted twice. The table names the
+    superseded record."""
+    rerun = T5_R1_RECORD | {
+        "precheck_id": "t5-r1b",
+        "rerun_of": "t5-r1",
+        "ingredients": [
+            {"id": "dv-funding-carry", "eligible": True},
+            {"id": "fl-taker-share", "eligible": False},
+            {"id": "px-momentum", "eligible": False},
+        ],
+    }
+    points, superseded = cc.points_of_prechecks([T5_R1_RECORD, rerun])
+    assert superseded == {"t5-r1": "t5-r1b"}
+    assert {p.precheck_id for p in points} == {"t5-r1b"} and len(points) == 4
+    assert [p.prediction.passed for p in points if p.kind == "eligible"] == [True, False, False]
+    alone, none = cc.points_of_prechecks([T5_R1_RECORD])
+    assert none == {} and alone == cc.points_of_precheck(T5_R1_RECORD)
+    with pytest.raises(ValueError, match="two re-runs"):
+        cc.points_of_prechecks([T5_R1_RECORD, rerun, rerun | {"precheck_id": "t5-r1c"}])
+
+
+def test_the_brain_and_the_precheck_tool_agree_on_what_a_re_run_supersedes() -> None:
+    """The brain stays a pure module, so it computes the rule itself: it must match `search.precheck.superseded_by`."""
+    from quant_research.search.precheck import superseded_by
+
+    rerun = T5_R1_RECORD | {"precheck_id": "t5-r1b", "rerun_of": "t5-r1"}
+    other = T5_R1_RECORD | {"precheck_id": "t5-r2"}
+    trial = T5_R1_RECORD | {"precheck_id": "x", "trial": True, "rerun_of": "t5-r2"}
+    for records in ([T5_R1_RECORD], [T5_R1_RECORD, rerun], [T5_R1_RECORD, rerun, other], [other, trial]):
+        assert cc.superseded_by(records) == superseded_by(records)
+
+
 def test_a_trial_or_unpredicted_precheck_record_is_refused() -> None:
     with pytest.raises(ValueError, match="trial"):
         cc.points_of_precheck(T5_R1_RECORD | {"trial": True})

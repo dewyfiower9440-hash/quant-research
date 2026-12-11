@@ -365,10 +365,12 @@ def test_a_re_run_that_has_its_record_is_final_too(
     plist = parse_list(path.read_bytes())
     sha = list_sha(path.read_bytes())
     for pid in (plist.precheck_id, new_id):
-        record = {"precheck_id": pid, "list_sha256": sha, "trials": {PRECHECK_PRIOR: 13}}
+        record: dict[str, object] = {"precheck_id": pid, "list_sha256": sha, "trials": {PRECHECK_PRIOR: 13}}
+        if pid == new_id:  # a re-run's record names what it repeats (`mark_rerun`), as the real one does
+            record["rerun_of"] = plist.precheck_id
         (run_dir / f"precheck-{pid}.json").write_text(json.dumps(record), encoding="utf-8")
     assert main(["--list", str(path), "--rerun-as", new_id]) == 3
-    assert "already ran" in refusal(capsys)
+    assert "already ran" in refusal(capsys)  # its own record, not "two re-runs" (c3fix2 re-review)
 
 
 def test_a_re_run_with_its_original_record_passes_the_checks_and_counts_it_in_the_prior_n(
@@ -401,3 +403,50 @@ def test_a_re_run_record_names_the_pre_check_it_repeats() -> None:
 def test_a_trial_cannot_be_a_re_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--list", str(EXAMPLE), "--trial", "--synthetic", "--out", str(tmp_path), "--rerun-as", "x"]) == 3
     assert "--rerun-as" in refusal(capsys)
+
+
+# --- c3fix2: the area evidence of a pre-check never counts a superseded record ---
+
+
+def test_the_area_evidence_leaves_out_its_own_id_and_every_superseded_record() -> None:
+    """A re-run (its record names rerun_of) supersedes the original: the original judged the list with the code
+    before funding_rule 2, so the same list is never two batches of one area."""
+    area_states = cast(Callable[..., list[dict[str, object]]], TOOL["area_states"])
+    original = {"precheck_id": "t5-r1", "trial": False, "area": "A"}
+    other = {"precheck_id": "t5-r2", "trial": False, "area": "A"}
+    rerun = {"precheck_id": "t5-r1b", "trial": False, "area": "A", "rerun_of": "t5-r1"}
+    # the re-run itself running: its own original drops out, the other pre-check stays
+    got = area_states([original, other], own_id="t5-r1b", record=rerun)
+    assert [s["precheck_id"] for s in got] == ["t5-r2", "t5-r1b"]
+    # a later pre-check reading both records: only the re-run of t5-r1 counts
+    later = {"precheck_id": "t5-r3", "trial": False, "area": "A"}
+    got = area_states([original, other, rerun], own_id="t5-r3", record=later)
+    assert [s["precheck_id"] for s in got] == ["t5-r2", "t5-r1b", "t5-r3"]
+    # no re-run anywhere: every other record counts (as before)
+    got = area_states([original, other], own_id="t5-r3", record=later)
+    assert [s["precheck_id"] for s in got] == ["t5-r1", "t5-r2", "t5-r3"]
+
+
+def test_a_second_re_run_of_the_same_pre_check_is_refused_before_any_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """c3fix2 re-review: two re-runs may never supersede one pre-check. A second one is refused at the start (its
+    record would otherwise fail only after every trial was spent), from the records on disk and from the table."""
+    path, run_dir, first = _rerun_setup(tmp_path, monkeypatch, record_of=parse_list(EXAMPLE.read_bytes()).precheck_id)
+    plist = parse_list(path.read_bytes())
+    sha = list_sha(path.read_bytes())
+    second = f"{plist.precheck_id}-c"
+    tool_main = TOOL["main"]
+    assert isinstance(tool_main, types.FunctionType)
+    table = {first: (sha, plist.precheck_id, "first"), second: (sha, plist.precheck_id, "second")}
+    monkeypatch.setitem(tool_main.__globals__, "REGISTERED_RERUNS", table)
+    # the table alone names two re-runs of one pre-check: refused before anything is read
+    assert main(["--list", str(path), "--rerun-as", second]) == 3
+    assert "two re-runs" in refusal(capsys)
+    # the records: the first re-run already ran, the table now holds only the second
+    monkeypatch.setitem(tool_main.__globals__, "REGISTERED_RERUNS", {second: table[second]})
+    record = {"precheck_id": first, "list_sha256": sha, "trials": {PRECHECK_PRIOR: 13}, "rerun_of": plist.precheck_id}
+    (run_dir / f"precheck-{first}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert main(["--list", str(path), "--rerun-as", second]) == 3
+    assert "two re-runs" in refusal(capsys)
+    assert not (tmp_path / "data" / "meta").exists()  # no database opened: no trial was started
