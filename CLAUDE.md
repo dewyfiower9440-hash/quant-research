@@ -181,6 +181,18 @@ Stack: Python (uv)
   A re-run record supersedes the one it repeats (c3fix2: `search.precheck.superseded_by`, read-time only): the
   calibration curve (`brain.calibration_curve.points_of_prechecks`) and the pre-check's area batches
   (`area_states`) count the re-run alone; the superseded record's trials stay in the prior N
+- c3 registration (c3reg, 2026-12-12, ADR-081; registration `docs/measurements/2026-12-12-c3-registration.md`, runbook
+  `docs/operations.md` §27; F1b confirmation "no": ADR-079 addendum 2, c3 = funnel + r0 + residual): universe rule
+  `binance.um.pit_top100.v2` = v1 minus non-crypto (`catalog/universe_v2.py`, frozen list
+  `docs/universe/pit_top100-v2-exclusions.json` pinned by `EXCLUSIONS_SHA256`, each cut from its onboard date;
+  `catalog/universe_load.py` `PIT_RULE_V1` / `PIT_RULE_V2` / `UNIVERSE_RULES` / `load_universe_v2`, tool
+  `tools/universe_v2.py exclusions|load-catalog`, dry run by default); `CampaignConfig.universe` (v1 left out of the
+  identity) and `run_campaign.py --universe`; the validator judges on v2 and refuses (exit 3) unless the catalog's v2
+  rows equal what v1 and the list give, logging `validator.universe`; `Panel.universe` and the experiment key's
+  `universe: v2`; `register_campaign_task.ps1` passes the c3 options (`-Universe -NCap -FamilyBudget
+  -CostCalibration -S1Calibrated -HarnessRecovery`, `-Project` = the fixed tree `C:\dev\auto\code-c3`);
+  `tools/check_portfolio_warmup.py` (H4), `tools/backup_research_db.py` (H6, never overwrites, never deletes),
+  `brain_weekly_report.py --log-file --backups`, `register_weekly_review_task.ps1` (backup, then review)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

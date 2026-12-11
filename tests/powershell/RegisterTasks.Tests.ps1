@@ -177,9 +177,29 @@ Describe 'register_weekly_review_task.ps1' {
         $r = Invoke-RegisterScript -Name 'register_weekly_review_task' -Arguments @(
             '-Out', $out, '-DirectionShareMin', '0.25')
         $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'backup_research_db.py --log-file "C:\\dev\\qr-data\\logs\\research-backup\.log"; then '
         $r.Output | Should -Match 'brain_weekly_report.py --run "C:\\dev\\qr-data\\run" --out '
-        $r.Output | Should -Match '--direction-share-min 0\.25 --log-file "C:\\dev\\qr-data\\logs\\weekly-review\.log"'
+        $r.Output | Should -Match ('--direction-share-min 0\.25 --backups "C:\\dev\\qr-data\\backups" ' +
+            '--log-file "C:\\dev\\qr-data\\logs\\weekly-review\.log"')
         $r.Output | Should -Match 'Register per-user scheduled task'
+    }
+
+    It 'trims a trailing backslash so it cannot escape the closing quote' {
+        $out = Join-Path $TestDrive 'vault3'
+        New-Item -ItemType Directory -Path $out -Force | Out-Null
+        $r = Invoke-RegisterScript -Name 'register_weekly_review_task' -Arguments @(
+            '-Out', "$out\", '-DirectionShareMin', '0.3', '-LogDir', 'C:\dev\qr-data\logs\', '-BackupDir', 'C:\dev\qr-data\backups\')
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Not -Match '\\"'
+    }
+
+    It 'refuses to register without the direction share (no default: the c3 registration fixes it)' {
+        $out = Join-Path $TestDrive 'vault4'
+        New-Item -ItemType Directory -Path $out -Force | Out-Null
+        $r = Invoke-RegisterScript -Name 'register_weekly_review_task' -Arguments @('-Out', $out)
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'DirectionShareMin'
+        $r.Output | Should -Not -Match 'Register per-user scheduled task'
     }
 
     It 'refuses without the registered direction share, an output folder inside the repository, or a bad time' {

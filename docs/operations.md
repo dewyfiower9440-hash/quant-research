@@ -541,3 +541,51 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 쓰는 것: `qr-data/run/f1b-confirm/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_<alpha>.npz`, 임시 데이터베이스 `tmp/`(끝나면 지움), 판정 `report.md`. 읽는 것: `run/funnel-power-m4v21.setup.json`, `meta/catalog.db`(기본 구간 2022-04 ~ 2022-09), `run/cost-calibration/`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
 - 시험(`--trial`): 씨앗 9(또는 56..70 밖), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
 - 예상 시간(2-1 실측 상한): 신호 약 10.4시간, neutral 약 27시간, bootstrap 약 29시간. `--max-hours`로 나눠 돌려도 된다.
+
+## 27. 캠페인 c3 (2026-12-12, ADR-081, task `c3reg`; 등록 문서 `docs/measurements/2026-12-12-c3-registration.md`)
+
+### 27.1 시작 전(순서대로)
+1. 유니버스 v2 행을 catalog에 넣는다(사용자 승인 뒤).
+   - 명령: `uv run python tools/universe_v2.py load-catalog --write`(작업 트리에서).
+   - 먼저 dry run(`load-catalog`)으로 월별 v1/v2 구성 수를 본다.
+   - `--write`는 백업(`backups/catalog-before-universe-v2-<UTC>.db`)을 만든 뒤 INSERT만 한다.
+2. research.db를 백업한다: `uv run python tools/backup_research_db.py`. 이 백업은 영구 보존한다(등록 문서 7절에 경로와 sha256을 적는다).
+3. main을 병합한다. 검증기는 main 트리에서 돌고, v2 행이 없거나 낡았으면 exit 3으로 멈춘다.
+4. D0를 재배포한다(`docs/d0.md:262-278`, 관리자, 사용자 실행).
+5. 고정 작업 트리를 만든다: `git worktree add --detach C:/dev/auto/code-c3 <병합 sha>`, 그다음 `uv sync`.
+6. 첫 틱을 손으로 돌린다(27.2).
+7. 예약을 등록한다(27.3). P14는 그 전에 결정되어 있어야 한다.
+
+### 27.2 첫 틱 점검(l단계)
+- 실행: `C:\dev\auto\code-c3`에서 등록 문서 2절의 인자에 `--max-batches 1`을 붙여 포그라운드로 돌린다.
+- 점검 목록. 하나라도 어긋나면 예약하지 않고 보고한다.
+  - `run/campaign-c3.json`의 `settings.config`에 `space_version 5`, `selection_sr residual`, `universe v2`, `n_cap 957`, `family_budget 1.5`가 있고, `cost`에 표 id와 `s1_calibrated`가 있다.
+  - trial 지표: `funding_rule` 2, 보정 비용 id, sizing `equal_capped` 또는 `portfolio_vol_target`, 실험 키 `universe: v2`.
+  - 남은 예산(약 463) = 957 − 다음 배치 pooled N(약 494)이다.
+  - 패널에 제외 종목이 없다(고정 목록의 onboardDate 이후 구간).
+  - 부재 장부: 기록이 생겼거나 기록할 영역이 아직 없다.
+  - **배치당 실제 시간**(로그 `campaign-c3.log`의 배치 경과와 trial `started_ns`·`finished_ns`). 그 속도로 다시 계산한다.
+    - c3 완료 예상일 = 시작 + 남은 배치(약 326) × 배치당 시간 × (c2의 벽시계/실행 비 1.15)
+    - G4 도달 예상일 = 시작 + 약 230배치분
+  - 배치당 시간이 c2(약 24.5분, 교차 확인 포함)의 2배 이상이면 보고한다.
+
+### 27.3 예약
+- 캠페인
+  - 명령: `register_campaign_task.ps1 -Project C:\dev\auto\code-c3 -RunId c3 -SpaceVersion 5 -SelectionSr residual -Universe v2 -NCap 957 -FamilyBudget 1.5 -CostCalibration cost-cal-v1:ecb38effb8f1 -S1Calibrated -HarnessRecovery 2/60`
+  - 등록 전에 `-WhatIf`로 첫 틱과 인자가 같은지 확인한다.
+  - 반복 60분, 30일. c3 예상 소요(c2 속도로 약 6.4일)보다 여유가 크다.
+  - 주간 복기에서 배치 진행이 c2 속도의 1/4보다 느리면 만료 전에 같은 명령으로 다시 등록한다. 같은 run id라 이어 돈다.
+- 주간 복기(첫 동작이 research.db 백업, 둘째가 복기)
+  - 명령: `register_weekly_review_task.ps1 -Out <저장소 밖 폴더> -DirectionShareMin 0.3`
+  - 백업은 지우지 않는다. 여유 공간이 50 GB 미만이면 복기 보고에 경고가 뜬다.
+
+### 27.4 운영 중
+- **c3 코드는 고정 트리 그대로 둔다.** 바꿔야 하면 c3 정지(`qr-data\run\STOP-campaign` 또는 작업 비활성화) → ADR → 새 sha로 트리 교체 → 재등록 순서로 한다.
+- 검증기는 main 트리에서 돈다. c3 기간에 main을 병합하면 ADR에 적는다.
+- T5 2회차 사전 점검은 c3 틱 사이에만 돈다(research.lock). 그 trial은 c3의 pooled N을 줄인다.
+- 정지와 보고
+  - n_cap에 닿으면 멈춘다.
+  - 정보원 3개가 연속으로 닫히면 사람이 다시 본다.
+  - R0 후보 0인 채로 예산 50%를 쓰면 중간 보고를 한다.
+  - 첫 R0 후보가 나오면 ADR-075 α 재검토를 한다(대기 상한 14일).
+- P14 결정 기한은 c3 배치 200 전후다(등록 문서 6절). 실제로는 예약 전에 정한다.

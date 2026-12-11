@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -83,6 +84,23 @@ def precheck_calibration(
     return "\n".join(lines) + "\n"
 
 
+MIN_FREE_BYTES = 50 * 10**9  # c3reg (user decision 2026-12-11): warn below 50 GB free on the backups' drive
+
+
+def backup_section(backups: Sequence[tuple[str, int]], free_bytes: int) -> str:
+    """The research.db backups (H6, user decision 2026-12-11): count, total size and the drive's free space, with a
+    warning under `MIN_FREE_BYTES`. Nothing is ever deleted automatically (the k2 backup is kept for good)."""
+    total = sum(size for _name, size in backups)
+    lines = ["## research.db 백업", ""]
+    lines.append(f"- 파일 {len(backups)}개, 합계 {total / 10**9:.2f} GB, 드라이브 여유 {free_bytes / 10**9:.1f} GB")
+    if backups:
+        lines.append(f"- 최신: {max(name for name, _size in backups)}")
+    if free_bytes < MIN_FREE_BYTES:
+        free, floor = free_bytes / 10**9, MIN_FREE_BYTES / 10**9
+        lines.append(f"- **경고: 여유 공간 {free:.1f} GB < {floor:.0f} GB** (자동 삭제 없음)")
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)
@@ -97,6 +115,7 @@ def main() -> int:
     ap.add_argument("--calibration-min-dense-share", type=float, default=None)
     # c3reg (H7): the weekly task runs under pythonw, which has no console: its output and tracebacks go here
     ap.add_argument("--log-file", type=Path, default=None, help="append stdout and stderr here (pythonw has none)")
+    ap.add_argument("--backups", type=Path, default=None, help="H6: show research-*.db backups and the free space")
     a = ap.parse_args()
     if a.log_file is not None:
         a.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -168,6 +187,9 @@ def main() -> int:
         measurements=measurements,
         recurring_types=recurring(dict(this_types), last_types),
     )
+    if a.backups is not None:
+        found = sorted((p.name, p.stat().st_size) for p in a.backups.glob("research-*.db"))
+        text += "\n" + backup_section(found, shutil.disk_usage(a.backups).free)
     text += "\n" + precheck_calibration(
         run,
         n_bins=a.calibration_bins,

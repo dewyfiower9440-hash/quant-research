@@ -1082,3 +1082,20 @@
   - 관문 (b): 충족. 통과 A 14 / B 72, 이득 +0.2248.
   - 기록: `docs/measurements/2026-12-11-f1b-confirm-verdict.md`, ADR-079 보강 2.
   - c3 기본값은 A(funnel + r0 + residual)다(사용자 결정 2026-12-11).
+- **유니버스 v2(ADR-081)**
+  - `binance.um.pit_top100.v2` = v1 구성원에서 비크립토를 뺀 것이다. 제외 대상은 TradFi·지수 기초자산, PAXG·XAUT·USDC·FOOTBALL이다.
+  - 고정 목록은 263건이다(sha `404ddc63…`). v1 구성에 걸리는 종목은 44개이고, v1 1,507행이 v2 1,454행이 된다.
+  - 캠페인(`--universe`), 검증기(v2, 낡으면 exit 3, `validator.universe` 로그), 실험 키(`universe: v2`)에 연결했다.
+  - catalog에는 아직 쓰지 않았다. k1에서 쓴다.
+- **예약 스크립트**: `register_campaign_task.ps1`이 c3 옵션을 넘긴다. Pester 50 passed.
+- **H4**: 상관 점검 88건 모두 통과했다(평가 구간에서 상관 추정이 없는 봉 0).
+  - 상위 30이 30 미만인 달: w1 2020-04~06(v1 자체), 2022-06(ANC·DODO·LUNA 상장폐지). 사용자가 받아들였다.
+  - 기록: `docs/measurements/2026-12-12-adr059-warmup-check.md`.
+- **H6·H7**
+  - `tools/backup_research_db.py`.
+  - 주간 복기 예약: 백업 다음 복기. 백업 현황과 50 GB 경고를 표시하고, `--direction-share-min 0.3`(등록값)을 쓴다.
+- **c3 등록 문서**: `docs/measurements/2026-12-12-c3-registration.md`(사용자 확정 2026-12-12), ADR-081, operations §27.
+- **다른 계획 셋의 상태**(파일 정리는 변경 범위 밖이라 보류)
+  - `2026-12-07-adr076c4.md`: 8단계 모두 체크돼 있고 끝났다. `status`만 in-progress로 남아 있다.
+  - `2026-12-07-causesim.md`: 결과 문서 `working/2026-12-07-funnel-cause-sim.md`가 있고 v3.1 개정 1이 인용한다. 실질적으로 끝났다.
+  - `2026-12-08-f1bdesign.md`: 결과 문서 `working/2026-12-08-f1b-design.md`가 있고, ADR-079 등록과 측정이 끝났다. 실질적으로 끝났다.

@@ -61,6 +61,24 @@ def test_an_existing_backup_or_partial_is_never_overwritten(tmp_path: Path) -> N
     assert not other.exists()
 
 
+def test_the_weekly_run_logs_to_its_log_file(tmp_path: Path) -> None:
+    """User decision 2026-12-11: the weekly task runs the backup under pythonw, so its result lands in --log-file."""
+    import sys
+
+    source = _source(tmp_path / "research.db", 3)
+    target, log = tmp_path / "b" / "research-w.db", tmp_path / "logs" / "research-backup.log"
+    stdout, stderr = sys.stdout, sys.stderr
+    try:
+        code = _fn("main")(["--source", str(source), "--out", str(target), "--log-file", str(log)])
+    finally:
+        sink = sys.stdout
+        sys.stdout, sys.stderr = stdout, stderr
+        if sink is not stdout:
+            sink.close()
+    lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert code == 0 and "start" in lines[0] and lines[-1]["trials"] == 3 and target.exists()
+
+
 def test_a_failed_copy_leaves_no_partial_and_the_cli_refuses(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

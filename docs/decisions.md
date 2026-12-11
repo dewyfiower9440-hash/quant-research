@@ -1879,3 +1879,53 @@
   - 조건: 결과 전 고정, 56..70 밖의 새 씨앗, 고정 작업 트리, 사후 선택 공개(ADR-076 보강 3의 선례).
   - c3 중에 F1b로 바꾸지 않는다. 바꾸면 새 run id가 필요하다(`CampaignConfig.identity()`가 달라져 재개가 거부된다). 그러면 밴딧·셀·영역 예산 상태가 처음부터 시작한다.
 - **실행 시간 기록.** 실측 40.8h(신호 5.57h, neutral 13.94h, bootstrap 21.29h). 등록 예상은 약 67h였다.
+
+## ADR-081 (2026-12-12, 채택: 사용자 결정 2026-12-11·12, task `c3reg`) 캠페인 c3 등록과 유니버스 규칙 v2
+
+- **맥락.**
+  - c3 전 남은 작업 검토(`C:/dev/auto/working/2026-12-11-pre-c3-review.md`)의 권고 (ii)를 따른다.
+  - 데이터 감사 A-H1: 주식·ETF·금속 토큰이 연구 유니버스에 들어 있었다.
+  - 감사 H4~H7과 F1b "아니오"(ADR-079 보강 2)도 맥락이다.
+  - 등록 문서는 `docs/measurements/2026-12-12-c3-registration.md`이고, H4 기록은 `docs/measurements/2026-12-12-adr059-warmup-check.md`다.
+- **결정 1 — c3 설정.** 등록 문서 2절 그대로다.
+  - 선택: v5, residual, r0, funnel, universe v2.
+  - 예산: n_cap 957(pooled N 기준, T5 2회차 몫 43을 뗌), family_budget 1.5.
+  - 비용·회수: cost `cost-cal-v1:ecb38effb8f1`과 `--s1-calibrated`, harness-recovery 2/60(M2 씨앗 68, C4).
+  - 첫 틱 뒤에는 바꾸지 않는다. 바꾸려면 새 run id와 새 등록이 필요하다.
+- **결정 2 — 유니버스 규칙 `binance.um.pit_top100.v2`.**
+  - v1 구성원에서 비크립토를 뺀다. 제외 대상은 거래소 스냅숏(2026-12-10T23)의 `TRADIFI_PERPETUAL`과 `INDEX` 기초자산, 그리고 손 목록(PAXG, XAUT, USDC, FOOTBALL)이다.
+  - 각 상품은 자기 onboardDate부터만 뺀다. 그래서 티커가 재사용된 ANT·NU는 크립토 시절 구성이 남는다.
+  - 고정 목록은 `docs/universe/pit_top100-v2-exclusions.json`이다(sha256 `404ddc63d8cf8d5f26eebd31b13a59af90bbe0c342acf8ebfa66ce40936cf178`). v1 구성에 걸리는 종목은 44개다.
+  - 빈자리 처리: 상위 30은 v2 안에서 다시 채운다. 상위 100은 비운다(101위 밖 데이터가 없음, v3 후보).
+  - 새로 상장되는 비크립토 상품은 새 규칙 버전(v3)으로 다룬다. 이 목록을 고치지 않는다.
+  - 코드: `catalog/universe_v2.py`, `catalog/universe_load.py`(`PIT_RULE_V1`/`V2`, `UNIVERSE_RULES`, `load_universe_v2`), `tools/universe_v2.py`.
+  - c1·c2와 사전 점검은 v1에 남는다. `CampaignConfig.universe`가 v1이면 identity에 들어가지 않는다.
+- **결정 3 — 감사 분류와 거래소 분류가 다르면 규칙이 우선한다.**
+  - CHIPUSDT는 감사가 지수형으로 봤다. 하지만 거래소 분류가 COIN, [DeFi, Crypto], onboardDate 2026-04-16이라 v2에 남긴다.
+  - DEFI·FOOTBALL은 크립토 바스켓 지수인데 "지수" 규칙으로 뺐다.
+- **결정 4 — 검증기와 실험 키.**
+  - 검증기의 holdout 패널은 v2다.
+  - catalog의 v2 행이 지금의 v1 행과 고정 목록에서 나오는 값과 다르면 exit 3으로 멈춘다(v1으로 대신 돌지 않는다).
+  - 실행마다 structlog 사건 `validator.universe`(universe v2, rule, exclusions_sha256)와 요약 줄로 남긴다.
+    - validator.db 행에는 넣지 않는다. 스키마 마이그레이션과 판정 경로 변경이 필요하기 때문이다.
+    - rule hash `cd87ba40…`는 그대로다(테스트 고정).
+  - 실험 키: v2 패널만 `universe: v2`를 키에 넣는다(`backtest/run.py`, funding_rule과 같은 방식). v1 키와 합성 패널 키는 그대로다.
+- **결정 5 — 받아들인 한계.**
+  - w1의 상위 30이 30 미만인 달이 있다: 2020-04~06(v1 자체가 24~25), 2022-06(ANC·DODO·LUNA 상장폐지로 29).
+  - w2·holdout에서 상위 100이 줄어든다(2026-06은 86, 2026-11은 64).
+  - 검증기는 전역에서 v2를 쓴다. 나중에 c1·c2 후보를 제출하면 v2로 판정된다.
+- **결정 6 — 운영.**
+  - c3는 병합 sha의 고정 작업 트리 `C:\dev\auto\code-c3`에서만 돈다(`register_campaign_task.ps1 -Project`). 예약은 반복 60분, 30일이다.
+  - c3 예상 소요는 c2 속도 기준 약 6.4일(벽시계)이다. G4(상위 30)는 약 230번째 배치에서 열린다.
+  - T5 2회차는 c3 틱 사이에 돌려도 되고, 그 몫만큼 c3 예산이 준다.
+    - 사전 점검 도구는 1000 상한을 스스로 검사하지 않는다(목록에 `n_cap`이 있을 때만 검사한다).
+    - T5 2회차 계획의 첫 항목은 코드에서 pooled N ≤ 1000을 검사하는 것이다.
+  - research.db 백업
+    - c3 전 1회 백업은 영구 보존한다.
+    - 주간 복기 예약의 첫 동작이 백업이다. 자동 삭제는 없다.
+    - 복기 보고에 백업 수·용량·여유 공간을 표시하고, 여유가 50 GB 미만이면 경고한다.
+  - 주간 복기 `--direction-share-min 0.3`: 근거 없는 시험값을 등록값으로 채택했다. 이 분류는 보고에만 쓰인다. 결과를 본 뒤에는 바꾸지 않는다.
+- **열린 항목.**
+  - P14(상위 30 셀의 검증 유니버스): 예약 등록(m단계) 전에 사용자가 정한다(2026-12-12 결정).
+  - 부재 장부의 `Versions`·`tested`가 universe를 모른다. 지금은 캠페인별로 갈린다.
+  - `load_panel(rule=v2)`는 universe를 적지 않는다. 지금은 호출하는 곳이 없다.

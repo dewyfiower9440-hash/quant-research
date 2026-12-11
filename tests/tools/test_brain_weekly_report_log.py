@@ -31,3 +31,32 @@ def test_the_weekly_review_appends_its_output_to_the_log_file(tmp_path: Path, mo
     assert "start" in json.loads(lines[0])
     written = Path(lines[-1])
     assert written.parent == out and written.exists()  # the report path, as printed without --log-file
+
+
+def test_the_backup_section_counts_the_backups_and_warns_under_50_gb() -> None:
+    """H6 (user decision 2026-12-11): count, total size, free space; a warning below 50 GB; nothing is deleted."""
+    tool = runpy.run_path(str(TOOL))
+    section = tool["backup_section"]
+    assert callable(section)
+    files = [("research-20261212T000000Z.db", 250 * 10**6), ("research-20261219T000000Z.db", 260 * 10**6)]
+    ok = str(section(files, 120 * 10**9))
+    assert "파일 2개" in ok and "0.51 GB" in ok and "120.0 GB" in ok and "research-20261219" in ok
+    assert "경고" not in ok
+    low = str(section(files, 49 * 10**9))
+    assert "경고" in low and "49.0 GB < 50 GB" in low
+    assert "파일 0개" in str(section([], 60 * 10**9))
+
+
+def test_the_weekly_review_shows_the_backups_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, out, backups = tmp_path / "run", tmp_path / "out", tmp_path / "backups"
+    for d in (run, out, backups):
+        d.mkdir()
+    (backups / "research-20261212T000000Z.db").write_bytes(b"x" * 1000)
+    (backups / "catalog-before-x.db").write_bytes(b"not a research backup")
+    argv = [str(TOOL), "--run", str(run), "--out", str(out), "--direction-share-min", "0.3", "--backups", str(backups)]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(str(TOOL), run_name="__main__")
+    assert int(done.value.code or 0) == 0
+    report = next(out.glob("*.md")).read_text(encoding="utf-8")
+    assert "## research.db 백업" in report and "파일 1개" in report

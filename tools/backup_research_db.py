@@ -4,8 +4,10 @@
 
 The same procedure as `tools/rebind_validator_rule.py` `backup_database`: the source is opened read-only (the online
 backup API takes a consistent snapshot while campaigns may write), the copy is written as `<name>.partial`, turned
-into one file (journal_mode delete), checked (`integrity_check`, the trial count equals the source's at backup
-time), and only then renamed. An existing backup or `.partial` is never overwritten. Prints path, size, sha256.
+into one file (journal_mode delete), checked (`integrity_check`, and the copy's trial count before and after the
+one-file conversion; the copy is the snapshot, the live source is not counted again), and only then renamed. An
+existing backup or `.partial` is never overwritten and nothing is ever deleted (the weekly task adds one file a week;
+the backup taken before c3 is kept for good). Prints path, size, sha256.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import argparse
 import hashlib
 import json
 import sqlite3
+import sys
 from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime
@@ -54,7 +57,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", type=Path, default=None, help="default: <data root>/meta/research.db")
     ap.add_argument("--out", type=Path, default=None, help="default: <data root>/backups/research-<UTC>.db")
+    ap.add_argument("--log-file", type=Path, default=None, help="append stdout and stderr here (pythonw has none)")
     a = ap.parse_args(argv)
+    if a.log_file is not None:  # the weekly task runs it under pythonw (user decision 2026-12-11)
+        a.log_file.parent.mkdir(parents=True, exist_ok=True)
+        sink = a.log_file.open("a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = sink
+        print(json.dumps({"start": datetime.now(UTC).isoformat(timespec="seconds")}))
     root = load_settings().data_root
     source = a.source or root / "meta" / "research.db"
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
