@@ -29,6 +29,7 @@ from quant_research.backtest.engines import EngineResult, EngineUnsupported, run
 from quant_research.backtest.market import F64, Fidelity, FidelityUnavailable, Targets, prepare
 from quant_research.backtest.panel import PRICE_SOURCES, Panel, select_top_liquidity
 from quant_research.catalog.store import Catalog
+from quant_research.catalog.universe_load import PIT_RULE_V1, UNIVERSE_RULES
 from quant_research.research.ledger import Stage, TrialHandle, TrialLedger, TrialOrigin
 from quant_research.search.archive import exposure_metrics, probe_vector
 from quant_research.search.residual import benchmark_daily, residual_series, sr_of
@@ -197,6 +198,13 @@ def experiment_config(
     }
     if real_settlements(panel):  # ADR-080: settled by the minute's price; the synthetic markets keep their old key
         run_config["funding_rule"] = FUNDING_RULE
+    # c3reg e2: a panel of rule v2 is another experiment than the same setting under v1 (its member flags differ);
+    # v1 (c1 / c2) and rule-less (synthetic) panels keep the key they had
+    if panel.universe not in (None, PIT_RULE_V1):
+        names = {rule: name for name, rule in UNIVERSE_RULES.items()}
+        if panel.universe not in names:
+            raise ValueError(f"panel universe {panel.universe!r} is not a registered rule {sorted(names)}")
+        run_config["universe"] = names[panel.universe]
     return h, run_config
 
 

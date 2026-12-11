@@ -49,6 +49,7 @@ class Panel:
     files: list[tuple[str, int]]  # lake files read (path, size): the data version
     config: PanelConfig
     evaluate_from_ns: int | None = None  # rows before it are warm-up only (features, no trading, no metrics)
+    universe: str | None = None  # c3reg: the universe rule of `load_universe_panel` (the experiment key names v2)
 
 
 def bars(minutes: pl.DataFrame, timeframe_ns: int, *, offset_ns: int = 0, prefix: str = "") -> pl.DataFrame:
@@ -528,4 +529,11 @@ def slice_panel(panel: Panel, first_decision_ns: int, last_decision_ns: int, *, 
     funding = panel.funding.filter(
         pl.col("event_ns").is_between(first_decision_ns, last_decision_ns + panel.config.timeframe_ns)
     )
-    return Panel(frame, funding, panel.files, panel.config, evaluate_from_ns=first_decision_ns if warmup_ns else None)
+    return Panel(
+        frame,
+        funding,
+        panel.files,
+        panel.config,
+        evaluate_from_ns=first_decision_ns if warmup_ns else None,
+        universe=panel.universe,
+    )

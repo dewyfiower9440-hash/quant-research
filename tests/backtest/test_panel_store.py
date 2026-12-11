@@ -277,6 +277,21 @@ def test_universe_panel_marks_members_by_the_top_m_and_reuses_shards(env: tuple[
     chosen = set(second.panel.frame.filter(pl.col("member"))["symbol"].unique().to_list())
     assert chosen == {"AUSDT", "BUSDT", "CUSDT", "EUSDT"}
     assert second.panel.evaluate_from_ns is None
+    assert first.panel.universe == second.panel.universe == RULE  # c3reg e2: the panel names its rule
+
+
+def test_slice_panel_keeps_the_universe(env: tuple[Catalog, Path]) -> None:
+    """c3reg e2: the splits a campaign evaluates carry the rule of the panel they were cut from (experiment key)."""
+    from quant_research.backtest.panel import slice_panel
+
+    catalog, root = env
+    loaded = load_universe_panel(
+        PointInTime(catalog), root, PanelStore(root / "cache" / "panels"), WINDOW, CONFIG,
+        top_m=None, rule=RULE, datasets=(KLINES,),
+    )  # fmt: skip
+    decisions = sorted(set(loaded.panel.frame["decision_ns"].to_list()))
+    part = slice_panel(loaded.panel, decisions[10], decisions[-1], warmup_ns=decisions[10] - decisions[0])
+    assert part.universe == RULE and part.evaluate_from_ns == decisions[10]
 
 
 def test_a_window_reaching_into_the_seal_is_refused_for_research(env: tuple[Catalog, Path]) -> None:

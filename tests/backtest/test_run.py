@@ -209,6 +209,37 @@ def test_a_real_panel_with_marks_keys_the_funding_rule_and_a_synthetic_one_does_
     assert {k: v for k, v in real.items() if k != "funding_rule"} == synthetic
 
 
+def test_a_v1_panel_keeps_its_experiment_key(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """c3reg e2: a panel of rule v1 (c1 / c2) or one without a rule (synthetic) has exactly the key it had."""
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V1
+
+    catalog, _ = env
+    assert panel.universe is None  # precondition: the fixture is built without a universe rule
+    _, before = experiment_config(_spec(), panel, catalog, RunConfig(engine="event"))
+    _, v1 = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V1), catalog, RunConfig(engine="event"))
+    assert "universe" not in before and v1 == before
+
+
+def test_v1_and_v2_panels_of_the_same_setting_get_different_keys(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """c3reg e2: the same spec on the same files, window and symbols under rule v2 is another experiment (its member
+    flags differ), so no v1 result is ever reused for a v2 campaign."""
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V1, PIT_RULE_V2
+
+    catalog, _ = env
+    h1, v1 = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V1), catalog, RunConfig(engine="event"))
+    h2, v2 = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V2), catalog, RunConfig(engine="event"))
+    assert h1 == h2 and v2["universe"] == "v2" and v1 != v2
+    assert {k: v for k, v in v2.items() if k != "universe"} == v1
+    with pytest.raises(ValueError, match="universe"):
+        experiment_config(_spec(), replace(panel, universe="some.other.rule"), catalog, RunConfig(engine="event"))
+
+
 def test_the_evaluation_rules_name_every_rule_value_of_a_real_panels_key(
     panel: Panel, env: tuple[Catalog, TrialLedger]
 ) -> None:

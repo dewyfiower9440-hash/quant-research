@@ -384,5 +384,6 @@ def load_universe_panel(
         files,
         config,
         evaluate_from_ns=evaluate_from,
+        universe=rule,
     )
     return UniversePanel(panel, built, reused, tuple(missing))
