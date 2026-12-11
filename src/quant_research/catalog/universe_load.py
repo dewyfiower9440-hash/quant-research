@@ -19,12 +19,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from quant_research.catalog.store import Catalog, Instrument, MarketType
+from quant_research.catalog.store import Catalog, CatalogError, Instrument, MarketType
+from quant_research.catalog.universe_v2 import Exclusion, v2_spans
 
 PERPETUAL_DELIVERY_MS = 4_000_000_000_000  # perpetuals carry a far-future deliveryDate (year 2100)
 _PREFIX = re.compile(r"^(1000000|100000|10000|1000|1M)([A-Z].*)$")
 _MULTIPLIER = {"1000000": 1e6, "100000": 1e5, "10000": 1e4, "1000": 1e3, "1M": 1e6}
-PIT_RULE = "binance.um.pit_top100.v1"
+PIT_RULE_V1 = "binance.um.pit_top100.v1"
+PIT_RULE_V2 = "binance.um.pit_top100.v2"  # v1 without the non-crypto products (`catalog.universe_v2`, c3reg)
+PIT_RULE = PIT_RULE_V1  # c1 / c2 and every tool that does not choose a rule stay on v1
 COLLECTOR_BINANCE_RULE = "binance.um.collector_top.v1"
 COLLECTOR_UPBIT_RULE = "upbit.collector_krw.v1"
 
@@ -130,3 +133,44 @@ def load_universe(
                 for span in sym_spans:
                     member(ids[(venue, symbol)], rule, span)
     return LoadResult(added, members)
+
+
+def rule_rows(catalog: Catalog, rule: str) -> list[tuple[int, str, int, int | None]]:
+    rows = catalog.conn.execute(
+        "select m.instrument_id, i.venue_symbol, m.from_ns, m.to_ns from universe_membership m join instrument i "
+        "using (instrument_id) where m.rule_version = ? order by m.instrument_id, m.from_ns",
+        (rule,),
+    ).fetchall()
+    return [(int(r[0]), str(r[1]), int(r[2]), None if r[3] is None else int(r[3])) for r in rows]
+
+
+def v2_membership(catalog: Catalog, exclusions: Sequence[Exclusion]) -> list[tuple[int, int, int | None]]:
+    """The rows (instrument, from, to) rule v2 would hold: v1's rows with each excluded symbol cut (no I/O beyond
+    reading v1). Never adds a member."""
+    by_symbol: dict[str, list[Span]] = {}
+    ids: dict[str, int] = {}
+    for iid, symbol, start, end in rule_rows(catalog, PIT_RULE_V1):
+        by_symbol.setdefault(symbol, []).append((start, end))
+        ids[symbol] = iid
+    kept = v2_spans(by_symbol, exclusions)
+    return sorted((ids[s], a, b) for s, spans in kept.items() for a, b in spans)
+
+
+def load_universe_v2(catalog: Catalog, exclusions: Sequence[Exclusion]) -> int:
+    """Insert rule v2's rows (only INSERT; v1 is never touched). Idempotent: when v2 rows exist they must equal
+    what v2 would hold, else `CatalogError` (a changed list is a new rule version). Returns rows inserted."""
+    want = v2_membership(catalog, exclusions)
+    if not want:
+        raise CatalogError(f"{PIT_RULE_V1} has no rows to derive {PIT_RULE_V2} from: load the v1 universe first")
+    have = sorted((iid, a, b) for iid, _, a, b in rule_rows(catalog, PIT_RULE_V2))
+    if have:
+        if have != want:
+            raise CatalogError(
+                f"{PIT_RULE_V2} holds {len(have)} rows but v1 and the frozen list now give {len(want)} other rows: "
+                "v1 or the exclusion list changed since v2 was loaded (either is a new rule version)"
+            )
+        return 0
+    with catalog.transaction():
+        for iid, a, b in want:
+            catalog.add_membership(iid, PIT_RULE_V2, from_ns=a, to_ns=b)
+    return len(want)

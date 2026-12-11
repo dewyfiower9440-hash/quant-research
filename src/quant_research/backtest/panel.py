@@ -20,7 +20,7 @@ from typing import cast
 
 import polars as pl
 
-from quant_research.catalog.universe_load import split_multiplier
+from quant_research.catalog.universe_load import PIT_RULE_V1, split_multiplier
 from quant_research.data.access import PointInTime
 from quant_research.data.lake import bulk_files, load_bulk
 from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT, TAKER_BUY_QUOTE
@@ -301,7 +301,7 @@ def load_panel(
     first_bar_ns: int,
     last_bar_ns: int,
     config: PanelConfig,
-    rule: str | None = "binance.um.pit_top100.v1",
+    rule: str | None = PIT_RULE_V1,
     datasets: Sequence[str] = (KLINES, MARK, PREMIUM, FUNDING),
 ) -> Panel:
     """Read only the needed lake files, apply the point-in-time rules, assemble. Research role: every

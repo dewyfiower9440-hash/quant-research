@@ -1,0 +1,2110 @@
+{
+ "exclusions": [
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780910700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AAOIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1775483400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AAPLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793006100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ABBVUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790673000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ACNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781169900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ADBEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789723800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AGPUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791278100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AKAMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782135600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ALABUSDT"
+  },
+  {
+   "cls": "index",
+   "detail": "INDEX",
+   "from_ns": 1754472600000000000,
+   "reason": "underlyingType",
+   "source": "snapshot",
+   "symbol": "ALLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780909800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AMATUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789722300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AMCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1795167300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AMDLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778074200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AMDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793269200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AMGNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770648000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AMZNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1796722800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ANDDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789722900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ANETUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "PREMARKET",
+   "from_ns": 1780374600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ANTHROPICUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794895200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ANTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1796723100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ANUUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789723500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "APLDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783673100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "APPUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779802800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ARMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794994800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ARTYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "TW_EQUITY",
+   "from_ns": 1796265900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ASEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781170800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ASMLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780322100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ASTSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1776692400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AVGOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780911300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "AXTIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1776693000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BABAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1792573500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BACUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780321200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BBXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779803100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1785159600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BITOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781169300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BMNRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783607100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BNCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783605600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BOTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779112200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BRKBUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782985800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BSPUSDT"
+  },
+  {
+   "cls": "index",
+   "detail": "INDEX",
+   "from_ns": 1623913200000000000,
+   "reason": "underlyingType",
+   "source": "snapshot",
+   "symbol": "BTCDOMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790672700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BWETUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780909200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1788746400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BYDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1775034600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "BZUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782984000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CATUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779183000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CBRSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794995400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CCJUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1792573200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CEGUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782136200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CIENUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1775034000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779803400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "COHRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770649200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "COINUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1772787600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "COPPERUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780995900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "COSTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770648600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CRCLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780910400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CRDOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790672400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CRMLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780478100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CRMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780910100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CRWDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779111000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CRWVUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778853000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CSCOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1786414500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CSOPSAMSUNG2LUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1786414200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CSOPSKHYNIX2LUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790586600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CVNAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "CN_EQUITY",
+   "from_ns": 1787029200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CXMTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789722600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "CYPHUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1796722200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DAMDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788343800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DDOGUSDT"
+  },
+  {
+   "cls": "index",
+   "detail": "INDEX",
+   "from_ns": 1598598000000000000,
+   "reason": "underlyingType",
+   "source": "snapshot",
+   "symbol": "DEFIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780477200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DELLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778852400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DISUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787649300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DJTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781082300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DKNGUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779112800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "DRAMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780996800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EBAYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793005200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EIDOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793005500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EQTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794995700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ETNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1773927000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EWJUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780321800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EWTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1773667800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EWYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793268300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EWZSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781083500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "EWZUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782984600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "FLEXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779112500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "FLNCUSDT"
+  },
+  {
+   "cls": "index",
+   "detail": "delisted index",
+   "from_ns": 0,
+   "reason": "Binance fan token index perpetual, settled before the 2026-12-10 snapshot (class not in the snapshot: unverified)",
+   "source": "manual",
+   "symbol": "FOOTBALLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "TW_EQUITY",
+   "from_ns": 1796265600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "FOXCONNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794476700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "FRHCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783607400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "FWDIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786973400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GDXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783672200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GEVUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1785735000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GIGADEVUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781170200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GLWUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781082900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GMEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1774536600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GOOGLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788443100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GPROUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1785315900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788345000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "GTLBUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1786673400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HANMIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778853300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780996500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HIMSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1788230700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HK0625USDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1784689200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HK0700USDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1788746700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HK0992USDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1784689500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HK1810USDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1795746900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HK1888USDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770043500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HOODUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780909500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HPEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789723200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HUTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1780370400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "HYUNDAIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794995100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IBITUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1792573800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IBKRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780477500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IBMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794994500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IGVUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770042600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "INTCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783606200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "INTWUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787908200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IONQUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780478400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IRENUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780911000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "IWMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1795167000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "JNJUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779111600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "JPMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782135300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "KLACUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1786674300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "KODEX200USDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782136500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "KORUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786006800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "KOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782985500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "KSTRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1786413600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "KUAISHOUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1786673700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "LGELECTRONICSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778851800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "LITEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780320600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "LLYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782135000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "LRCXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786974600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "LYTEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787908500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MARAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791277800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MCDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788344400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MDBUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1792574400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MDTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "TW_EQUITY",
+   "from_ns": 1796265300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MEDIATEKUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1786413900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MEITUANUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793269800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MELIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1774535400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "METAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1784257200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MINIMAXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "PREMARKET",
+   "from_ns": 1790065800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MOONSHOTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790673300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MPUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787907900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MRKUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787649600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MRNAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778853900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MRVLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1776691800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MSFTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770647400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MSTRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791795900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MSTUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1775568600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784192400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MUUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782740100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "MVLLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1775035200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NATGASUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1786674000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NAVERUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779802200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NBISUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786973700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NETUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780995600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NFLXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1795167600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NIOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790674200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NKEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780321500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NOKUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780477800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NOWUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794475800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1774536000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NVDAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788343200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NVDLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1796722500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NVDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780320900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "NVOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790586000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "OKLOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780478700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ONDSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "PREMARKET",
+   "from_ns": 1779784200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "OPENAIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778852100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ORCLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "PREMARKET",
+   "from_ns": 1790152200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "OURAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793268900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "OXYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784625000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PANWUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1789722000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PATHUSDT"
+  },
+  {
+   "cls": "gold_token",
+   "detail": "RWA gold",
+   "from_ns": 1743071400000000000,
+   "reason": "tokenised gold (exchange subtype RWA), not a crypto asset",
+   "source": "manual",
+   "symbol": "PAXGUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1774276200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PAYPUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787908800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PDDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784625300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PENGUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793269500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PFEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1770649800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PLTRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1784773800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "POPMARTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1785315600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "PYPLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778074500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "QCOMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780042500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "QNTXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1775482200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "QQQUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787649000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "RAMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786007100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "RDDTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791796500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "RDWUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781082600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "RIVNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779113100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "RKLBUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790586900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "RUMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1786673100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SAMSUNGEMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1780369800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SAMSUNGUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790673600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SECZUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784624400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SHAZUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786974300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SHOPUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787648700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SKDDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "KR_EQUITY",
+   "from_ns": 1780369200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SKHYNIXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783698600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SKHYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787648400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SKUUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782135900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SMCIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1785316200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SMHUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793268600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SMRUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1775569200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SNDKUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783672800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SNOWUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791796200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SNPSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783606500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SNXXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784624700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SOFIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782136800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SONYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778853600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SOXLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784192700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SOXSUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1794994200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SOXXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784538000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SPCXUSD1"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779338700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SPCXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1775482800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SPYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782740700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "SQQQUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1793005800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "STMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782983700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "STRCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781170500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "STXXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1785159300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TBTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788344100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TEAMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1787907600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TEMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1784689800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TENCENTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782984900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TERUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1785159000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TMFUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782740400000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TQQQUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1769610600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TSLAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788343500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TSLLUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1775484000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TSMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782985200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TTWOUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790586300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TWSTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1782984300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TXNUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1784193000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "TZAUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778852700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "UBERUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790673900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "UNHUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "CN_EQUITY",
+   "from_ns": 1787107500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "UNITREEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1780996200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "URNMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1778074800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "USARUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "FX",
+   "from_ns": 1789999200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "USDBRLUSDT"
+  },
+  {
+   "cls": "stablecoin",
+   "detail": "USD stablecoin",
+   "from_ns": 1678579200000000000,
+   "reason": "a USD stablecoin quoted in USDT: no crypto risk",
+   "source": "manual",
+   "symbol": "USDCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791277200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "USDEXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781169600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "UVXYUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791277500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "VKTXUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783672500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "VRTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1786974000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "VSTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779111900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "VUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779802500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "WDCUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783605900000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "WENUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1779111300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "WMTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1767780000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XAGUSDT"
+  },
+  {
+   "cls": "gold_token",
+   "detail": "RWA gold",
+   "from_ns": 1774533600000000000,
+   "reason": "tokenised gold (exchange subtype RWA), not a crypto asset",
+   "source": "manual",
+   "symbol": "XAUTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1765440300000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XAUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1783606800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XBIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1795746600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XIAOMIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781083200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XLEUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1790587200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XOMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1769768100000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XPDUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "COMMODITY",
+   "from_ns": 1769767200000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "XPTUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1791795600000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ZCSHUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1784257500000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ZHIPUUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "HK_EQUITY",
+   "from_ns": 1786672800000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ZHONGJIUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1781082000000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ZMUSDT"
+  },
+  {
+   "cls": "tradfi",
+   "detail": "EQUITY",
+   "from_ns": 1788344700000000000,
+   "reason": "contractType",
+   "source": "snapshot",
+   "symbol": "ZSUSDT"
+  }
+ ],
+ "rule": "binance.um.pit_top100.v2",
+ "snapshot": "binance.um.exchange_info_20261210T23_1796946886881586100.jsonl.gz"
+}
