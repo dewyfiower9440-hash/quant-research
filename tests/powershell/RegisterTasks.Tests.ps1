@@ -34,8 +34,52 @@ Describe 'register_campaign_task.ps1' {
     It 'refuses a space version that does not exist' {
         $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @('-SpaceVersion', '4')
         $r.ExitCode | Should -Not -Be 0
-        # the console wraps the parameter name; the set itself stays on one line
-        $r.Output | Should -Match 'does not belong to the set "2,3"'
+        # the console wraps the parameter name; the set itself stays on one line (v5 since c3prep / fundfix 8-c)
+        $r.Output | Should -Match 'does not belong to the set "2,3,5"'
+    }
+
+    It 'passes the selection SR and the stage-1 and selection rules, raw / r0 / funnel by default (c2 resumes)' {
+        $r = Invoke-RegisterScript -Name 'register_campaign_task'
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match '--selection-sr raw --stage1-rule r0 --selection-rule funnel'
+    }
+
+    It 'refuses the v5 spaces without an explicit selection SR (no silent raw for c3)' {
+        $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @('-RunId', 'c3', '-SpaceVersion', '5')
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'SelectionSr'
+        $r.Output | Should -Not -Match 'Register per-user scheduled task'
+    }
+
+    It 'passes a c3 configuration on the v5 spaces' {
+        $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @(
+            '-RunId', 'c3', '-SpaceVersion', '5', '-SelectionSr', 'residual', '-Stage1Rule', 'r1')
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match '--run-id c3 --grid preregistered --space-version 5'
+        $r.Output | Should -Match '--selection-sr residual --stage1-rule r1 --selection-rule funnel'
+    }
+
+    It 'refuses an unknown selection SR or stage-1 rule' {
+        foreach ($case in @(@('-SelectionSr', 'net'), @('-Stage1Rule', 'r3'), @('-SelectionRule', 'best'))) {
+            $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments $case
+            $r.ExitCode | Should -Not -Be 0
+            $r.Output | Should -Not -Match 'Register per-user scheduled task'
+        }
+    }
+
+    It 'refuses the f1b selection rule outside v5 with the raw SR, as the campaign tool does' {
+        foreach ($case in @(
+                @('-SelectionRule', 'f1b', '-SpaceVersion', '3'),
+                @('-SelectionRule', 'f1b', '-SpaceVersion', '5', '-SelectionSr', 'residual'))) {
+            $r = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments $case
+            $r.ExitCode | Should -Not -Be 0
+            $r.Output | Should -Match 'f1b'
+            $r.Output | Should -Not -Match 'Register per-user scheduled task'
+        }
+        $ok = Invoke-RegisterScript -Name 'register_campaign_task' -Arguments @(
+            '-RunId', 'c3', '-SelectionRule', 'f1b', '-SpaceVersion', '5', '-SelectionSr', 'raw')
+        $ok.ExitCode | Should -Be 0
+        $ok.Output | Should -Match '--selection-sr raw --stage1-rule r0 --selection-rule f1b'
     }
 
     It 'writes its report outside the repository (a tick must not rewrite a committed file)' {

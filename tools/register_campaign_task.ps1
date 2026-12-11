@@ -27,7 +27,13 @@ param(
     [ValidateNotNullOrEmpty()][string]$TaskName = 'qr-campaign',
     [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$RunId = 'c2',
     [ValidateSet('preregistered', 'cli')][string]$Grid = 'preregistered',
-    [ValidateSet(2, 3)][int]$SpaceVersion = 3,
+    [ValidateSet(2, 3, 5)][int]$SpaceVersion = 3,
+    # c3prep / fundfix 8-c: the campaign tool's selection flags. Left out, the v2 / v3 spaces get raw (c1 / c2
+    # resume as they ran); the v5 spaces (c3) must name it, since the tool's own default is residual (ADR-078) and
+    # a silent raw would pile trials of the wrong selection into the pooled N (fundfix review).
+    [ValidateSet('raw', 'residual')][string]$SelectionSr,
+    [ValidateSet('r0', 'r1', 'r2')][string]$Stage1Rule = 'r0',
+    [ValidateSet('funnel', 'f1b')][string]$SelectionRule = 'funnel',
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })][string]$Project = 'C:\dev\auto\code',
     [ValidateNotNullOrEmpty()][string]$Timeframes = '4h,1d',
     [ValidateNotNullOrEmpty()][string]$TopM = '100',
@@ -54,6 +60,14 @@ function Split-List {
     return , $items
 }
 
+if (-not $SelectionSr) {
+    if ($SpaceVersion -eq 5) { throw "-SpaceVersion 5 needs -SelectionSr residual or raw (ADR-078: c3 selects by residual SR)" }
+    $SelectionSr = 'raw'
+}
+if ($SelectionRule -eq 'f1b' -and ($SpaceVersion -ne 5 -or $SelectionSr -ne 'raw')) {
+    # the same rule as CampaignConfig (ADR-079): refused here, not by every silent tick
+    throw "-SelectionRule f1b needs -SpaceVersion 5 and -SelectionSr raw (got $SpaceVersion / $SelectionSr)"
+}
 $tfList = Split-List -Text $Timeframes -Name 'Timeframes' -Pattern '^(1h|4h|1d)$'
 $topList = Split-List -Text $TopM -Name 'TopM' -Pattern '^[1-9][0-9]{0,3}$'
 $winList = Split-List -Text $Windows -Name 'Windows' -Pattern '^(w1|w2)$'
@@ -63,6 +77,7 @@ $user = "$env:USERDOMAIN\$env:USERNAME"
 $report = Join-Path (Join-Path (Split-Path -Parent $LogDir) 'run') "campaign-$RunId.md"
 $logFile = Join-Path $LogDir "campaign-$RunId.log"
 $arguments = "tools\run_campaign.py --run-id $RunId --grid $Grid --space-version $SpaceVersion " +
+    "--selection-sr $SelectionSr --stage1-rule $Stage1Rule --selection-rule $SelectionRule " +
     "--timeframes $($tfList -join ' ') " +
     "--top-m $($topList -join ' ') --windows $($winList -join ' ') --max-hours $MaxHours " +
     "--polars-threads $PolarsThreads --report `"$report`" --log-file `"$logFile`""
