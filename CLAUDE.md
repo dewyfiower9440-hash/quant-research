@@ -197,6 +197,11 @@ Stack: Python (uv)
   -CostCalibration -S1Calibrated -HarnessRecovery`, `-Project` = the fixed tree `C:\dev\auto\code-c3`);
   `tools/check_portfolio_warmup.py` (H4), `tools/backup_research_db.py` (H6, never overwrites, never deletes),
   `brain_weekly_report.py --log-file --backups`, `register_weekly_review_task.ps1` (backup, then review)
+- Fixed before c3 results (prequeryreg, 2026-12-12, ADR-082; docs only): c3 readout rules, the ADR-075 alpha review
+  (two packets, information blackout, 14 days then "keep", seven conditions to re-enable `qr-validator`, which is
+  Disabled until then), StepM is a report, not a query gate (ADR-035 addendum), after N 1000 only new sources (B).
+  ADR-072 4(b)/(c) are not wired (`brain.decisions.direction_change` has no caller): checked by hand daily,
+  `docs/operations.md` §27.4 (interim report at pooled N 726)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,

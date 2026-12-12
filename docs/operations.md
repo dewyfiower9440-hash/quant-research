@@ -619,6 +619,48 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - 보정 비용 표 문구: `--check-calibration`으로 표를 확인한다(ADR-077 보강 2).
     - `epoch 2 budget is pre-registered under rule …`: 예산과 판정 규칙의 결합 문제다(`tools/rebind_validator_rule.py`, §24).
   - 거부 중에는 holdout을 읽지 않고 예산도 쓰지 않는다. 후보는 outbox에 그대로 남아 다음 실행에서 처리된다.
+- **α 재검토 동안 검증기 보류**(ADR-082 결정 2, ADR-075 결정 5; 2026-12-12 사용자 결정: 첫 질의 전 `qr-validator` Disable)
+  - 이유: 캠페인은 후보를 틱마다 outbox에 자동으로 넣고(`run_campaign.py` `submit_campaign_candidates`), 검증기에는 재검토 대기 관문이 없다. 검증기를 끄는 것이 질의를 미루는 유일한 장치다.
+  - 상태 확인(읽기 전용)
+    - `Get-ScheduledTask qr-validator | Select-Object State` → `Disabled`여야 한다.
+    - outbox는 research.db의 `validation_request`(마이그레이션 0003, `kind` 열은 0005)다. 판정·거부 여부는 validator.db의 `submission.status`(`judged` / `refused`)에 있고, 검증기는 그 둘에 없는 요청을 대기로 본다(`validator/process.py` `pending_requests`). validator.db는 열지 않는다. 질의가 0건인 동안은 outbox의 모든 행이 대기 요청이다.
+    - 대기 수와 종류만 센다. `in_sample_sr` 열은 SR이라 읽지 않는다(정보 차단):
+      `uv run python -c "import sqlite3; c=sqlite3.connect('file:C:/dev/qr-data/meta/research.db?mode=ro', uri=True); print(c.execute('select count(*), group_concat(kind) from validation_request').fetchone())"`
+  - 보류 중에도 c3는 계속 돈다. 후보는 outbox에 쌓이기만 하고 판정되지 않는다(k 사용 없음). 대시보드 스케줄 작업 신호등에 qr-validator가 꺼짐으로 보이는 것은 정상이다.
+  - 첫 R0 후보가 outbox에 들어오면(D0) ADR-082 결정 2의 14일 일정을 시작한다. 손으로 검증기를 돌리지 않는다(`tools/run_validator.py`를 직접 실행해도 대기 요청 전부가 판정된다).
+  - **정보 차단 기간**(첫 R0 후보부터 α 결정 기록까지)
+    - 상태 확인과 보고에서는 후보 수, 진행률, 에러만 말한다. 후보의 셀과 SR(S2·S3·결합·best_sr_net)은 말하지 않는다.
+    - 사용자는 `campaign-c3.md`와 c3 로그의 candidate 줄을 열지 않는다.
+  - 재개 조건 7개는 ADR-082 결정 2에 있다. 모두 확인한 뒤 사용자가 `Enable-ScheduledTask -TaskName qr-validator`로 재개한다. 재개 직후 첫 실행(:59)의 `validator.log` 마지막 줄과 `LastTaskResult` 0을 확인한다. exit 3이면 위 코드표대로 처리한다.
+  - 다음 재검토 시점이나 새 규칙 등록 전에는 같은 방법으로 다시 Disable한다.
+  - 금지
+    - 보류 중에 outbox 행을 지우거나 고치는 것. spec 중복 거부 때문에 다시 낼 수 없다.
+    - α 재검토 자료(묶음 A)에 후보 trial의 수치를 넣는 것.
+- **c3 매일 확인**(ADR-082 결정 1; ADR-072 4(b)·(c)는 코드에서 호출되지 않아 사람이 본다. c3 배치는 약 5분 간격)
+  - 명령(PowerShell, 읽기 전용; 후보의 셀·SR은 출력하지 않는다)
+    ```
+    $s = (Get-Content C:\dev\qr-data\run\campaign-c3.json -Raw | ConvertFrom-Json).state; $s.history | Group-Object cause | Select-Object Name, Count; "candidates: $(@($s.candidates).Count)"
+    $n = (Select-String C:\dev\qr-data\logs\campaign-c3.log -Pattern '^\{"pooled_n"' | Select-Object -Last 1).Line | ConvertFrom-Json; "pooled N $($n.pooled_n), usage $([math]::Round(($n.pooled_n - 494) / (957 - 494), 3))"
+    if (Test-Path C:\dev\qr-data\run\absence-ledger.json) { Get-Content C:\dev\qr-data\run\absence-ledger.json -Raw | ConvertFrom-Json | Where-Object { $_.status -in 'exhausted', 'absent_with_power' } | Select-Object id, scope, status, recorded } else { 'absence ledger: none' }
+    Get-ScheduledTaskInfo qr-campaign | Select-Object LastRunTime, LastTaskResult
+    ```
+    - `pooled_n` 줄은 틱이 시작할 때만 찍힌다. 그래서 값이 최대 한 틱(6시간)만큼 늦을 수 있다.
+    - `LastTaskResult` 267009(실행 중)와 0x800710E0 = 2147946720(IgnoreNew로 건너뜀)은 정상이다.
+  - **50% 중간 보고:** 사용률 = (pooled N − 494) / (957 − 494)이고, 0.5 = **pooled N 726**이다. 이 값 이상인데 R0 후보가 0이면 아래 양식으로 보고한다. 정지가 아니다.
+  - **4(b) 정보원 3개 연속 닫힘:** 위 장부 목록에서 c3가 닫은 영역이 기록 순으로 연속 3개가 되면 사람이 재검토한다. 그 셋을 정보원 3개로 볼지는 사용자가 정한다(정보원 대응은 미등록).
+  - **이상 신호:** 틱 실패(`LastTaskResult` 1 등), 로그의 `refused` 또는 Traceback, `error` 원인 배치, 재시작 뒤 틱이 멈춘 경우(로그온 필요).
+  - 중간 보고 양식(한 쪽)
+    ```
+    c3 중간 보고 (예산 50%, 날짜 YYYY-MM-DD)
+    1. 진행: 배치 n, pooled N (시작 494 → 지금 x, 상한 957), 사용률 y %, 경과 일수, 배치당 평균 분
+    2. 원인 분포: below_bar a / unstable b / no_signal c / infeasible d / error e / candidate 0
+    3. 계열별: 배치 수 / B_f, 상태(진행·exhausted·undetermined), 최고 best_sr_net(셀)
+    4. 검정력: 지금 N의 R0 문턱(연 SR), 배치당 통과 확률(연 SR 2.0 / 3.0), exhausted 계열의 [하한, 상한]
+    5. 결손·오류: error 배치, data_missing, unready_tiers, 틱 실패, 재시작
+    6. 남은 예상: 남은 배치 수, 예상 종료일 (n_cap 또는 예산)
+    7. 결정 요청: 계속(기본) / 정지 / 설정 변경(= 새 run id와 새 등록)
+    ```
+    - 3번의 best_sr_net은 후보가 0일 때만 쓴다. 후보가 생긴 뒤에는 정보 차단 기간 규칙이 우선이다.
 
 ### 27.5 되돌리기: 마이그레이션 0005(k2 백업 복원)
 - **c3 첫 틱 전까지만 복원으로 되돌린다.** 첫 틱 뒤에 복원하면 c3 trial이 사라져 pooled N 장부가 어긋난다. 그 뒤에는 열을 그대로 둔다. kind는 null을 허용하는 열이라 옛 코드에 해가 없다(27.1 2단계의 확인). 되돌릴 것은 코드뿐이다.

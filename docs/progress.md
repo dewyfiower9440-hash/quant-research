@@ -1122,3 +1122,6 @@
   - StepM(ADR-035, `validator/stepm.py`) 연결 여부를 첫 holdout 질의 전에 정한다. 지금은 운영 경로에서 쓰지 않는다(테스트에서만).
   - 외부 백업(OPS-005): research.db·catalog·백업이 모두 같은 C: SSD에 있다. 외부 대상은 사용자 결정이다.
   - 정리 대상(c3 종료 뒤): 병합된 worktree 10개(`code-c3fix1`, `code-c3fix2`, `code-c3prep`, `code-fundfix`, `code-t5`, `code-t5fix`, `code-t5reg`, `code-v76`, `code-wt`, `code-m2v4`), `code-t5v`(계획 사본 2개 보존 여부 먼저), `code-d0deploy`·`code-d0deploy2`, `code-c3reg`, `code-f1bimpl`, `code-brain`(대시보드 경로 먼저), `qr-d0-env-5308295`, `qr-d0-env-8a91f94`(새 env 정상 확인 뒤), `ilorest_logs/`. 보류: `code-f1bconfirm`, `code-d0`. 근거는 점검 보고서의 정리 대상 표.
+
+## prequeryreg (2026-12-12): 결과 전 고정 — c3 해석 기준, α 재검토 절차, StepM 범위, N 1000 이후 원칙 (ADR-082, 문서만)
+- 초안 `working/2026-12-12-prequery.md`를 사용자 수정 5건과 함께 확정했다. 반영처는 ADR-082와 operations §27.4다(검증기 보류 절차, c3 매일 확인 명령, 중간 보고 양식 pooled N 726). `qr-validator`는 α 결정과 재개 조건 7개를 채울 때까지 Disabled다(사용자). ADR-072 4(b)·(c)는 코드에서 호출되지 않아 사람이 매일 확인한다. 후속(기록만): 질의 관문 코드화, `direction_change` 연결, StepM 보고 코드, epoch 3 검증기 설계.
