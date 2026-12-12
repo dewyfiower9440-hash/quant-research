@@ -554,7 +554,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
      1. mode=ro로 `select count(*) from validation_request`가 0인지 확인한다.
      2. 작업 트리에서 `ResearchStore.open`을 한 번 연다.
      3. `pragma user_version`이 5인지 확인한다.
-   - main의 옛 코드는 더 높은 user_version을 건너뛰므로 병합 전에 적용해도 된다.
+   - main의 옛 코드는 더 높은 user_version을 건너뛰므로 병합 전에 적용해도 된다(2026-12-12 확인: 옛 main 599229e 코드에 0005만 얹어 validator·research·search 테스트 898 통과, 실패 5건은 사본에 `.git`이 없어서 생긴 것; 옛 run_validator 1회 exit 0). 되돌리기는 27.5.
 3. main을 병합한다(P14 = B 포함, c3 첫 틱 전). 검증기는 main 트리에서 돈다. 다음 경우에는 exit 3으로 멈춘다.
    - v2 행이 없거나 낡았을 때
    - 고정 목록 파일이 없거나 sha가 다를 때
@@ -600,3 +600,32 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - P14 = B(등록 문서 6절): 상위 30 셀의 후보는 holdout 상위 30으로 판정한다. 검증기 exit 3이 나오면 validator.log의 `refused` 줄로 원인을 본다.
   - `request N: cell request fold ... names no cell`: 그 요청 하나 때문에 큐 전체가 멈춘 상태다(사용자 조건: 조용히 전체 패널로 돌지 않음). 대표 원인은 사전 등록 그리드 밖의 캠페인(`--grid cli --top-m 50` 등)이 낸 후보다. 그 요청은 spec 중복 거부 때문에 다시 낼 수 없다. 처리는 사용자가 정한다(outbox 행 정리 또는 규칙 보강, ADR 기록). c3 기간에는 c3 말고 캠페인을 돌리지 않는다.
 - 캠페인 c3도 v2 행이 없거나 낡았거나 고정 목록이 어긋나면 시작 전에 exit 3으로 거부한다(`run_campaign.py` `v2_catalog_problem`). 셀이 `error`로 은퇴하는 일을 막는다. catalog를 백업에서 복원했다면 `tools/universe_v2.py load-catalog`부터 다시 한다.
+- **검증기 마지막 종료 코드 확인**(매시 :59에 돈다)
+  - 명령(PowerShell 한 줄): `Get-ScheduledTaskInfo -TaskName qr-validator | Select-Object LastRunTime, LastTaskResult; Get-Content C:\dev\qr-data\logs\validator.log -Tail 3`
+  - 대시보드: 홈 → "부품 신호등"의 "스케줄 작업". 0이 아니면 빨강이고 "qr-validator: 마지막 결과 3"처럼 표시된다(빨강 작업이 여럿이면 이름순으로 첫 작업만 나온다). 작업 화면의 "예약 작업" 카드는 상태와 다음 실행만 보이고 결과 코드는 안 보인다.
+  - `LastTaskResult`
+    - 0: 끝까지 돌았다(처리할 요청이 없을 때도 0). 단, 로그에 `"retry": true` 줄이 있으면 그 요청은 실패해 다음 실행에서 다시 돈다(traceback은 validator.log).
+    - 267009: 지금 실행 중이다. 작업은 IgnoreNew라 앞 예약 실행이 끝나지 않았으면 새 틱은 시작하지 않는다.
+    - 1: 처리되지 않은 예외다(validator.log의 traceback).
+    - 2: `another validator holds run/validator.lock`. 예약 실행끼리는 겹치지 않으므로 손으로 띄운 검증기가 돌고 있다는 뜻이다. 그 프로세스를 확인한다.
+    - 3: 거부다.
+  - exit 3이면 validator.log 마지막 `{"refused": ...}` 줄의 문구로 원인을 고른다.
+    - `research.db has no validation_request.kind`: 마이그레이션 0005가 빠졌다(27.1 2단계, 또는 27.5로 복원한 뒤). 0005를 다시 적용한다.
+    - `catalog has no binance.um.pit_top100.v2 rows` / `holds stale ...` / `exclusion list ... refused`: catalog v2 행이나 고정 목록 문제다. `tools/universe_v2.py load-catalog`(dry run)로 본다.
+    - `request N: cell request fold ... names no cell` 또는 `no request kind`: 위의 큐 정지다. 처리는 사용자가 정한다.
+    - 보정 비용 표 문구: `--check-calibration`으로 표를 확인한다(ADR-077 보강 2).
+    - `epoch 2 budget is pre-registered under rule …`: 예산과 판정 규칙의 결합 문제다(`tools/rebind_validator_rule.py`, §24).
+  - 거부 중에는 holdout을 읽지 않고 예산도 쓰지 않는다. 후보는 outbox에 그대로 남아 다음 실행에서 처리된다.
+
+### 27.5 되돌리기: 마이그레이션 0005(k2 백업 복원)
+- **c3 첫 틱 전까지만 복원으로 되돌린다.** 첫 틱 뒤에 복원하면 c3 trial이 사라져 pooled N 장부가 어긋난다. 그 뒤에는 열을 그대로 둔다. kind는 null을 허용하는 열이라 옛 코드에 해가 없다(27.1 2단계의 확인). 되돌릴 것은 코드뿐이다.
+- 복원하면 user_version이 4로 돌아간다. 병합된 main 코드의 검증기는 그때부터 매시간 exit 3("no validation_request.kind")을 낸다. 새 코드의 `ResearchStore.open`(캠페인, 사전 점검)은 0005를 다시 적용한다. 그래서 복원은 병합 전이거나, main을 되돌릴 때만 의미가 있다.
+- 절차(사용자 확인 뒤):
+  1. research.db를 여는 주체를 멈춘다. `qr-campaign*`, `qr-weekly-review`, `qr-validator` 작업을 비활성화한다(`Disable-ScheduledTask`). `qr-validator`는 읽기만 하지만 복원 동안은 끈다. 손으로 도는 도구가 없는지 확인하고, 대시보드를 종료한다.
+  2. `C:\dev\qr-data\meta\research.db-wal`이 없거나 0바이트인지 확인한다. 0보다 크면 멈춘다(체크포인트 안 된 쓰기가 있다). mode=ro 연결은 닫힌 뒤에도 0바이트 `-wal`과 `-shm`을 남기므로, 0바이트는 정상이다.
+  3. 지금 파일을 먼저 보존한다: `uv run python tools/backup_research_db.py --out C:/dev/qr-data/backups/research-before-restore-<UTC>.db`.
+  4. mode=ro로 지금 파일의 `select count(*) from validation_request`가 0인지 확인한다. 0이 아니면 복원하지 않는다. validator.db에 기록된 request_id가 복원 뒤 다시 쓰이면, 새 요청이 이미 끝난 것으로 보여 조용히 건너뛰어진다.
+  5. k2 백업(등록 문서 7절의 경로와 sha256)의 sha256을 `Get-FileHash`로 대조한다.
+  6. 백업을 `meta\research.db.restore`로 복사하고 mode=ro로 `pragma integrity_check`(ok)와 `pragma user_version`(4)을 확인한다.
+  7. 2단계의 `-wal` 확인을 다시 한다(3·4단계의 읽기도 0바이트 `-wal`/`-shm`을 남긴다). 그다음 `Move-Item -Force meta\research.db.restore meta\research.db`. Move-Item이 실패하면 멈춘다(다른 프로세스가 파일을 쥐고 있을 수 있다). 0바이트 `-wal`/`-shm`은 그대로 둔다. 백업 파일은 지우지 않는다.
+  8. 작업들을 다시 켠다. 무엇을 왜 되돌렸는지 ADR-081에 적는다.
