@@ -2,6 +2,7 @@
 
 이 문서는 c3의 첫 틱 전에 고정한다. 첫 틱의 `campaign-c3.json` `settings`가 2절의 값과 같아야 한다(l단계 점검).
 여기 적은 값을 바꾸면 `CampaignConfig.identity()`가 달라져 재개가 거부된다. 그때는 새 run id와 새 등록이 필요하다.
+예외: `--harness-recovery 2/60`은 identity와 settings 밖이라(`tools/run_campaign.py:288,377,572`에서만 쓴다) 다른 값으로 재개해도 거부되지 않는다. 이 값은 예약 인자로만 지켜지므로, 예약을 다시 등록할 때마다 `-WhatIf`로 `--harness-recovery 2/60`을 확인한다(추가 2026-12-12, c3 시작 점검 C2; identity화는 c3 뒤 후속 과제).
 
 ## 1. 무엇을 하나
 

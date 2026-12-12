@@ -235,6 +235,9 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 | D0 `1h`(insurance, adl, option) | 05:07 ~ 09:07 **5슬롯 손실**. 09:07은 `d0.locked`(F-025) | 로그만 | 다시 받을 경로 없음 [미확인] |
 | D0 `upbit-sec` | 04:25:39 → 09:07:09 | 로그 | 백필로 메워짐(약 3개월 보관) |
 | D0 `ext` | 04:22:18 → 08:52:19, hourly 하위 작업 4회 미실행 | 로그 | coinalyze는 커서로 이어 받음(약 25시간 보관). 실제로 이어 받았는지 [미확인] |
+| **12-11 23:29 재시작**(추가 2026-12-12 c3reg, c3 시작 점검): 1074 23:29:47 MoUsoCoreWorker "서비스 팩(계획됨)" → 6006 23:30:38 → 6005 23:31:29 | T0 `process.rest` / `ws` 23:30:40 ~ 23:31:42(1.0분), `book_ticker_1s`·`upbit.orderbook_l1_1s` 23:30:38 ~ 23:31:47(1.1분) | catalog `gap` 28475·28476(`restart`), 28483·28484(`receive_gap`) | 호가 1초 샘플은 영구 손실. D0 공백은 확인하지 않음 [미확인] |
+
+- **c3 기간 대응(2026-12-12):** 사용자가 Windows Update를 최대 기간 일시 중지했다. 16:07 읽기 확인에서 `PauseUpdatesExpiryTime`은 레지스트리(`HKLM:/SOFTWARE/Microsoft/WindowsUpdate` 아래 전체)에 없고 `UpdatePolicy/Settings`의 `PausedQualityStatus`는 0이다. 일시 중지가 걸렸는지는 [미확인]이며 설정 앱(Windows 업데이트 화면의 "업데이트 재개" 버튼과 날짜)으로 확인한다.
 
 - **D0 공백 기록:** D0에는 공백을 기록하는 경로가 없다(로그에만 있다). 방법은 c3prep 계획 3-c에 선택지 3개로 정리돼 있고, 사용자가 고르지 않아 구현하지 않았다.
 - **D0 `basis`:** 공백과 별개로 12-04부터 매번 실패한다(F-024, 수정됨, 배포 전).

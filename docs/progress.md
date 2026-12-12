@@ -1109,3 +1109,16 @@
   - `2026-12-07-causesim.md`: 결과 문서 `working/2026-12-07-funnel-cause-sim.md`가 있고 v3.1 개정 1이 인용한다. 실질적으로 끝났다.
   - `2026-12-08-f1bdesign.md`: 결과 문서 `working/2026-12-08-f1b-design.md`가 있고, ADR-079 등록과 측정이 끝났다. 실질적으로 끝났다.
   - 뒤의 둘은 main에서 추적되지 않던 파일이다. 브랜치에 들어가므로 k3 병합 전에 main 사본을 지운다.
+- **운영 반영과 시작(k·l·m, 2026-12-12)**
+  - k1~k3·k6: catalog v2 1,454행(백업 후), research 백업과 마이그레이션 0005, main ff 병합 11ea743·d22c69e, 고정 트리 `C:/dev/auto/code-c3`(11ea743). 상세는 등록 문서의 sha 칸과 operations §27.1.
+  - k4: D0 재배포(사용자). `C:/dev/qr-d0-env/_build_sha.txt` = 11ea743 확인.
+  - k5: Windows Update 일시 중지(최대 기간, 사용자). 16:07 읽기 확인에서 `PauseUpdatesExpiryTime`은 `HKLM:/SOFTWARE/Microsoft/WindowsUpdate` 아래 어디에도 없고 `PausedQualityStatus` 0이다. 일시 중지가 실제로 걸렸는지는 [미확인](설정 앱에서 확인).
+  - l: 첫 틱(사용자 실행, 13:06 종료): status budget, 셀 `liquidity@1d|top100|w2`, unstable, S3 trial 85776. settings(v5, residual, n_cap 957, family_budget 1.5, universe v2, cost id, s1_calibrated), trial 지표(funding_rule 2, universe v2, 정산 122,337/122,337, 제외 종목 0/263), 장부 기록 없음(exhausted 없음) 모두 통과. 예상: 남은 패널 빌드 17개(약 2.6~5시간), c3 완료 약 6.5~6.6일, G4 도달 약 4.6~4.7일.
+  - m: 사용자가 `qr-campaign`(c3, `code-c3` pythonw, 매시간)과 `qr-weekly-review`(월 09:00, 백업 → 복기, `-DirectionShareMin 0.3`, `-Out C:/dev/qr-data/run/weekly-review`)를 등록했다. 예약 인자는 첫 틱 argv에서 `--max-batches 1`만 뺀 것과 같다(`campaign-c3.log`의 두 start 줄 대조). 첫 정기 틱은 16:04:27에 시작했다.
+  - c3 시작 점검 보고서: `C:/dev/auto/working/2026-12-12-c3-start-audit.md`(치명 0, 높음 3, 중간 9, 낮음 15).
+- **후속 과제(기록만, 구현하지 않음)**
+  - harness_recovery를 `CampaignConfig.identity()`에 넣는다. 지금은 예약 인자로만 지켜진다(`run_campaign.py:288,377,572`). c3 identity가 바뀌므로 c3 뒤 새 run부터 한다.
+  - T5 2회차 도구에 pooled N ≤ 1000 검사(ADR-072, c3 N cap 957 + T5 몫 43)를 넣는다. `precheck_ingredients.py`에는 없고 `search/precheck.py:229-236`은 목록의 n_cap만 본다. T5 2회차 계획의 첫 단계다.
+  - StepM(ADR-035, `validator/stepm.py`) 연결 여부를 첫 holdout 질의 전에 정한다. 지금은 운영 경로에서 쓰지 않는다(테스트에서만).
+  - 외부 백업(OPS-005): research.db·catalog·백업이 모두 같은 C: SSD에 있다. 외부 대상은 사용자 결정이다.
+  - 정리 대상(c3 종료 뒤): 병합된 worktree 10개(`code-c3fix1`, `code-c3fix2`, `code-c3prep`, `code-fundfix`, `code-t5`, `code-t5fix`, `code-t5reg`, `code-v76`, `code-wt`, `code-m2v4`), `code-t5v`(계획 사본 2개 보존 여부 먼저), `code-d0deploy`·`code-d0deploy2`, `code-c3reg`, `code-f1bimpl`, `code-brain`(대시보드 경로 먼저), `qr-d0-env-5308295`, `qr-d0-env-8a91f94`(새 env 정상 확인 뒤), `ilorest_logs/`. 보류: `code-f1bconfirm`, `code-d0`. 근거는 점검 보고서의 정리 대상 표.
