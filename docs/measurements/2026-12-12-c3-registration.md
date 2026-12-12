@@ -136,8 +136,8 @@
   - **그래서 만료 연장 절차와 만료 경고는 두지 않는다**(사용자 지시 3의 조건 "30일을 넘기면"에 해당하지 않음). 주간 복기에서 배치 진행이 c2 속도의 1/4보다 느리면 그때 연장을 정한다.
 - **sha**(k단계 뒤에 채운다)
   - 제외 목록 sha256: `404ddc63d8cf8d5f26eebd31b13a59af90bbe0c342acf8ebfa66ce40936cf178`
-  - main 병합 sha: `[k3 뒤 기입]`
-  - `C:\dev\auto\code-c3` 트리 HEAD: `[k6 뒤 기입]`(병합 sha와 같아야 한다)
+  - main 병합 sha: `11ea743e69e3263707ed17da9dd7f553b69f93c8`(2026-12-12 ff 병합, push 599229e..11ea743, CI run 48923526537)
+  - `C:\dev\auto\code-c3` 트리 HEAD: `11ea743e69e3263707ed17da9dd7f553b69f93c8`(detached, `uv sync` 완료, `git_sha` 같음). 이 sha를 기록한 커밋 자체는 문서뿐이라 c3 트리를 옮기지 않는다
   - catalog v2 적재 전 백업: `C:\dev\qr-data\backups\catalog-before-universe-v2-20261212T004710Z.db`, sha256 `83cb9f4cd2c2c84c248292992f6d076d8cc52170b7530983cfca3fa72c947008`(247,033,856 바이트). 적재 결과: v2 1,454행, v1 1,507행 그대로, 재실행 dry run의 `would_insert` 0
   - research.db k2 백업: `C:\dev\qr-data\backups\research-20261212T024847Z.db`, sha256 `05ca16213b300f999d541d32f365f6f62b346c7a122272df38a9b67915f32a6b`(248,213,504 바이트), trial 85,649. 영구 보존. 직후 마이그레이션 0005 적용: user_version 4 → 5, `validation_request` 0행, `kind` TEXT 열 추가, trial 85,649 그대로. 적용 전 확인(2026-12-12): research.db 사본에 0005를 얹고 옛 main(599229e) 코드의 validator·research·search 테스트를 돌린 결과 898 통과, 실패 5건(모두 사본에 `.git`이 없어 생긴 실패로 스키마와 무관). 같은 사본으로 옛 run_validator 1회: exit 0, processed 0. 대시보드는 user_version이나 열 목록을 검사하지 않음
 
