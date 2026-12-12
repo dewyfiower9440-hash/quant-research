@@ -542,7 +542,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   ```
 - 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(시작 확인 실패, 여유 메모리 3,000 MB 미만, 판정할 수 없는 행), 2 인자 오류. 3이면 원인을 고친 뒤 같은 명령을 다시 부른다. 끝난 키는 건너뛴다.
 - 쓰는 것: `qr-data/run/f1b-confirm/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_<alpha>.npz`, 임시 데이터베이스 `tmp/`(끝나면 지움), 판정 `report.md`. 읽는 것: `run/funnel-power-m4v21.setup.json`, `meta/catalog.db`(기본 구간 2022-04 ~ 2022-09), `run/cost-calibration/`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
-- 시험(`--trial`): 씨앗 9(또는 56..70 밖), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
+- 시험(`--trial`): 씨앗 9(또는 56..76 밖. 71~76은 ADR-083 예약), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
 - 예상 시간(2-1 실측 상한): 신호 약 10.4시간, neutral 약 27시간, bootstrap 약 29시간. `--max-hours`로 나눠 돌려도 된다.
 
 ## 27. 캠페인 c3 (2026-12-12, ADR-081, task `c3reg`; 등록 문서 `docs/measurements/2026-12-12-c3-registration.md`)
@@ -668,6 +668,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - 시험 불완전 계열은 exhausted나 "없음"으로 세지 않는다. 계열마다 사유를 적는다. 사유 예: w2 data_missing, no_cross 확정, w2 셀만.
     - 시험 불완전 계열이 쓴 배치와 N을 따로 적는다. spot_basis w1과 taker_flow w2를 합쳐 최대 약 60배치다.
     - 장부에 시험 불완전 계열의 `exhausted`가 기록되면 그 항목에 "후보 불가 구조"를 주석으로 단다. 장부 자체는 고치지 않는다.
+    - c3 후보 0이면 데이터 확장과 병행해 ADR-083 실험을 E3 → E2 → E1 순으로 실행한다(연구 N 소모 없음).
   - **이상 신호:** 틱 실패(`LastTaskResult` 1 등), 로그의 `refused` 또는 Traceback, `error` 원인 배치, 재시작 뒤 틱이 멈춘 경우(로그온 필요).
   - 중간 보고 양식(한 쪽)
     ```
