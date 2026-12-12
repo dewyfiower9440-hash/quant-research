@@ -658,13 +658,23 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - 닫힌 시각 = 그 정보원 계열 셀들의 마지막 trial 완료 시각(research.db).
     - 닫힌 시각 순으로 3개 연속이면 사람이 재검토한다. c3 어디서든 R0 후보가 나오면 연속 집계는 0으로 되돌린다.
     - B_f는 N이 커지는 속도로 다시 계산된다. 그래서 닫힌 계열이 다시 열릴 수 있고(`open`), 그러면 그 정보원도 다시 열린다.
+    - **시험 불완전 반영**(ADR-082 보강 2)
+      - ②는 시험 가능한 3계열(funding_basis, funding_carry, premium_basis)로만 판정한다. spot_basis는 시험 불완전이다.
+      - ④ 주문 흐름(taker_flow)은 닫힘 판정과 연속 집계에서 뺀다. 그래서 "연속 3개"는 ①②③이 모두 닫힌 것과 같다.
+      - ③ oi_positioning은 시험 가능이다. 다만 w2 셀만 시험된다(w1 선택 분할에 metrics가 없다).
+      - c3watch는 w1 metrics 4h 패널 캐시가 다 생기면 taker_flow의 정확 커버리지를 읽기 전용으로 계산해 출력한다. 0.8 이상이 나오면 taker_flow를 시험 가능으로 바꾼다. 데이터 사실이므로 결과 전 규칙이다. ADR-082 보강 2를 갱신한다.
+  - **c3 결과 보고(c3readout)에 적는 항목**(ADR-082 보강 2)
+    - "c3가 실제로 시험한 계열"과 "시험 불완전 계열"을 나눠 적는다.
+    - 시험 불완전 계열은 exhausted나 "없음"으로 세지 않는다. 계열마다 사유를 적는다. 사유 예: w2 data_missing, no_cross 확정, w2 셀만.
+    - 시험 불완전 계열이 쓴 배치와 N을 따로 적는다. spot_basis w1과 taker_flow w2를 합쳐 최대 약 60배치다.
+    - 장부에 시험 불완전 계열의 `exhausted`가 기록되면 그 항목에 "후보 불가 구조"를 주석으로 단다. 장부 자체는 고치지 않는다.
   - **이상 신호:** 틱 실패(`LastTaskResult` 1 등), 로그의 `refused` 또는 Traceback, `error` 원인 배치, 재시작 뒤 틱이 멈춘 경우(로그온 필요).
   - 중간 보고 양식(한 쪽)
     ```
     c3 중간 보고 (예산 50%, 날짜 YYYY-MM-DD)
     1. 진행: 배치 n, pooled N (시작 494 → 지금 x, 상한 957), 사용률 y %, 경과 일수, 배치당 평균 분
     2. 원인 분포: below_bar a / unstable b / no_signal c / infeasible d / error e / candidate 0
-    3. 계열별: 배치 수 / B_f, 상태(진행·exhausted·undetermined), 최고 best_sr_net(셀)
+    3. 계열별: 배치 수 / B_f, 상태(진행·exhausted·undetermined), 최고 best_sr_net(셀); 시험 불완전 계열(spot_basis, taker_flow)은 따로
     4. 검정력: 지금 N의 R0 문턱(연 SR), 배치당 통과 확률(연 SR 2.0 / 3.0), exhausted 계열의 [하한, 상한]
     5. 결손·오류: error 배치, data_missing, unready_tiers, 틱 실패, 재시작
     6. 남은 예상: 남은 배치 수, 예상 종료일 (n_cap 또는 예산)

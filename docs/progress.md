@@ -1130,3 +1130,9 @@
   - 닫힘에는 "끝남(예산 미소진)"을 넣었고, R0 후보가 나오면 연속 집계를 0으로 되돌린다.
   - 매일 확인은 저장소 밖 `working/c3watch/c3watch.py`(code-c3 venv, 읽기 전용)로 하고, operations §27.4에 반영했다.
   - 후속: c3 뒤 `tools/`로 옮기고 테스트를 붙인다.
+- **spotmiss (2026-12-12, ADR-082 보강 2, 문서만)**
+  - c3 배치 24 spot_basis w2 data_missing의 원인: w2 구성원 상당수에 Binance 현물 페어가 없어 spot_close 커버리지가 0.8 미만이었다.
+  - 결과 전 입력 커버리지 표로 계열을 분류했다: 시험 가능 11 / 일부만 1(oi_positioning, w2 셀만) / 구조적 불가 2(spot_basis, taker_flow 잠정).
+  - 정보원 ②는 3계열로 판정하고, ④는 연속 집계에서 뺀다. 그래서 "연속 3개"는 ①②③이 모두 닫힌 것과 같다.
+  - c3는 계속한다(낭비 N 최대 약 60은 기록만). c3watch를 갱신했고, w1 metrics 캐시가 생기면 taker_flow 정확값을 계산한다.
+  - 후속: 시작 점검 커버리지 표, v6 spot_basis·taker_flow ADR, no_cross 표시, 1000SATS 매핑.
