@@ -2039,3 +2039,43 @@
 - **연결.**
   - 운영: `docs/operations.md` §27.4(검증기 보류, 매일 확인, 중간 보고 양식).
   - 후속 과제(기록만): 검증기 질의 관문의 코드화(승인 파일 등, 별도 계획), `direction_change` 연결(c3 뒤 새 run), StepM 보고 기록 코드, epoch 3 검증기 설계.
+
+### ADR-082 보강 1 (2026-12-12, 채택: 사용자 결정 2026-12-12, task `sourcedef`) ADR-072 결정 4(b)의 "정보원" 정의
+- **맥락.**
+  - [사실] 확정 시점의 c3는 23배치, pooled N 529, R0 후보 0이다. 닫힌 계열이 없고 부재 장부도 없다(`working/c3watch/c3watch.py` 출력). 그래서 아래 정의는 결과 전 결정이다.
+  - ADR-072 결정 4(b)는 정보원을 "공간 버전 또는 정보원 분류"로만 적었고, c3에서 이를 어떻게 대응시킬지는 정해지지 않았다. c3는 공간 버전이 v5 하나다.
+- **결정 1 — 정보원 4묶음.** 계열이 신호로 읽는 데이터로 묶는다(`strategy/templates.py` `REQUIRED_DATA`, `search/pipeline.py` `DATA_COLUMNS`). 모든 선물 셀이 현금흐름으로 읽는 펀딩(ADR-052)은 신호가 아니라서 기준에서 뺀다.
+  - ① 가격·거래량(klines만): trend, mean_reversion, momentum, volatility, xs_reversal, low_vol, liquidity, breakout
+  - ② 무기한–현물 괴리(funding / premium / spot): funding_basis, funding_carry, premium_basis, spot_basis
+  - ③ 포지셔닝(metrics `oi_value`): oi_positioning
+  - ④ 주문 흐름(metrics `taker_ls`): taker_flow
+  - 현물 베이시스를 ②에 넣은 근거
+    - premium_klines(무기한 대 지수)와 spot_basis(무기한 대 Binance 현물)는 같은 괴리를 다른 기준가로 잰 것이다.
+    - 펀딩률은 프리미엄 지수에서 계산된다. 이 근거는 거래소 문서이며 이 저장소에서는 확인하지 않았다. 세 계열 사이의 상관도 재지 않았다 [추론].
+    - 따로 두면 상관이 높은 두 묶음이 "연속 3개" 안에서 둘로 세어진다.
+- **결정 2 — ADR-073 분류와의 관계.**
+  - ADR-073 결정 1의 정보원 분류(price, derivatives, flow 등 7종; `search/precheck.py` `Source`)는 **T5 재료가 서로 다른 정보원에서 왔는지 검사하는 용도**다. 그 분류에서는 펀딩·프리미엄·베이시스·OI가 모두 derivatives다.
+  - 이 보강의 4묶음은 **c3의 방향 전환(4(b)) 판단 용도**다.
+    - ADR-073 분류를 그대로 쓰면 c3의 정보원은 3개(가격, 파생, 흐름)뿐이다. 그러면 "3개 연속 닫힘"이 "c3 전체 닫힘"과 같아져 규칙이 의미를 잃는다.
+    - 그래서 derivatives를 ②와 ③으로 나눈다. ④는 flow와 같다.
+  - 두 분류는 각자의 용도에만 쓴다. T5 재료 검사는 ADR-073 분류를 그대로 쓴다.
+- **결정 3 — 닫힘.**
+  - 계열이 닫힘인 경우는 둘이다.
+    - `exhausted`, `undetermined`, `absent_with_power`(ADR-072 결정 3, `brain.decisions.area_state`)
+    - **끝남(예산 미소진)**: 사전 등록 그룹이 모두 열렸고, 그 계열의 셀이 전부 은퇴했고, 배치가 B_f 미만이다.
+  - 정보원은 계열이 **모두** 닫힘일 때 닫힘이다.
+  - B_f는 N 증가 속도로 다시 계산된다(`campaign_runner.area_budget`). 그래서 닫힌 계열이 다시 열릴 수 있고, 그러면 그 정보원도 다시 열린다.
+- **결정 4 — 연속.**
+  - 순서는 닫힌 시각 순이다. 닫힌 시각 = 그 정보원 계열 셀들의 마지막 trial 완료 시각(research.db `trial.finished_ns`, fold `c3:<cell>:<pull>`).
+  - 연속 3개가 되면 사람이 재검토한다. 자동 정지는 없다(ADR-082 결정 1).
+  - **c3 어디서든 R0 후보가 하나라도 나오면 연속 집계를 0으로 되돌린다.** 후보가 있는 계열은 닫히지 않으므로, 되돌림이 없으면 "연속"이 "닫힌 수"와 같아진다.
+- **결정 5 — 확인 도구.**
+  - 매일 확인은 저장소 밖 `C:/dev/auto/working/c3watch/c3watch.py`로 한다. c3 고정 트리 venv로 실행해 그 패키지 함수를 import하므로 c3와 같은 계산이다.
+  - 읽기 전용이다. research.db는 mode=ro로 열고, research.lock은 잡지 않고, 아무것도 쓰지 않는다.
+  - R0 후보가 있으면 계열표와 정보원표를 출력하지 않는다.
+  - pooled N은 c3 정의 그대로 상태 파일에서 계산한다. 상태 파일은 매 배치 갱신되므로 로그 줄처럼 틱 단위로 늦지 않다. research.db의 c3 S3 수는 검산용으로만 출력한다(정의가 달라 pooled N과 같지 않다).
+  - 명령은 `docs/operations.md` §27.4에 있다.
+  - 후속 과제(기록만)
+    - c3 뒤 이 스크립트를 `tools/`로 옮기고 테스트를 붙인다.
+    - `brain.decisions.direction_change`를 캠페인에 연결할 때 이 4묶음을 등록값으로 쓴다.
+- **바꾸지 않는 것.** ADR-072 결정 1~3·5·6, ADR-073 분류, ADR-082 결정 1~4, c3 설정과 코드.

@@ -637,17 +637,27 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - 보류 중에 outbox 행을 지우거나 고치는 것. spec 중복 거부 때문에 다시 낼 수 없다.
     - α 재검토 자료(묶음 A)에 후보 trial의 수치를 넣는 것.
 - **c3 매일 확인**(ADR-082 결정 1; ADR-072 4(b)·(c)는 코드에서 호출되지 않아 사람이 본다. c3 배치는 약 5분 간격)
-  - 명령(PowerShell, 읽기 전용; 후보의 셀·SR은 출력하지 않는다)
+  - 명령(읽기 전용. research.db는 mode=ro로 열고 research.lock을 잡지 않으며 아무것도 쓰지 않는다. 후보의 셀·SR은 출력하지 않는다)
     ```
-    $s = (Get-Content C:\dev\qr-data\run\campaign-c3.json -Raw | ConvertFrom-Json).state; $s.history | Group-Object cause | Select-Object Name, Count; "candidates: $(@($s.candidates).Count)"
-    $n = (Select-String C:\dev\qr-data\logs\campaign-c3.log -Pattern '^\{"pooled_n"' | Select-Object -Last 1).Line | ConvertFrom-Json; "pooled N $($n.pooled_n), usage $([math]::Round(($n.pooled_n - 494) / (957 - 494), 3))"
-    if (Test-Path C:\dev\qr-data\run\absence-ledger.json) { Get-Content C:\dev\qr-data\run\absence-ledger.json -Raw | ConvertFrom-Json | Where-Object { $_.status -in 'exhausted', 'absent_with_power' } | Select-Object id, scope, status, recorded } else { 'absence ledger: none' }
-    Get-ScheduledTaskInfo qr-campaign | Select-Object LastRunTime, LastTaskResult
+    C:\dev\auto\code-c3\.venv\Scripts\python.exe -I C:\dev\auto\working\c3watch\c3watch.py; Get-ScheduledTaskInfo qr-campaign | Select-Object LastRunTime, LastTaskResult
     ```
-    - `pooled_n` 줄은 틱이 시작할 때만 찍힌다. 그래서 값이 최대 한 틱(6시간)만큼 늦을 수 있다.
+    - 스크립트는 저장소 밖에 있다(사용자 결정 2026-12-12, task `sourcedef`). c3 고정 트리의 패키지 함수(`pooled_n`, `area_budget`, `area_state`, `preregistered_groups_v3`)를 import해서 c3 틱과 같은 계산을 한다.
+    - **pooled N**은 c3와 같은 정의다. 기존 캠페인과 T5 사전 점검을 합친 prior에 c3 history의 판정 S3를 더하고 2를 더한다. 매 배치 뒤에 갱신되는 `campaign-c3.json`에서 계산하므로 로그 `pooled_n` 줄처럼 틱 단위로 늦지 않다.
+    - research.db(ro)에서는 c3 S3 완료 trial 수와 `running` 수를 따로 보여 준다. 이 값은 정의가 달라 pooled N과 같지 않다. 검산용이다.
+    - 출력 항목: 사용률과 50%(N 726) 도달 여부, 원인 분포, error 배치, R0 후보 수, 계열별 상태와 배치 수 대 B_f, 정보원별 상태와 닫힌 시각, 연속 집계, 부재 장부의 c3 항목.
+    - **R0 후보가 1개라도 있으면** 수·진행·원인·에러만 출력한다. 계열표와 정보원표는 후보의 계열을 가리킬 수 있어 출력하지 않는다(ADR-082 결정 2 차단 규칙).
     - `LastTaskResult` 267009(실행 중)와 0x800710E0 = 2147946720(IgnoreNew로 건너뜀)은 정상이다.
   - **50% 중간 보고:** 사용률 = (pooled N − 494) / (957 − 494)이고, 0.5 = **pooled N 726**이다. 이 값 이상인데 R0 후보가 0이면 아래 양식으로 보고한다. 정지가 아니다.
-  - **4(b) 정보원 3개 연속 닫힘:** 위 장부 목록에서 c3가 닫은 영역이 기록 순으로 연속 3개가 되면 사람이 재검토한다. 그 셋을 정보원 3개로 볼지는 사용자가 정한다(정보원 대응은 미등록).
+  - **4(b) 정보원 3개 연속 닫힘**(ADR-082 보강 1)
+    - 정보원은 4묶음이다.
+      - ① 가격·거래량: trend, mean_reversion, momentum, volatility, xs_reversal, low_vol, liquidity, breakout
+      - ② 무기한–현물 괴리: funding_basis, funding_carry, premium_basis, spot_basis
+      - ③ 포지셔닝: oi_positioning
+      - ④ 주문 흐름: taker_flow
+    - 정보원이 닫히려면 그 정보원의 계열이 모두 닫힘이어야 한다. 닫힘은 `exhausted`, `undetermined`, `absent_with_power`, 또는 "끝남(예산 미소진)"이다. 끝남은 사전 등록 그룹이 다 열렸고, 그 계열의 셀이 전부 은퇴했고, 예산은 남은 경우다.
+    - 닫힌 시각 = 그 정보원 계열 셀들의 마지막 trial 완료 시각(research.db).
+    - 닫힌 시각 순으로 3개 연속이면 사람이 재검토한다. c3 어디서든 R0 후보가 나오면 연속 집계는 0으로 되돌린다.
+    - B_f는 N이 커지는 속도로 다시 계산된다. 그래서 닫힌 계열이 다시 열릴 수 있고(`open`), 그러면 그 정보원도 다시 열린다.
   - **이상 신호:** 틱 실패(`LastTaskResult` 1 등), 로그의 `refused` 또는 Traceback, `error` 원인 배치, 재시작 뒤 틱이 멈춘 경우(로그온 필요).
   - 중간 보고 양식(한 쪽)
     ```
