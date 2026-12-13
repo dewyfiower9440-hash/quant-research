@@ -154,14 +154,14 @@ Stack: Python (uv)
   `combination(..., family=)`, dilution limit 0.5 -> `sparse` + `combo_diluted`, N still +2 per batch);
   `validator/f1b_confirm.py` (design keys, `digest_f1b`, `judgment` 예 / 아니오 / 구분 불가); `tools/measure_f1b_confirm.py`
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
-  registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..76 are
-  reserved for ADR-083 (E3 75 / 76, E2 73 / 74, E1 71 / 72): no trial may use them either, the code list gets them
-  with the first ADR-083 tool (until then the rule is the ADR)
+  registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..80 are
+  reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80): no
+  trial may use them either, the code list gets 71..80 with the first ADR-083 tool (until then the rule is the ADRs)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
   versions (`absence_ledger.area_versions`, `record_exhausted(versions_by_area=)`: a data change reopens);
-  trials refuse every registered seed 56..70 (71..76 reserved by ADR-083, not yet in the code list) (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
+  trials refuse every registered seed 56..70 (71..80 reserved by ADR-083 / ADR-084, not yet in the code list) (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
   no default, trials use 9); funding QA `tools/funding_scan.py` (dry run; `--write` to catalog gaps) over
   `bulk.extras.missing_settlements`; D0 basis `endTime` (F-024) and boot-aware locks (F-025, deploy = reinstall
   `qr-d0-env`); pre-check predictions into the calibration curve (`calibration_curve.points_of_precheck`,
@@ -204,6 +204,11 @@ Stack: Python (uv)
   Disabled until then), StepM is a report, not a query gate (ADR-035 addendum), after N 1000 only new sources (B).
   ADR-072 4(b)/(c) are not wired (`brain.decisions.direction_change` has no caller): checked by hand daily,
   `docs/operations.md` §27.4 (interim report at pooled N 726)
+- v6 start conditions (v6prep, 2026-12-13, ADR-084; docs only, fixed before results): ability floors (doubt 8, memory
+  8, metacognition 7, judgment 6, self-review 6, finding 4 = funnel z4 recovery >= 0.12 of the same-bar oracle and 4
+  testable sources), ADR-083 done, keep-loss decomposition (E3 records; E5 seeds 77 / 78 otherwise), the stablecoin
+  source counts only after its harness recovery floor (seeds 79 / 80), E6 / new-space rule at 40 %, failure path,
+  pre-registration check C1..C7. The klines taker share is NOT a new source (tested as `fl-taker-share` in t5-r1)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
