@@ -637,6 +637,11 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - 보류 중에 outbox 행을 지우거나 고치는 것. spec 중복 거부 때문에 다시 낼 수 없다.
     - α 재검토 자료(묶음 A)에 후보 trial의 수치를 넣는 것.
 - **c3 매일 확인**(ADR-082 결정 1; ADR-072 4(b)·(c)는 코드에서 호출되지 않아 사람이 본다. c3 배치는 약 5분 간격)
+  - **함께 확인하고 지킬 것**(ADR-082·083·084 보강, task `fix1213`)
+    - `(Get-ScheduledTask qr-validator).State`가 `Disabled`인지 매일 확인한다. 아니면 즉시 사용자에게 보고한다.
+    - `run_validator.py`를 손으로 실행하지 않는다. 질의 관문은 아직 코드에 없어, 한 번 실행하면 대기 요청이 모두 판정되고 되돌릴 수 없다.
+    - c3 중에는 `qr-campaign`을 재등록하지 않는다. harness_recovery는 identity 밖이라 다른 값으로도 재개된다.
+    - c3 로그 파일의 candidate 줄을 열지 않는다(ADR-082 결정 2).
   - 명령(읽기 전용. research.db는 mode=ro로 열고 research.lock을 잡지 않으며 아무것도 쓰지 않는다. 후보의 셀·SR은 출력하지 않는다)
     ```
     C:\dev\auto\code-c3\.venv\Scripts\python.exe -I C:\dev\auto\working\c3watch\c3watch.py; Get-ScheduledTaskInfo qr-campaign | Select-Object LastRunTime, LastTaskResult
