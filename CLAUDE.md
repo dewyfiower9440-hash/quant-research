@@ -58,7 +58,7 @@ Stack: Python (uv)
   `tools/fetch_external.py --sources ...`, months resumed by `run/external-fetched.json`); Upbit 1m backfill market
   rule `backfill/upbit_markets.py`; D0 jobs `bithumb-wallet` (Bithumb cooldown only, never the D0 stop) and
   `binance-contract-ls`. New datasets sit in `catalog/bootstrap.py` `EXPANSION_1_DATASETS`, registered only by
-  `bootstrap_expansion_1` (not called by any tool): research cannot read them until ADR-063 is accepted
+  `bootstrap_expansion_1` (run once 2026-12-05 by `tools/register_expansion_1.py`, "등록 보강" of ADR-063): registered
 - Data expansion 2 (plan `docs/plans/2026-12-03-data-expansion-2.md`, ADR-063 addendum 1, endpoints and the
   Coinalyze rate table `docs/measurements/2026-12-03-data-x2-endpoints.md`): keys only through `d0/keys.py`
   (`C:\dev\secrets\upbit.env`, `coinalyze.env`; `Secret`, `redact`, stdlib Upbit JWT; never printed); D0 venues
@@ -156,7 +156,7 @@ Stack: Python (uv)
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..80 are
   reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80): no
-  trial may use them either, the code list gets 71..80 with the first ADR-083 tool (until then the rule is the ADRs)
+  trial may use them either, the code list gets 71..80 in ADR-084 code bundle A (D+1..D+3; until then the rule is the ADRs)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -215,7 +215,7 @@ Stack: Python (uv)
   `register_data_queue_task.ps1`, `register_validator_task.ps1` (`docs/operations.md` section 18). State outside the
   repo: `qr-data/run/campaign-c1.json`, `data-queue.json`, `data-queue-state.json`, report `qr-data/run/campaign-c1.md`
 - PowerShell tests are outside the gate and CI: `Invoke-Pester -Path tests/powershell` (the scripts only with `-WhatIf`)
-- Execution plan (in progress, approved Phase 0-1 only): `docs/plans/2026-11-08-phase0-1-build.md`
+- Execution plan (blocked since 2026-11-11, open steps 4 / 9 / 11 wait on user-run jobs): `docs/plans/2026-11-08-phase0-1-build.md`
 - Phase 2 plan (DSL, two engines, cost model, trial accounting): `docs/plans/2026-11-09-phase2-dsl-backtest.md`;
   code in `strategy/` (spec, ops, canonical, s0, compile, templates), `backtest/` (panel, costs, market, engines,
   run), `research/` (research.db, trial ledger); smoke `tools/run_backtest.py`. Every evaluation goes through
@@ -232,7 +232,7 @@ Stack: Python (uv)
   `paper/run.py` process), `risk/` (limits, signed policy); `tools/register_paper_task.ps1` (user-run)
 - Phase 7 (live preparation, laptop side only): `live/` (ed25519 signing, order rules, dead-man, testnet request
   formats); `docs/live-rehearsal.md` lists the user-only decisions. No keys, no orders from this machine.
-- Phase 1 status: IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING; carry-over issues OPS-001..008 in `docs/operations.md`
+- Phase 1 status: IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING; carry-over issues OPS-001..010 in `docs/operations.md`
 - Environment versions (separate from the code version): `docs/environment.md`
 - Living records: `docs/progress.md` (per-task status), `docs/decisions.md` (ADR), `docs/failures.md`
   (errors, repro, root cause, attempts), `docs/test-results.md`, `docs/measurements/`

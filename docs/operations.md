@@ -401,6 +401,12 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
    AC에서 덮개를 닫아도 계속 돌게 하려면(사용자 결정): `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0`, `powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0`, `powercfg /setactive SCHEME_CURRENT`. 배터리(DC) 쪽 값은 방전 종료를 막지 못하므로 그대로 둔다. 회사 노트북 정책이 값을 덮어쓰면 그대로 기록한다.
 6. 되돌리기: 3번과 같은 순서에서 `.\tools\register_collector_task.ps1 -S4U` 대신 `.\tools\register_collector_task.ps1 -Rollback`(이것도 관리자 PowerShell에서: 관리자로 등록한 S4U 작업은 일반 권한으로 바꾸지 못할 수 있다. 로그온 + 1분 반복으로 돌아감). 확인은 4번과 같고 LogonType은 `Interactive`.
 7. 결과(LogonType, 첫 실행 로그, powercfg 값)는 `docs/measurements/`에 남기고, ADR-제안-G 재측정(M4) 조건 (1)의 충족으로 기록한다.
+8. 적용 기록(2026-12-14 11:09 KST 읽기 전용 확인; 설정은 사용자가 관리자 PowerShell에서 실행, 명령은 `C:/dev/auto/working/2026-12-14-opsnow.md`)
+   - `qr-collector-supervisor` Running / S4U(트리거 Boot + 시간 반복). 12-11 23:31 업데이트 재시작에서 로그온(23:33:13)보다 먼저 23:31:30에 시작, T0 공백 1.0분(catalog gap 28475·28476). 로그오프 상태 확인(4번 셋째 줄)과 `docs/measurements/` 결과 문서는 아직이다(백로그 #16, 기한 2026-12-31).
+   - 덮개 LIDACTION AC 0 / DC 0, 대기 AC·DC 0, 최대 절전 꺼짐. OPS-001 완료 판정은 7일 관찰 뒤(2026-12-21, 백로그 #12).
+   - w32tm `SpecialPollInterval` 900(`w32tm /query /configuration`은 1024로 표시, 이유 미확인), 서버 `time.windows.com,0x9 time.google.com,0x9`, 예약 `qr-timesync`(매시간)·`qr-timesync-boot`(부팅 2분 뒤) SYSTEM 등록, 첫 실행 전(백로그 #13).
+   - `CrashDumpEnabled` 3, `AutoReboot` 1. SSD 감시 `qr-ssd-temp-monitor` 등록·실행 결과 0(OPS-002 표 갱신은 incident 닫힘 확인 뒤).
+   - Windows Update 일시 중지 `PauseUpdatesExpiryTime` 2027-01-18T01:36Z(만료 전 재연장: 백로그 #274). 사용 시간은 아직 7~23시(D1 문서 값 6~0시 미반영, 백로그 #11).
 
 ## 24. 하네스 v2 측정 실행 (2026-12-06, ADR-070~077 등록 보강 2·3·4, 하네스 v2.1, 설정 해시 v2 `e4cade98…`; 이전 `6bc34831…`·`5a44b345…`·`abb55d3b…`는 대체됨)
 - 등록된 v2 실행만 `--trial` 없이 돈다: 비용 `cost-cal-v1:ecb38effb8f1`, 씨앗 66(M4; 62·65는 옛 조건에서 M4-0 불합격)·63(M2 재실행)·64(탐침; 61은 등록 전 3반복을 열람해 교체). 그 밖은 `--trial`(판정에 쓰지 않음).
@@ -594,7 +600,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 ### 27.4 운영 중
 - **c3 코드는 고정 트리 그대로 둔다.** 바꿔야 하면 c3 정지(`qr-data\run\STOP-campaign` 또는 작업 비활성화) → ADR → 새 sha로 트리 교체 → 재등록 순서로 한다.
 - 검증기는 main 트리에서 돈다. c3 기간에 main을 병합하면 ADR에 적는다.
-- T5 2회차 사전 점검은 c3 틱 사이에만 돈다(research.lock). 그 trial은 c3의 pooled N을 줄인다.
+- T5 2회차 사전 점검은 c3 틱 사이에만 돈다(research.lock). 그 trial은 c3의 pooled N을 줄인다. [표시 2026-12-14: ADR-084 보강 1로 T5 2회차는 v6 뒤로 미뤘다. c3 기간에는 돌리지 않는다]
 - 정지와 보고
   - n_cap에 닿으면 멈춘다.
   - 정보원 3개가 연속으로 닫히면 사람이 다시 본다.
