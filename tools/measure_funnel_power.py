@@ -210,6 +210,25 @@ def resolve_seed(seed: int | None, *, trial: bool) -> int:
     raise ValueError("a registered run names its seed with --seed (a trial without --seed uses the trial seed)")
 
 
+def free_mb() -> float:
+    """Free physical memory in MB (a process boundary: tests replace it)."""
+    from quant_research.adapters.jobhost import memory_sample
+
+    return memory_sample()["available_ram"] / 2**20
+
+
+def guard() -> None:
+    """ADR-083 (common rule; ADR-084 code bundle A): below 3,000 MB of free memory no replication starts. Exit 3;
+    the rows already appended stay and the same command resumes by key. The floor is `f1b_confirm.MIN_FREE_MB`:
+    an operating stop, in no settings digest and on no row."""
+    from quant_research.validator.f1b_confirm import MIN_FREE_MB
+
+    free = free_mb()
+    if free < MIN_FREE_MB:
+        print(f"STOP: free memory {free:.0f} MB < {MIN_FREE_MB} MB; run the same command again later", flush=True)
+        raise SystemExit(3)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--z", default="6,4", help="oracle z values, in running order")
@@ -915,6 +934,7 @@ def main() -> int:
                     out_of_budget = a.max_batches is not None and probed >= a.max_batches
                     if (probe_null, rep) in have or out_of_budget or time.monotonic() > deadline:
                         continue
+                    guard()
                     t0 = time.perf_counter()
                     probe_seed = seed_of(a.seed, "probe", rep)  # the same for the four variants: a pair
                     hold = holdout(
@@ -1233,6 +1253,7 @@ def main() -> int:
                     out_of_budget = a.max_batches is not None and ran >= a.max_batches
                     if (case.id, rep) in m2_done or out_of_budget or time.monotonic() > deadline:
                         continue
+                    guard()
                     cond = Condition(case.alpha, case.z, case.family, case.role)
                     tag = {"case": case.id, "defect": None if case.defect is None else case.defect.id}
                     new_rows = [
@@ -1267,6 +1288,7 @@ def main() -> int:
                         out_of_budget = a.max_batches is not None and ran >= a.max_batches
                         if (alpha, rep, k) in repeated or out_of_budget or time.monotonic() > deadline:
                             continue
+                        guard()
                         new_rows = replicate(alpha, REPEAT_Z, strengths[key], rep, [cond], search=k)
                         with state_path.open("a", encoding="utf-8", newline="\n") as f:
                             for r in new_rows:
@@ -1290,6 +1312,7 @@ def main() -> int:
                 out_of_budget = a.max_batches is not None and ran >= a.max_batches
                 if not todo or out_of_budget or time.monotonic() > deadline:
                     continue
+                guard()
                 new_rows = replicate(alpha, z, strength, rep, todo)
                 with state_path.open("a", encoding="utf-8", newline="\n") as f:
                     for r in new_rows:
