@@ -548,7 +548,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   ```
 - 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(시작 확인 실패, 여유 메모리 3,000 MB 미만, 판정할 수 없는 행), 2 인자 오류. 3이면 원인을 고친 뒤 같은 명령을 다시 부른다. 끝난 키는 건너뛴다.
 - 쓰는 것: `qr-data/run/f1b-confirm/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_<alpha>.npz`, 임시 데이터베이스 `tmp/`(끝나면 지움), 판정 `report.md`. 읽는 것: `run/funnel-power-m4v21.setup.json`, `meta/catalog.db`(기본 구간 2022-04 ~ 2022-09), `run/cost-calibration/`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
-- 시험(`--trial`): 씨앗 9(또는 56..80 밖. 71~76은 ADR-083, 77~80은 ADR-084 예약), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
+- 시험(`--trial`): 씨앗 9(또는 56..90 밖. 71~76은 ADR-083, 77~80은 ADR-084, 81~90은 ADR-085 예약), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
 - 예상 시간(2-1 실측 상한): 신호 약 10.4시간, neutral 약 27시간, bootstrap 약 29시간. `--max-hours`로 나눠 돌려도 된다.
 
 ## 27. 캠페인 c3 (2026-12-12, ADR-081, task `c3reg`; 등록 문서 `docs/measurements/2026-12-12-c3-registration.md`)

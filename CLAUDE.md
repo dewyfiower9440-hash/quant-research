@@ -154,14 +154,14 @@ Stack: Python (uv)
   `combination(..., family=)`, dilution limit 0.5 -> `sparse` + `combo_diluted`, N still +2 per batch);
   `validator/f1b_confirm.py` (design keys, `digest_f1b`, `judgment` 예 / 아니오 / 구분 불가); `tools/measure_f1b_confirm.py`
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
-  registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..80 are
-  reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80): no
-  trial may use them either, the code list gets 71..80 in ADR-084 code bundle A (D+1..D+3; until then the rule is the ADRs)
+  registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..90 are
+  reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
+  ADR-085: E7 81..90): no trial may use them either, the code list gets 71..90 in ADR-084 code bundle A (D+1..D+3; until then the rule is the ADRs)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
   versions (`absence_ledger.area_versions`, `record_exhausted(versions_by_area=)`: a data change reopens);
-  trials refuse every registered seed 56..70 (71..80 reserved by ADR-083 / ADR-084, not yet in the code list) (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
+  trials refuse every registered seed 56..70 (71..90 reserved by ADR-083 / ADR-084 / ADR-085, not yet in the code list) (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
   no default, trials use 9); funding QA `tools/funding_scan.py` (dry run; `--write` to catalog gaps) over
   `bulk.extras.missing_settlements`; D0 basis `endTime` (F-024) and boot-aware locks (F-025, deploy = reinstall
   `qr-d0-env`); pre-check predictions into the calibration curve (`calibration_curve.points_of_precheck`,
@@ -210,6 +210,18 @@ Stack: Python (uv)
   Every later decision that leans on c3 is disclosed as made after the results; hypotheses from c3 are post-hoc and
   are not re-tested on the w1 / w2 research windows. `qr-campaign` stays Disabled, c3 is not resumed, D of the
   ADR-084 schedule = 2026-12-17
+- Power plan (powerplan, 2026-12-17, ADR-085; decided AFTER the c3 results, docs only; revised by an adversarial
+  review before it was committed): no stage-1 relaxation (R1 / R2) and no change of the validator alpha / k; the R0
+  formula, pooled-N accumulation (v6 continues from 738), own / cross SR > 0 and the cost rule stay. Two methods DO
+  lower the R0 number and are judged by their own null gates: C1 (more confirmation days: the cross S3 on the other
+  window's whole evaluation span, one spec per judgment; fold-swapped stitching is not used) and C2 (effective N, E2).
+  Others: A1 = F1b (E1), A2 a pre-fixed composite as ONE test (<= 2 bundles, different sources), A3 a numpy ridge
+  ranking model with fixed coefficients (ADR-054 form; walk-forward refit only after a validator-replay ADR). A4, A5
+  and a hypothesis hierarchy (C3) do not enter v6 by this ADR. New experiment E7 (realistic-size planted signals;
+  per-arm gate <= 3 / 888 plus a summed cap, gain >= 0.05 with Bonferroni, then a COMBINED gate on the whole v6
+  configuration with new seeds; seeds 81..90 reserved, 91+ for the ADR-084 failure path). Order of ADR-083 is now
+  E1 -> E3 -> E2 (addendum 2; E1's verdict is provisional until E3), schedule in ADR-084 addendum 2 (D = 2026-12-17,
+  v6 registration about D+33..35). c3 effects and anything chosen from c3 numbers are post-hoc: not re-tested on w1 / w2
 - v6 start conditions (v6prep, 2026-12-13, ADR-084; docs only, fixed before results): ability floors (doubt 8, memory
   8, metacognition 7, judgment 6, self-review 6, finding 4 = funnel z4 recovery >= 0.12 of the same-bar oracle and 4
   testable sources), ADR-083 done, keep-loss decomposition (E3 records; E5 seeds 77 / 78 otherwise), the stablecoin
