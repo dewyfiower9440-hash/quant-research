@@ -141,8 +141,8 @@ F1b 등록 문서의 7절 구조를 따른다. 고정할 것은 다음과 같다
 - 동시에 도는 에이전트는 2명 이하. 측정 중에는 무거운 일을 겹치지 않는다.
 
 ## 단계
-- [ ] 1. 작업 트리 `git worktree add C:/dev/auto/code-p2 -b p2 main` 뒤 `uv sync`. 이 계획을 두 곳에 저장한다.
-- [ ] 2. 구현(테스트 먼저). 테스트 목록:
+- [x] 1. 작업 트리 `git worktree add C:/dev/auto/code-p2 -b p2 main` 뒤 `uv sync`. 이 계획을 두 곳에 저장한다.
+- [x] 2. 구현(테스트 먼저). 테스트 목록:
   - `test_the_f1b_settings_digest_is_unchanged`: `bde76410…` 그대로. 기존 F1b 판정 테스트는 전부 수정 없이 통과해야 한다.
   - `test_the_e1_settings_digest_is_pinned`
   - `test_e1_seeds_are_71_71_72`: `funnel_power.E1_SEEDS`가 `REGISTERED_SEEDS` 안에 있다.
@@ -156,9 +156,9 @@ F1b 등록 문서의 7절 구조를 따른다. 고정할 것은 다음과 같다
   - `test_the_e1_report_refuses_a_partial_design`
   - `test_start_problems_checks_the_experiment_s_own_document`
   - P1a 잔여: `test_a_mismatch_midway_still_prints_the_acks_of_the_requests_already_judged`
-- [ ] 3. `code-reviewer` 리뷰와 반영(재리뷰 포함). 게이트는 그대로 혼자 돌린다. 논리 단위로 커밋한다(매개변수화 / P1a 잔여 / 문서).
-- [ ] 4. main ff 병합 → push → CI 확인. 계획 파일은 닫지 않는다.
-- [ ] 5. 시험 실행(씨앗 9, `--trial`, `--experiment e1`): 신호 10짝 + 귀무 10배치. 목적은 실행 시간과 메모리 실측, 도구 동작 확인이다. **통과율은 보지 않는다**(행의 `seconds`·`peak_mb`·`free_mb`만 읽는다). 여유 메모리 3,000 MB 이상에서 포그라운드로 돌린다.
+- [x] 3. `code-reviewer` 리뷰와 반영(재리뷰 포함). 게이트는 그대로 혼자 돌린다. 논리 단위로 커밋한다(매개변수화 / P1a 잔여 / 문서).
+- [x] 4. main ff 병합 → push → CI 확인. 계획 파일은 닫지 않는다.
+- [x] 5. 시험 실행(씨앗 9, `--trial`, `--experiment e1`): 신호 10짝 + 귀무 10배치. 목적은 실행 시간과 메모리 실측, 도구 동작 확인이다. **통과율은 보지 않는다**(행의 `seconds`·`peak_mb`·`free_mb`만 읽는다). 여유 메모리 3,000 MB 이상에서 포그라운드로 돌린다.
 - [ ] 6. 등록 문서 작성 → 새 세션 반대 검토 → 지적 반영.
   - 문서 sha256을 도구 상수 `REGISTRATION_SHA256["e1"]`에 넣고, **문서와 상수를 한 커밋으로** 등록한다(등록 커밋).
   - decisions.md에 "ADR-083 보강 3: E1 등록"(커밋 해시는 다음 커밋에서 기록).

@@ -311,12 +311,30 @@ def test_the_registered_seeds_come_from_the_experiment() -> None:
     assert base(E1, "signal", None, 9) == 9 and base(E1, "null", "bootstrap", 11) == 11  # a trial's own seed
 
 
-def test_e1_is_not_registered_yet_so_a_registered_e1_call_is_refused(tool: Path) -> None:
-    """Until the registration commit pins the document's sha256, every non-trial E1 call exits 3 before any read."""
-    assert cast(dict[str, str], MAIN.__globals__["REGISTRATION_SHA256"])["e1"] == ""
+def test_an_unregistered_experiment_s_registered_call_is_refused(tool: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a pinned document sha256 every non-trial call of that experiment exits 3 before any read (E1 was in
+    this state until its registration commit)."""
+    f1b = cast(dict[str, str], MAIN.__globals__["REGISTRATION_SHA256"])["f1b"]
+    monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", {"f1b": f1b, "e1": ""})
     assert MAIN(["--check-only", "--experiment", "e1"]) == 3
     assert MAIN(["signal", "--alpha", "cross", "--experiment", "e1", "--limit", "1", "--root", str(tool)]) == 3
     assert not (tool / "run").exists()
+
+
+def test_a_registered_e1_call_needs_the_registered_setup_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setup file decides the R0 bar's N and the planted strengths and is in no digest: E1 pins its sha256."""
+    problems = _fn("setup_problems")
+    name = cast(str, MAIN.__globals__["SETUP_NAME"])
+    assert any("missing" in p for p in problems(tmp_path, "e1"))
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / name).write_bytes(b'{"start_n": {}}\n')
+    assert any("does not hash" in p for p in problems(tmp_path, "e1"))
+    sha = _fn("sha256_file")(tmp_path / "run" / name)
+    monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", {"e1": sha})
+    assert problems(tmp_path, "e1") == []
+    (tmp_path / "run" / name).write_bytes(b'{"start_n": {"w2": 1}}\n')
+    assert any("does not hash" in p for p in problems(tmp_path, "e1"))
+    assert problems(tmp_path, "f1b") == []  # F1b registered no setup hash: its start checks are as they were
 
 
 def test_start_problems_checks_the_experiment_s_own_document(tmp_path: Path) -> None:

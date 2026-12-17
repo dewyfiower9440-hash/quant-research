@@ -157,6 +157,14 @@ Stack: Python (uv)
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..90 are
   reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
   ADR-085: E7 81..90): no trial may use them either; the code list holds 56..90 since P1a (2026-12-17)
+- E1 = F1b + R0 (powerplan P2, 2026-12-18, ADR-083 decision 5 with addenda 1..3; registration
+  `docs/measurements/2026-12-18-e1-registration.md`, runbook `docs/operations.md` §28): the F1b measurement tool runs
+  other experiments of the same paired design (`validator/f1b_confirm.py` `Experiment`, `F1B` / `E1`, `settings(exp)` /
+  `digest(exp)`; `tools/measure_f1b_confirm.py --experiment f1b|e1`, default f1b). E1 judges at R0 on seeds 71 / 71 / 72
+  (`funnel_power.E1_SEEDS`), state `run/e1-f1b-r0`, fixed tree `C:/dev/auto/code-e1`, criterion (c) (arm A's passes
+  against 4 / 258, no overlap = "판정 보류"), the harness setup file pinned by `SETUP_SHA256`; its verdict is
+  provisional until E3. F1b's digest `bde76410…` and report text are pinned by tests and must not move. During the
+  run the tool's stdout (it prints each arm's cause) goes to a file nobody reads before `--report`
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

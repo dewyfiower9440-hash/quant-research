@@ -734,3 +734,27 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   6. 백업을 `meta\research.db.restore`로 복사하고 mode=ro로 `pragma integrity_check`(ok)와 `pragma user_version`(4)을 확인한다.
   7. 2단계의 `-wal` 확인을 다시 한다(3·4단계의 읽기도 0바이트 `-wal`/`-shm`을 남긴다). 그다음 `Move-Item -Force meta\research.db.restore meta\research.db`. Move-Item이 실패하면 멈춘다(다른 프로세스가 파일을 쥐고 있을 수 있다). 0바이트 `-wal`/`-shm`은 그대로 둔다. 백업 파일은 지우지 않는다.
   8. 작업들을 다시 켠다. 무엇을 왜 되돌렸는지 ADR-081에 적는다.
+
+## 28. E1: F1b + R0 측정 (2026-12-18, ADR-083 결정 5·보강 1~3, task `powerplan` P2)
+- 등록 문서: `docs/measurements/2026-12-18-e1-registration.md`. 도구는 F1b 확인 측정과 같은 `tools/measure_f1b_confirm.py`이고, **모든 호출에 `--experiment e1`을 붙인다**(빼면 F1b다).
+- **고정 작업 트리에서만 돈다**: `C:/dev/auto/code-e1`(등록 커밋, `git worktree add --detach` 뒤 그 폴더에서 `uv sync --frozen`). 작업 트리에 파일을 만들거나 고치면 시작 확인에서 exit 3이다.
+- 시작 확인(`--check-only`)이 보는 것: 작업 트리가 깨끗함, HEAD가 등록 커밋, 등록 문서 sha256, 설정 파일 `qr-data/run/funnel-power-m4v21.setup.json`의 sha256.
+- 순서(한 번에 하나, 표준 출력은 파일로 보내고 읽지 않는다):
+  ```
+  cd C:/dev/auto/code-e1
+  uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py --experiment e1 --check-only
+  uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py signal --alpha slow_reversion --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1
+  uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py signal --alpha cross --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1
+  uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py null --kind neutral --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-neutral.log 2>&1
+  uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py null --kind bootstrap --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-bootstrap.log 2>&1
+  uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py --experiment e1 --report
+  ```
+  - 첫 호출 전에 `C:/dev/qr-data/run/e1-f1b-r0` 폴더가 있어야 로그 파일을 쓸 수 있다(없으면 만든다).
+  - 끊기면 같은 명령을 다시 부른다. 끝난 키는 건너뛴다. `--max-hours`로 나눠 돌려도 된다.
+- **측정 중 정보 차단.** 진행 출력은 행마다 팔별 cause를 찍고 `candidate`가 R0 후보다. `--report`가 판정을 내기 전에는 로그와 행의 후보·판정 필드를 읽지 않는다. 진행은 줄 수와 `seconds`·`peak_mb`·`free_mb`로만 본다.
+- 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다. 여유 메모리가 3,000 MB 미만이면 도구가 exit 3으로 멈춘다.
+- 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(시작 확인 실패, 여유 메모리 부족, 판정할 수 없는 행), 2 인자 오류.
+- 쓰는 것: `qr-data/run/e1-f1b-r0/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_e1_<alpha>.npz`, 임시 데이터베이스 `tmp/`, 판정 `report.md`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
+- 시험(`--trial --experiment e1`): 씨앗 9, `qr-data/run/e1-f1b-r0-trial/`, 판정하지 않는다.
+- 예상 시간: 약 95~100시간(2026-12-17~18 시험 속도). F1b 때의 속도가 나오면 약 41시간이다. 시험 때 CPU가 최대 주파수의 약 53 %로 돌았다(전원 구성표 "균형 조정"). 시작 전에 전원 모드와 열 상태를 본다.
+- 판정 뒤: `report.md`의 판정은 E3가 끝날 때까지 잠정이다(ADR-083 보강 2). 판정 문서에는 행의 등록 sha가 등록 문서의 sha256과 같은지, 설정 파일 sha256이 측정 뒤에도 같은지를 함께 적는다.

@@ -108,8 +108,11 @@ SETUP_NAME = "funnel-power-m4v21.setup.json"  # the harness v2.1 setup (symbols,
 # code commit just before the document's own commit). Empty = not registered yet: every non-trial call exits 3
 REGISTRATION_SHA256: dict[str, str] = {
     "f1b": "6cc6ddce79f66fa28a008d5469bcc00ad8869e96a3b473a0f92ad14a95e73cc7",
-    "e1": "",
+    "e1": "897eca7d399b8eee392307ee61b9006d6ee66e09c91811c686da85a29f88a649",
 }
+# sha256 of the harness setup file an experiment registered (start N, strengths, volumes: they decide the R0 bar and
+# the planted signal, and they are in no settings digest). F1b registered none; E1's is in its registration document
+SETUP_SHA256: dict[str, str] = {"e1": "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"}
 EXIT_REFUSED = 3
 COST_ID = "cost-cal-v1:ecb38effb8f1"
 ENV_ID = "ENV-2026.11.09"
@@ -209,6 +212,19 @@ def start_problems(repo: Path, doc_name: str, expected_sha: str, git: Callable[.
             f"HEAD {head[:12]} is not the registration commit {last[:12] or '-'} (the last to change the document)"
         )
     return out
+
+
+def setup_problems(root: Path, experiment: str) -> list[str]:
+    """Why a registered call may not start: the harness setup file is not the one the experiment registered."""
+    expected = SETUP_SHA256.get(experiment)
+    if expected is None:
+        return []
+    path = root / "run" / SETUP_NAME
+    if not path.exists():
+        return [f"the harness setup {SETUP_NAME} is missing under {root.as_posix()}/run"]
+    if sha256_file(path) != expected:
+        return [f"{SETUP_NAME} does not hash to the registered sha256 {expected[:12]}..."]
+    return []
 
 
 # ---- the harness
@@ -776,7 +792,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         (sd / "report.md").write_bytes(text.encode("utf-8"))
         print(text, flush=True)
         return 0
-    if not a.trial and (problems := start_problems(REPO, exp.registration_doc, REGISTRATION_SHA256[exp.id])):
+    if not a.trial and (
+        problems := start_problems(REPO, exp.registration_doc, REGISTRATION_SHA256[exp.id])
+        + setup_problems(a.root, exp.id)
+    ):
         print("refused: " + "; ".join(problems), flush=True)
         return EXIT_REFUSED
     if a.check_only:
