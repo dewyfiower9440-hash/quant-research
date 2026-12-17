@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -203,7 +203,7 @@ ADR-084 코드 묶음 A(ADR-085·ADR-084 보강 2에서 D+1~D+3)는 v6 전에 �
   - decisions: "ADR-084 구현 메모 (P1a)" 짧은 절(승인 파일 형식, no_cross 기록 형식). 결정은 바꾸지 않는다.
 - [x] 5. `code-reviewer`로 전체 diff를 리뷰한다. 지적을 반영하고 그 부분을 재리뷰한다. 승인 파일 관문은 `security-auditor`도 본다(검증기·승인 경로).
 - [x] 6. 게이트: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest -q --cov -n 4`. 작업 트리에서, 다른 작업 없이 혼자 돌린다.
-- [ ] 7. `/commit`(논리 단위로 나눔: 관문 / 씨앗 / identity / no_cross / 메모리 정지 / 문서) → `git fsck` → main 계획 사본 삭제 → ff 병합 → push → CI 확인. 계획 닫기.
+- [x] 7. `/commit`(논리 단위로 나눔: 관문 / 씨앗 / identity / no_cross / 메모리 정지 / 문서) → `git fsck` → main 계획 사본 삭제 → ff 병합 → push → CI 확인. 계획 닫기.
 
 ## 리스크
 - **관문이 예약 실행을 빨갛게 만들 수 있다.**
