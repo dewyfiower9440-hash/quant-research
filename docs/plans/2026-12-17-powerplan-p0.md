@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -156,7 +156,7 @@ c3는 후보 0으로 끝났다(c3readout, ADR-082 보강 4). 원인은 데이터
   - `design-model.md`: 특징, 학습 절차, 누출 차단, 기존 `search/model_cells.py` 진단
   - 각 노트는 기존 코드 근거(파일:줄)와 미확인을 적는다.
   - 메인 세션이 읽고 P2~P5 계획의 입력으로 쓴다.
-- [ ] 6. 검증: `git diff`에서 ADR 본문의 삭제 줄이 표시 2곳뿐인지 확인한다. 커밋(`/commit`) → `git fsck` → main 계획 사본 삭제 → ff 병합 → push → CI 확인. 계획 닫기.
+- [x] 6. 검증: `git diff`에서 ADR 본문의 삭제 줄이 표시 2곳뿐인지 확인한다. 커밋(`/commit`) → `git fsck` → main 계획 사본 삭제 → ff 병합 → push → CI 확인. 계획 닫기.
 
 ## 리스크
 - **E1을 앞당기는 것이 "결과를 보고 유리한 실험을 고른 것"으로 보일 수 있다.**
