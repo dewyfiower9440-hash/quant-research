@@ -87,6 +87,7 @@ def main() -> int:
         H_HIST,
         VALIDATOR_CALIBRATION,
         ApprovalFile,
+        ApprovalMismatch,
         HoldoutRole,
         approval_problem,
         approval_template,
@@ -290,6 +291,18 @@ def main() -> int:
                 approved=approved,
                 calibration=calibration,
             )
+        except ApprovalMismatch as e:  # the run stops at a request; what it judged before is in validator.db
+            for o in e.outcomes:
+                print(json.dumps({"request_id": o.request_id, "ack": o.passed, "retry": o.status == "error"}))
+            judged = sum(o.status == "judged" for o in e.outcomes)
+            earlier = (
+                f" ({judged} earlier request(s) of this run were judged before the stop, {len(e.outcomes)} "
+                "processed: their ack lines are above)"
+                if e.outcomes
+                else ""
+            )
+            print(json.dumps({"refused": str(e) + earlier}))
+            return 3
         except ValidatorError as e:  # P14 = B: a request that names no holdout universe stops the run (no full panel)
             print(json.dumps({"refused": str(e)}))
             return 3

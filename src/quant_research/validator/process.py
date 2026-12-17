@@ -472,7 +472,13 @@ def _fwd_sr(
 
 
 class ApprovalMismatch(ValidatorError):
-    """What is about to be judged is not what the approval names: the whole run stops (never a per-request error)."""
+    """What is about to be judged is not what the approval names: the whole run stops (never a per-request error).
+    `outcomes`: the requests this run had already judged when it stopped (their rows are in validator.db, so the
+    tool still prints their acks); empty when the run stopped before any judgment."""
+
+    def __init__(self, why: str, outcomes: Sequence[Outcome] = ()) -> None:
+        super().__init__(why)
+        self.outcomes: tuple[Outcome, ...] = tuple(outcomes)
 
 
 def spec_mismatch(req: Request, approved_spec: str, spec: StrategySpec | None) -> str | None:
@@ -643,7 +649,8 @@ def process_pending(
                     calibration=calibration,
                 )
             )
-        except ApprovalMismatch:  # not a request's failure: the run stops, the request is not registered
+        except ApprovalMismatch as stop:  # not a request's failure: the run stops, the request is not registered
+            stop.outcomes = tuple(out)  # what was judged before it stays reported
             raise
         except Exception:  # job boundary: one request must not stall the queue; it stays registered (no auto retry)
             log.exception("validator.request_failed", request_id=r.request_id)

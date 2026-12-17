@@ -730,3 +730,47 @@ def test_an_empty_run_still_refuses_a_budget_bound_to_another_rule(
     assert code == 3 and "budget is pre-registered under rule" in _refusal(out)
     assert "tools/rebind_validator_rule.py" in _refusal(out)
     assert runs == [] and _counts(root) == before and _lock_is_free(root)
+
+
+def test_a_mismatch_midway_still_prints_the_acks_of_the_requests_already_judged(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P1a leftover: a spec body that changed while the run judged stops the run at that request; the requests judged
+    before it are in validator.db by then, so their ack lines are printed before the refusal, which counts them."""
+    _gate(root, monkeypatch, 3)
+    _approve(root, [1, 2, 3])
+
+    def stops(*_a: object, store: ValidatorStore, rule: DecisionRule, **_k: object) -> list[process.Outcome]:
+        store.ensure_budget(process.EPOCH, rule.k, rule_hash=rule.hash())
+        raise process.ApprovalMismatch(
+            "request 3: the stored spec hashes to x, which is not the approved spec spec-3",
+            outcomes=[process.Outcome(1, "judged", True), process.Outcome(2, "error", None)],
+        )
+
+    monkeypatch.setattr(process, "process_pending", stops)
+    code, out = _run(monkeypatch, capsys, [])
+    lines = [json.loads(line) for line in out.splitlines()]
+    assert code == 3
+    assert lines[:-1] == [
+        {"request_id": 1, "ack": True, "retry": False},
+        {"request_id": 2, "ack": None, "retry": True},
+    ]
+    assert "request 3" in _refusal(out) and "is not the approved spec" in _refusal(out)
+    assert "1 earlier request(s) of this run were judged before the stop, 2 processed" in _refusal(out)
+    assert _lock_is_free(root)
+
+
+def test_a_mismatch_before_any_judgment_prints_no_ack_and_the_plain_refusal(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _gate(root, monkeypatch, 2)
+    _approve(root, [1, 2])
+
+    def stops(*_a: object, **_k: object) -> list[process.Outcome]:
+        raise process.ApprovalMismatch("request 1: not the approved spec")
+
+    monkeypatch.setattr(process, "process_pending", stops)
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and [json.loads(line) for line in out.splitlines()] == [
+        {"refused": "request 1: not the approved spec"}
+    ]

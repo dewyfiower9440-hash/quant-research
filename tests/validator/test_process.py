@@ -24,6 +24,7 @@ from quant_research.strategy.templates import build
 from quant_research.validator.process import (
     EPOCH,
     VALIDATOR_CALIBRATION,
+    ApprovalMismatch,
     HoldoutProvider,
     HoldoutRole,
     RequestKind,
@@ -741,3 +742,29 @@ def test_unchanged_approved_requests_are_judged(venv: Env, panels: tuple[Panel, 
     first, second, approved = _two_approved(venv, sel)
     out = venv.run(_holdout(conf), LENIENT, approved=approved)
     assert [(rid, status) for rid, status, _p in out] == [(first, "judged"), (second, "judged")]
+
+
+def test_a_mismatch_midway_carries_the_outcomes_of_the_requests_already_judged(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """P1a leftover: the run that stops at request 2 has judged request 1; the error names that outcome so the tool
+    can still print its ack. A mismatch found before any judgment carries none."""
+    sel, conf = panels
+    first, second, approved = _two_approved(venv, sel)
+    reads: list[int] = []
+
+    def tampering(_s: StrategySpec, _role: HoldoutRole, _latency: int, _top_m: int | None) -> Panel:
+        if not reads:
+            venv.research.conn.execute(
+                "update experiment set spec_json = ? where experiment_key = ?",
+                (_spec(72).model_dump_json(), _experiment_of(venv, second)),
+            )
+        reads.append(len(reads))
+        return conf
+
+    with pytest.raises(ApprovalMismatch) as refused:
+        venv.run(tampering, LENIENT, approved=approved)
+    assert [(o.request_id, o.status) for o in refused.value.outcomes] == [(first, "judged")]
+    with pytest.raises(ApprovalMismatch) as again:  # request 2 is still changed: now refused before any judgment
+        venv.run(_holdout(conf), LENIENT)
+    assert again.value.outcomes == ()
