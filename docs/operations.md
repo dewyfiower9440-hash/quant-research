@@ -410,7 +410,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 
 ## 24. 하네스 v2 측정 실행 (2026-12-06, ADR-070~077 등록 보강 2·3·4, 하네스 v2.1, 설정 해시 v2 `e4cade98…`; 이전 `6bc34831…`·`5a44b345…`·`abb55d3b…`는 대체됨)
 - 등록된 v2 실행만 `--trial` 없이 돈다: 비용 `cost-cal-v1:ecb38effb8f1`, 씨앗 66(M4; 62·65는 옛 조건에서 M4-0 불합격)·63(M2 재실행)·64(탐침; 61은 등록 전 3반복을 열람해 교체). 그 밖은 `--trial`(판정에 쓰지 않음).
-- **등록 씨앗(56~66; 정정 2026-12-07: 지금은 56~68)으로는 시험 실행을 하지 않는다.** 시험은 `--trial --seed 9` 등 따로 쓴다.
+- **등록 씨앗(56~66; 정정 2026-12-07: 지금은 56~68; 정정 2026-12-17: 코드 거부 목록은 56~90)으로는 시험 실행을 하지 않는다.** 시험은 `--trial --seed 9` 등 따로 쓴다.
 - 실행 전 확인: 예약 작업과 겹치지 않게 하고(research 게이트), 보정표가 읽히는지 본다(`uv run python tools/run_validator.py --check-calibration`).
 - **M4-0(강도 0 검사, ADR-071 결정 5). 통과 전에는 다른 v2 측정을 시작하지 않는다.** 약 9분(강도 0 4,000회 × 2알파, 보정 32회 × 4건, 보정 점검 500회 × 4건), 배치는 돌지 않는다.
   ```
@@ -610,16 +610,42 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - P14 = B(등록 문서 6절): 상위 30 셀의 후보는 holdout 상위 30으로 판정한다. 검증기 exit 3이 나오면 validator.log의 `refused` 줄로 원인을 본다.
   - `request N: cell request fold ... names no cell`: 그 요청 하나 때문에 큐 전체가 멈춘 상태다(사용자 조건: 조용히 전체 패널로 돌지 않음). 대표 원인은 사전 등록 그리드 밖의 캠페인(`--grid cli --top-m 50` 등)이 낸 후보다. 그 요청은 spec 중복 거부 때문에 다시 낼 수 없다. 처리는 사용자가 정한다(outbox 행 정리 또는 규칙 보강, ADR 기록). c3 기간에는 c3 말고 캠페인을 돌리지 않는다.
 - 캠페인 c3도 v2 행이 없거나 낡았거나 고정 목록이 어긋나면 시작 전에 exit 3으로 거부한다(`run_campaign.py` `v2_catalog_problem`). 셀이 `error`로 은퇴하는 일을 막는다. catalog를 백업에서 복원했다면 `tools/universe_v2.py load-catalog`부터 다시 한다.
+- **질의 관문(P1a, 2026-12-17; ADR-084 코드 묶음 A).** 대기 요청은 사용자의 승인 파일이 있어야 판정된다.
+  - 파일: `C:\dev\qr-data\run\validator-approval.json`. **사용자가 쓴다.** 도구는 만들지도 지우지도 않는다. UTF-8로 저장한다. PowerShell 5.1의 `>`는 UTF-16으로 써서 거부된다.
+  - 틀 보기: `uv run python tools/run_validator.py --approval-template`. 대기 요청의 `request_id`·`spec_hash`와 현재 rule hash를 찍기만 한다(쓰기 없음, 판정 없음).
+  - 내용 예시:
+    ```json
+    {"rule_hash": "<64자리 hex>",
+     "requests": [{"request_id": 1, "spec_hash": "<...>"}],
+     "retry_registered": [],
+     "decision": "<근거 ADR·문서>",
+     "approved_by": "<이름>",
+     "approved_at": "2027-01-20T10:00:00+09:00"}
+    ```
+  - 통과 조건(모두):
+    - `requests`가 대기 요청과 **정확히 같다**(같은 id, 같은 spec_hash, 제출 순).
+    - `rule_hash`가 현재 규칙과 같다.
+    - `approved_at`에 시간대가 있다. 미래가 아니고, 지명한 요청의 가장 늦은 제출 시각보다 이르지 않다.
+    - `decision`·`approved_by`가 비어 있지 않다.
+  - 어긋나면 exit 3이고 validator.db의 내용은 바뀌지 않는다. 대기 요청이 0건이면 승인 없이 exit 0이고 validator.db를 열지 않는다.
+  - 판정 직전에 outbox를 다시 읽는다. 관문 뒤에 들어온 요청이 있으면 아무것도 등록하지 않고 exit 3이다.
+  - 승인은 요청에 묶인다. 일부만 판정된 뒤 남은 요청은 **새 승인**이 필요하다. 등록된 뒤 실패해 `registered`로 남은 요청을 다시 돌리려면 그 id를 `retry_registered`에 적는다.
+  - 통과한 실행은 validator.log의 `validator.approval` 줄과 마지막 요약 줄에 승인 파일의 sha256을 남긴다. `validator.approval` 줄은 "승인이 관문을 통과했다"는 기록일 뿐이다. 판정이 실제로 일어났다는 증거는 요약 줄의 `processed`와 validator.db다.
+  - 판정 직전에 spec 본문의 해시도 승인값과 대조한다. 승인 뒤 research.db의 실험 행이 바뀌었으면 그 요청은 거부된다(exit 3, `approval` 문구).
+  - `--check-calibration`은 승인이 필요 없다.
+  - 승인 파일을 쓰기 전에 ADR-082 결정 2의 일곱 조건(α 결정 기록, StepM 보고, 묶음 B, outbox 확인 등)을 끝낸다. 관문은 그 절차를 대신하지 않는다.
 - **검증기 마지막 종료 코드 확인**(매시 :59에 돈다)
   - 명령(PowerShell 한 줄): `Get-ScheduledTaskInfo -TaskName qr-validator | Select-Object LastRunTime, LastTaskResult; Get-Content C:\dev\qr-data\logs\validator.log -Tail 3`
   - 대시보드: 홈 → "부품 신호등"의 "스케줄 작업". 0이 아니면 빨강이고 "qr-validator: 마지막 결과 3"처럼 표시된다(빨강 작업이 여럿이면 이름순으로 첫 작업만 나온다). 작업 화면의 "예약 작업" 카드는 상태와 다음 실행만 보이고 결과 코드는 안 보인다.
   - `LastTaskResult`
-    - 0: 끝까지 돌았다(처리할 요청이 없을 때도 0). 단, 로그에 `"retry": true` 줄이 있으면 그 요청은 실패해 다음 실행에서 다시 돈다(traceback은 validator.log).
+    - 0: 끝까지 돌았다(처리할 요청이 없을 때도 0). 단, 로그에 `"retry": true` 줄이 있으면 그 요청은 실패해 `registered`로 남았다(traceback은 validator.log). 자동으로 다시 돌지 않는다. `retry_registered`에 그 id를 적은 새 승인이 필요하다(아래 질의 관문).
     - 267009: 지금 실행 중이다. 작업은 IgnoreNew라 앞 예약 실행이 끝나지 않았으면 새 틱은 시작하지 않는다.
     - 1: 처리되지 않은 예외다(validator.log의 traceback).
     - 2: `another validator holds run/validator.lock`. 예약 실행끼리는 겹치지 않으므로 손으로 띄운 검증기가 돌고 있다는 뜻이다. 그 프로세스를 확인한다.
     - 3: 거부다.
   - exit 3이면 validator.log 마지막 `{"refused": ...}` 줄의 문구로 원인을 고른다.
+    - `pending request(s) and no approval` / `run/validator-approval.json ...` / `the pending requests changed after the query gate`: 질의 관문이다(아래). 승인 파일을 쓰거나 고친다. 사용자만 한다.
+    - `validator.db exists and cannot be read for the query gate`: validator.db가 비었거나 손상됐다. 파일을 확인한다. 지우지 않는다.
     - `research.db has no validation_request.kind`: 마이그레이션 0005가 빠졌다(27.1 2단계, 또는 27.5로 복원한 뒤). 0005를 다시 적용한다.
     - `catalog has no binance.um.pit_top100.v2 rows` / `holds stale ...` / `exclusion list ... refused`: catalog v2 행이나 고정 목록 문제다. `tools/universe_v2.py load-catalog`(dry run)로 본다.
     - `request N: cell request fold ... names no cell` 또는 `no request kind`: 위의 큐 정지다. 처리는 사용자가 정한다.
@@ -646,8 +672,8 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - **c3 매일 확인**(ADR-082 결정 1; ADR-072 4(b)·(c)는 코드에서 호출되지 않아 사람이 본다. c3 배치는 약 5분 간격)
   - **함께 확인하고 지킬 것**(ADR-082·083·084 보강, task `fix1213`)
     - `(Get-ScheduledTask qr-validator).State`가 `Disabled`인지 매일 확인한다. 아니면 즉시 사용자에게 보고한다.
-    - `run_validator.py`를 손으로 실행하지 않는다. 질의 관문은 아직 코드에 없어, 한 번 실행하면 대기 요청이 모두 판정되고 되돌릴 수 없다.
-    - c3 중에는 `qr-campaign`을 재등록하지 않는다. harness_recovery는 identity 밖이라 다른 값으로도 재개된다.
+    - `run_validator.py`를 손으로 실행하지 않는다. [표시 2026-12-17: 질의 관문이 코드에 들어갔다(P1a). 승인 파일 없이는 대기 요청이 판정되지 않는다. 그래도 손 실행은 ADR-082 결정 2의 일곱 조건 뒤에만 한다]
+    - c3 중에는 `qr-campaign`을 재등록하지 않는다. harness_recovery는 identity 밖이라 다른 값으로도 재개된다. [표시 2026-12-17: P1a부터 harness_recovery는 identity 안이다. 값 없이 저장된 run(c3)에 `--harness-recovery`를 붙이면 재개가 거부된다(exit 1). c3는 닫혔다]
     - c3 로그 파일의 candidate 줄을 열지 않는다(ADR-082 결정 2).
   - 명령(읽기 전용. research.db는 mode=ro로 열고 research.lock을 잡지 않으며 아무것도 쓰지 않는다. 후보의 셀·SR은 출력하지 않는다)
     ```

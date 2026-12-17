@@ -156,12 +156,12 @@ Stack: Python (uv)
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..90 are
   reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
-  ADR-085: E7 81..90): no trial may use them either, the code list gets 71..90 in ADR-084 code bundle A (D+1..D+3; until then the rule is the ADRs)
+  ADR-085: E7 81..90): no trial may use them either; the code list holds 56..90 since P1a (2026-12-17)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
   versions (`absence_ledger.area_versions`, `record_exhausted(versions_by_area=)`: a data change reopens);
-  trials refuse every registered seed 56..70 (71..90 reserved by ADR-083 / ADR-084 / ADR-085, not yet in the code list) (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
+  trials refuse every registered seed 56..70 (56..90 in the code list since P1a: registered 56..70, reserved 71..90 by ADR-083 / ADR-084 / ADR-085) (`funnel_power.trial_seed_problem`; `measure_funnel_power --seed` has
   no default, trials use 9); funding QA `tools/funding_scan.py` (dry run; `--write` to catalog gaps) over
   `bulk.extras.missing_settlements`; D0 basis `endTime` (F-024) and boot-aware locks (F-025, deploy = reinstall
   `qr-d0-env`); pre-check predictions into the calibration curve (`calibration_curve.points_of_precheck`,
@@ -222,6 +222,19 @@ Stack: Python (uv)
   configuration with new seeds; seeds 81..90 reserved, 91+ for the ADR-084 failure path). Order of ADR-083 is now
   E1 -> E3 -> E2 (addendum 2; E1's verdict is provisional until E3), schedule in ADR-084 addendum 2 (D = 2026-12-17,
   v6 registration about D+33..35). c3 effects and anything chosen from c3 numbers are post-hoc: not re-tested on w1 / w2
+- Code bundle A, first part (powerplan P1a, 2026-12-17; implementation note at the end of `docs/decisions.md`): the
+  validator query gate (`tools/run_validator.py` judges pending requests only under the user's
+  `qr-data/run/validator-approval.json`: `requests` = (request id, spec hash) in submission order, the current rule
+  hash, `retry_registered`, `approved_at` with an offset; `validator.process.approval_problem` / `gate_requests` /
+  `read_approval`, re-checked inside `process_pending(approved=)`; no pending request = exit 0 without opening
+  validator.db; `--approval-template` prints the frame; runbook `docs/operations.md` §27.4), registered seeds 56..90
+  in code (`funnel_power.REGISTERED_SEEDS`, `registered_seed_problem`; the three null tools refuse them,
+  `brain_replay.py` replays them on purpose), `CampaignConfig.harness_recovery` inside the identity when set (a run
+  saved without it, c3, refuses a resume with the flag), the below_bar sub-reason per history entry
+  (`below_bar_reason`, `campaign.recorded_reason`) and `BatchSummary.cross_missing` for a cross run the other window's
+  data kept from starting (causes and N unchanged), the measurement tool's memory stop (exit 3 under 3,000 MB free).
+  Still open from bundle A: source constants and the `direction_change` wiring (P1b), the E3 keep record and the
+  oracle failure stage (with the E3 tool)
 - v6 start conditions (v6prep, 2026-12-13, ADR-084; docs only, fixed before results): ability floors (doubt 8, memory
   8, metacognition 7, judgment 6, self-review 6, finding 4 = funnel z4 recovery >= 0.12 of the same-bar oracle and 4
   testable sources), ADR-083 done, keep-loss decomposition (E3 records; E5 seeds 77 / 78 otherwise), the stablecoin
@@ -319,3 +332,4 @@ Stack: Python (uv)
 - `qr-campaign` (and `qr-weekly-review`) run with LogonType Interactive: no tick runs while the user is logged off, and a reboot pauses c3 until the next logon → after any restart, log on and check `Get-ScheduledTaskInfo qr-campaign` (2026-12-12)
 - c3 runs hourly from `C:/dev/auto/code-c3` with polars 2 threads for about a week → during c3 no full gate beside it: check free memory first (5,000 MB or more) and run the gate with `-n 2`; never run panel builds, measurements or a second campaign next to it (2026-12-12)
 - `tools/run_campaign.py` ends a tick when its own process memory passes 2,048 MB: on c3's 1h panels every tick hit it after one or two batches (three `gate` exits on 2026-12-17), so the remaining run would have taken a week → before registering a campaign, measure the process memory on its largest panel and size the gate or the batch order to it (2026-12-17)
+- A "fail first" check ran `tools/run_null_pipeline.py --seed 56` before its refusal existed and the tool started a real measurement on `qr-data` (stopped after 2 minutes, nothing written outside a temp folder) → a test that calls a tool's `main` sets `DATA_ROOT` to an empty temp folder first, also when the call is expected to be refused (2026-12-17)

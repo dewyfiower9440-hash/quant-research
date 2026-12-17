@@ -2637,3 +2637,33 @@
 - 시간은 추정이다. E1 시험 실행으로 실행 시간을 다시 재고 표를 갱신한다.
 - 하네스와 게이트는 같은 날 겹치지 않는다(결정 7 원칙 유지).
 - J forward 확인의 기한(v6 후보를 2027-03-08 전에 고정, 보강 1)은 그대로다.
+
+## ADR-084 구현 메모: 코드 묶음 A의 첫 부분 (2026-12-17, task `powerplan` P1a)
+
+결정은 바꾸지 않는다. ADR-084 결정 1·7이 요구한 코드 항목 가운데 여섯을 구현했다. 계획: `docs/plans/2026-12-17-powerplan-p1a.md`.
+
+- **질의 관문**(의심 ≥ 8의 조건, ADR-082 결정 2의 재개 조건 5).
+  - 승인 파일의 형식은 ADR에 정해져 있지 않았다. 이 구현에서 정했다: `qr-data/run/validator-approval.json`.
+    - 필드는 `rule_hash`, `requests`(request_id와 spec_hash의 쌍, 제출 순), `retry_registered`, `decision`, `approved_by`, `approved_at`이다.
+    - 사용자가 쓴다. 도구는 쓰지도 지우지도 않는다.
+  - 판정 조건: 대기 요청과 승인의 쌍이 정확히 같고, rule hash가 현재 규칙과 같다. 어긋나면 exit 3이고 validator.db의 내용은 바뀌지 않는다. 대기 0건이면 validator.db를 열지 않고 exit 0이다.
+  - 관문 확인과 판정 사이에 들어온 요청을 막기 위해 `process_pending(approved=)`이 outbox를 다시 읽어 대조한다. 대조는 예산·등록·holdout 읽기보다 앞이다.
+    - 초안에는 이 재대조가 없었다. 보안 감사와 코드 리뷰가 각각 재현해 찾았다(승인 [1, 2]에 대해 [1, 2, 3]이 판정됨). 커밋 전에 고쳤다.
+  - 판정 직전에 실제로 읽은 spec 본문의 canonical 해시를 승인된 해시와 대조한다(`process_request(approved_spec=)`). 승인 뒤 research.db의 `experiment.spec_json`이나 요청의 `experiment_key`가 바뀌면 그 요청은 등록 전에 거부된다. 재감사가 찾은 결함이고 커밋 전에 고쳤다.
+  - 대기 0건인 실행도 저장된 예산의 rule hash와 k를 읽기 전용으로 확인한다. 현재 규칙과 다르면 exit 3이다(재묶기 누락을 일찍 드러낸다).
+  - 승인은 요청에 묶여 한 번 쓰면 끝난다. 일부만 판정된 뒤 남은 요청은 새 승인이 필요하다. 등록된 뒤 실패한 요청의 재시도는 `retry_registered`에 적어야 한다.
+  - 통과한 실행은 승인 파일의 sha256을 로그에 남긴다. validator.db 스키마와 rule hash(`cd87ba40…`)는 그대로다. StepM은 관문이 아니다(ADR-082 결정 3).
+  - 한계: 같은 계정의 어떤 프로세스든 파일을 쓸 수 있다. 관문은 "사용자가 결정했다"를 인증하지 못한다. 막는 것은 실수와 승인하지 않은 요청이다. ADR-082 결정 2의 일곱 조건은 여전히 사람이 지킨다.
+- **등록 씨앗.** `funnel_power.REGISTERED_SEEDS`는 56~90이다(ADR-083·084·085의 예약 포함).
+  - `run_null_pipeline`, `run_null_v2`, `measure_combined_null`은 등록 씨앗을 항상 거부한다.
+  - `brain_replay`는 끝난 등록 측정을 재생하는 도구라 거부하지 않는다.
+  - `precheck_ingredients`의 합성 씨앗은 1073·1074로 옮겼다(E2의 73·74와 숫자가 겹쳤다).
+  - 이 상수는 어떤 설정 해시에도 들어가지 않는다(고정 테스트로 확인).
+- **harness_recovery.** `CampaignConfig.harness_recovery`가 값이 있을 때 identity에 들어간다. c1·c2의 저장 상태는 그대로 재개된다. 값 없이 저장된 run에 `--harness-recovery`를 붙이면 재개가 거부된다. c3가 그 모양이고, c3는 닫혔다(ADR-082 보강 4).
+- **no_cross.** below_bar 배치의 history 항목에 하위 사유 `below_bar_reason`을 저장한다. 다른 창의 데이터가 모자라 교차를 못 돌린 경우는 `BatchSummary.cross_missing`에 데이터 이름을 남긴다(구조적 "시험 불완전").
+  - `classify`, 원인 코드, pooled N은 바꾸지 않았다. 실제 c1·c2·c3 상태 파일의 원인 분포가 그대로임을 확인했다.
+  - 옛 파일의 no_cross(c2 3건, c3 8건)는 구조적 몫을 복원할 수 없다.
+- **측정 도구의 메모리 정지.** `measure_funnel_power.py`가 반복마다 여유 메모리를 보고 3,000 MB 미만이면 exit 3으로 멈춘다(ADR-083 공통). 끝난 행은 남는다. 설정 해시에는 넣지 않았다.
+- **잔차 SR이 None인 S3.** 규칙을 바꾸지 않고 현재 동작을 테스트로 고정했다: S3가 돌았어도 판정 SR이 None이면 pooled N에 들어가지 않는다.
+  - 상태 파일 재계수에서 이런 배치는 c1에 1건, c2·c3에 0건이다. "trial이 있으면 센다"로 바꾸면 이어 세는 N이 738에서 739가 된다. 바꿀지는 v6 등록 때 사용자가 정한다.
+- **묶음 A에서 남은 것.** 정보원 상수와 `direction_change` 연결(CLOSED 정의 포함)은 P1b다. E3 keep 기록과 오라클 실패 단계는 E3 도구를 만들 때 넣는다. ADR-084 보강 2의 일정표(D+1~D+3에 한 번에)와 다른 점이다. 각 항목은 그것을 쓰는 단계 전에 끝낸다.
