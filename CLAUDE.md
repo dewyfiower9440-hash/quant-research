@@ -204,6 +204,12 @@ Stack: Python (uv)
   Disabled until then), StepM is a report, not a query gate (ADR-035 addendum), after N 1000 only new sources (B).
   ADR-072 4(b)/(c) are not wired (`brain.decisions.direction_change` has no caller): checked by hand daily,
   `docs/operations.md` §27.4 (interim report at pooled N 726)
+- c3 ended (c3readout, 2026-12-17, ADR-082 addendum 4; readout `docs/measurements/2026-12-17-c3readout.md`): stopped by the
+  user outside the registered end (212 batches, pooled N 738 of n_cap 957, no candidate, no absence-ledger entry;
+  top-30 and regime-gate groups never reached) after the result blackout was lifted for analysis the same day.
+  Every later decision that leans on c3 is disclosed as made after the results; hypotheses from c3 are post-hoc and
+  are not re-tested on the w1 / w2 research windows. `qr-campaign` stays Disabled, c3 is not resumed, D of the
+  ADR-084 schedule = 2026-12-17
 - v6 start conditions (v6prep, 2026-12-13, ADR-084; docs only, fixed before results): ability floors (doubt 8, memory
   8, metacognition 7, judgment 6, self-review 6, finding 4 = funnel z4 recovery >= 0.12 of the same-bar oracle and 4
   testable sources), ADR-083 done, keep-loss decomposition (E3 records; E5 seeds 77 / 78 otherwise), the stablecoin
@@ -300,3 +306,4 @@ Stack: Python (uv)
 - c3's `--harness-recovery 2/60` is outside `CampaignConfig.identity()` and the settings, so a resume with another value (or none) is NOT refused → every re-registration of `qr-campaign` goes through `-WhatIf` first and must show `--harness-recovery 2/60` (2026-12-12)
 - `qr-campaign` (and `qr-weekly-review`) run with LogonType Interactive: no tick runs while the user is logged off, and a reboot pauses c3 until the next logon → after any restart, log on and check `Get-ScheduledTaskInfo qr-campaign` (2026-12-12)
 - c3 runs hourly from `C:/dev/auto/code-c3` with polars 2 threads for about a week → during c3 no full gate beside it: check free memory first (5,000 MB or more) and run the gate with `-n 2`; never run panel builds, measurements or a second campaign next to it (2026-12-12)
+- `tools/run_campaign.py` ends a tick when its own process memory passes 2,048 MB: on c3's 1h panels every tick hit it after one or two batches (three `gate` exits on 2026-12-17), so the remaining run would have taken a week → before registering a campaign, measure the process memory on its largest panel and size the gate or the batch order to it (2026-12-17)

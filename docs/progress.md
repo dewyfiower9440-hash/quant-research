@@ -1213,3 +1213,14 @@
     - `catalog/bootstrap.py` 주석(모순 7): 코드라 손대지 않았다.
     - PARK·SUPERSEDED 범위의 정정 17건: KEEP 범위가 아니다.
   - pytest는 생략했다(문서만, 사용자 지시).
+- **c3readout (2026-12-17, ADR-082 보강 4, 문서만)**
+  - c3는 2026-12-17 15:21 사용자 정지로 끝났다(등록 밖 정지). 212배치, pooled N 738(다음 배치 기준 740, 사용률 0.53), R0 후보 0, error 0.
+  - 같은 날 사용자 결정으로 c3 성과 수치의 정보 차단을 분석용으로 풀었다. 정지는 그 검토 뒤의 결정이다.
+  - 종료 보고: `docs/measurements/2026-12-17-c3readout.md`.
+    - 원인: unstable 84, below_bar 75(sign_mismatch 34, pooled_below 33, no_cross 8), no_signal 20, sparse 18, data_missing 15.
+    - 결합 SR 최댓값은 연 +1.60, 문턱은 2.73~2.83이다.
+    - 전 계열 미소진이고 부재 장부는 없다. 상위 30(G6)과 레짐 게이트(G7~G10)는 시험하지 않았다.
+  - ADR-082 보강 4: 차단 해제 공개, 등록 밖 정지 공개, 사후 가설 취급, D = 2026-12-17.
+  - 위 12-14 "c3 정지 기록"의 사유 칸은 보강 4 (c)로 닫는다(사유 미기록).
+  - `qr-campaign`은 Disabled, STOP-campaign은 그대로 둔다. c3는 재개하지 않는다.
+  - 수치는 result-verifier가 상태 파일에서 독립 재계수했다. pytest는 생략했다(문서만).
