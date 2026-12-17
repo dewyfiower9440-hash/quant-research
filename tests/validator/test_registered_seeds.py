@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from quant_research.validator.funnel_power import (
+    E1_SEEDS,
     F1B_SEEDS,
     M2_SEED_HISTORY,
     PROBE_SEED,
@@ -35,7 +36,14 @@ def empty_data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_registered_seeds_are_56_to_90() -> None:
     assert frozenset(range(56, 91)) == REGISTERED_SEEDS
     assert F1B_SEEDS == {"signal_neutral": 69, "bootstrap": 70}
-    named = {*V2_SEEDS.values(), *M2_SEED_HISTORY.values(), PROBE_SEED, *F1B_SEEDS.values()}
+    assert E1_SEEDS == {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 2
+    named = {
+        *V2_SEEDS.values(),
+        *M2_SEED_HISTORY.values(),
+        PROBE_SEED,
+        *F1B_SEEDS.values(),
+        *E1_SEEDS.values(),
+    }
     assert named <= REGISTERED_SEEDS
     assert 9 not in REGISTERED_SEEDS  # the trial seed
 

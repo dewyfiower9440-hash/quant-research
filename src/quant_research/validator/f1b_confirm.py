@@ -12,6 +12,15 @@ Judgment (registration document `docs/measurements/2026-12-09-f1b-confirm-regist
   "예" = (a) and (b); "아니오" = (a) fails, or arm A passes more with McNemar p <= 0.05; "구분 불가" = otherwise.
 Reported beside it (not judged): the 95 % t interval of the paired true-SR ratio difference, R0 / R1 counts, the
 nulls' Wilson upper bounds.
+
+The same paired design is run again as other experiments (`Experiment`; powerplan P2). `F1B` is the finished
+measurement above: its settings (`settings_f1b`, digest bde76410...) and its judgment do not move. `E1` (ADR-083
+decision 5, addenda 1 and 2; registration `docs/measurements/2026-12-18-e1-registration.md`) differs in the stage-1
+rule the judgment reads (R0), the seeds (71 / 71 / 72) and one more criterion:
+  (c) the Wilson 95 % interval of arm A's R0 passes / 258 overlaps that of 4 / 258 (the post-hoc R0 count of the
+      F1b measurement, a reproduction check); no overlap = "판정 보류", whatever (a) and (b) say.
+The run itself is the same for every experiment: only R1 candidates are judged by the validator, and an R0 candidate
+is an R1 candidate (`report_problems` refuses a candidate at the experiment's rule that has no verdict).
 """
 
 from __future__ import annotations
@@ -23,11 +32,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from quant_research.validator.funnel_power import F1B_SEEDS, mcnemar_p
+from quant_research.validator.funnel_power import E1_SEEDS, F1B_SEEDS, mcnemar_p
 from quant_research.validator.null_pipeline import wilson
 
-Verdict = Literal["예", "아니오", "구분 불가"]
+Verdict = Literal["예", "아니오", "구분 불가", "판정 보류"]  # "판정 보류": only an experiment with (c), E1
 NullName = Literal["neutral", "bootstrap"]
+Rule = Literal["r1", "r0"]  # the stage-1 rule a judgment reads its candidates and passes at
+ExperimentId = Literal["f1b", "e1"]
 
 REGISTRATION_DOC = "docs/measurements/2026-12-09-f1b-confirm-registration.md"
 ALPHAS: tuple[str, ...] = ("slow_reversion", "cross")
@@ -46,6 +57,61 @@ NULL_MAX_PASS = 1
 STAGE1_RULE = "r1"
 MIN_FREE_MB = 3_000
 TRIAL_SEED = 9
+
+
+@dataclass(frozen=True, slots=True)
+class Seeds:
+    signal: int
+    neutral: int
+    bootstrap: int
+
+    def null(self, kind: NullName) -> int:
+        return self.neutral if kind == "neutral" else self.bootstrap
+
+
+@dataclass(frozen=True, slots=True)
+class Experiment:
+    """One registered run of the paired design: what differs between the F1b measurement and its repetitions."""
+
+    id: ExperimentId
+    adr: str
+    registration_doc: str
+    seeds: Seeds
+    rule: Rule
+    null_max: int  # arm B's false candidates at `rule`, of 888, per null
+    null_max_pass: int
+    state_dir: str  # the folder under <data root>/run
+    reproduction: tuple[int, int] | None  # (c): arm A's passes are compared with these (passes, pairs); None = no (c)
+
+    def state_name(self, *, trial: bool) -> str:
+        return self.state_dir + ("-trial" if trial else "")
+
+
+F1B = Experiment(
+    id="f1b",
+    adr="ADR-079",
+    registration_doc=REGISTRATION_DOC,
+    seeds=Seeds(SIGNAL_SEED, NULL_SEED["neutral"], NULL_SEED["bootstrap"]),
+    rule="r1",
+    null_max=NULL_MAX_R1,
+    null_max_pass=NULL_MAX_PASS,
+    state_dir="f1b-confirm",
+    reproduction=None,
+)
+# ADR-083 decision 5 with addendum 1: the same design judged at R0, on seeds of its own; (c) compares arm A with the
+# F1b measurement's R0 count 4 / 258, a number counted AFTER that measurement (post-hoc, disclosed at registration)
+E1 = Experiment(
+    id="e1",
+    adr="ADR-083",
+    registration_doc="docs/measurements/2026-12-18-e1-registration.md",
+    seeds=Seeds(E1_SEEDS["signal_neutral"], E1_SEEDS["signal_neutral"], E1_SEEDS["bootstrap"]),
+    rule="r0",
+    null_max=3,
+    null_max_pass=1,
+    state_dir="e1-f1b-r0",
+    reproduction=(4, 2 * PAIRS_PER_ALPHA),
+)
+EXPERIMENTS: dict[str, Experiment] = {F1B.id: F1B, E1.id: E1}
 
 
 def signal_key(alpha: str, k: int) -> str:
@@ -94,6 +160,43 @@ def settings_f1b() -> dict[str, object]:
 
 def digest_f1b() -> str:
     body = json.dumps(settings_f1b(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def settings(exp: Experiment) -> dict[str, object]:
+    """The numbers `exp` is judged by. F1b's are `settings_f1b()` itself (its registered digest must not move);
+    another experiment's are those with its own ADR, rule, seeds, null gate and reproduction check."""
+    if exp == F1B:
+        return settings_f1b()
+    out = settings_f1b()
+    out["adr"] = exp.adr
+    out["stage1_rule"] = exp.rule
+    out["seeds"] = {
+        "signal": exp.seeds.signal,
+        "null_neutral": exp.seeds.neutral,
+        "null_bootstrap": exp.seeds.bootstrap,
+        "trial": TRIAL_SEED,
+    }
+    out["judgment"] = {
+        "min_gain": MIN_GAIN,
+        "mcnemar_alpha": MCNEMAR_ALPHA,
+        f"null_max_{exp.rule}": exp.null_max,
+        "null_max_pass": exp.null_max_pass,
+        "null_rule": "each null separately (ADR-071 decision 4: the worse decides)",
+    }
+    if exp.reproduction is not None:
+        out["reproduction"] = {
+            "arm_a_passes": exp.reproduction[0],
+            "pairs": exp.reproduction[1],
+            "interval": "wilson95",
+            "note": "post-hoc number: arm A's R0 passes counted after the F1b confirmation measurement "
+            "(ADR-079 addendum 2, ADR-083 addendum 1); a reproduction check, not a criterion of adoption",
+        }
+    return out
+
+
+def digest(exp: Experiment) -> str:
+    body = json.dumps(settings(exp), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -189,17 +292,19 @@ def _flag(arm: Mapping[str, object], name: str) -> bool:
     return arm.get(name) is True
 
 
-def passed(arm: Mapping[str, object]) -> bool:
-    """A validator pass: an R1 candidate whose real C4 verdict passed (only R1 candidates are judged)."""
+def passed(arm: Mapping[str, object], rule: Rule = "r1") -> bool:
+    """A validator pass at `rule`: a candidate at that rule whose real C4 verdict passed (only R1 candidates are
+    judged; an R0 candidate is one of them)."""
     verdict = arm.get("verdict")
     return (
-        _flag(arm, "r1") and isinstance(verdict, Mapping) and cast(Mapping[str, object], verdict).get("passed") is True
+        _flag(arm, rule) and isinstance(verdict, Mapping) and cast(Mapping[str, object], verdict).get("passed") is True
     )
 
 
-def report_problems(rows: Sequence[Mapping[str, object]]) -> list[str]:
-    """Why these rows cannot be judged: trial rows, duplicated / missing / unexpected keys, mixed provenance. Empty =
-    the registered design is whole (decided from the key set, never from a row count)."""
+def report_problems(rows: Sequence[Mapping[str, object]], exp: Experiment = F1B) -> list[str]:
+    """Why these rows cannot be judged as `exp`: trial rows, duplicated / missing / unexpected keys, mixed
+    provenance, another experiment's settings digest, a candidate at the experiment's rule without a verdict.
+    Empty = the registered design is whole (decided from the key set, never from a row count)."""
     out: list[str] = []
     keys = [str(r.get("key")) for r in rows]
     if any(r.get("trial") is True for r in rows):
@@ -215,20 +320,58 @@ def report_problems(rows: Sequence[Mapping[str, object]]) -> list[str]:
         seen = {str(r.get(field)) for r in rows}
         if len(seen) > 1:
             out.append(f"rows carry {len(seen)} different {field} values")
-    if rows and {str(r.get("settings_digest")) for r in rows} != {digest_f1b()}:
+    if rows and {str(r.get("settings_digest")) for r in rows} != {digest(exp)}:
         out.append("rows were not written under the registered settings digest")
+    unjudged: list[str] = []
+    for r in rows:  # such an arm is neither a pass nor a fail: it was never judged
+        for name in ("a", "b"):
+            arm = r.get(name)
+            if isinstance(arm, Mapping):
+                side = cast(Mapping[str, object], arm)
+                if _flag(side, exp.rule) and not isinstance(side.get("verdict"), Mapping):
+                    unjudged.append(f"{r.get('key')} arm {name}")
+    if unjudged:
+        out.append(f"{len(unjudged)} {exp.rule.upper()} candidates have no verdict, e.g. {unjudged[0]}")
     return out
 
 
 @dataclass(frozen=True, slots=True)
 class NullResult:
     batches: int
-    r1: int
-    passes: int
-    wilson_upper: float
+    r1: int  # arm B's R1 candidates (F1b: the judged count; otherwise reported beside `candidates`)
+    passes: int  # arm B's passes at the experiment's rule
+    wilson_upper: float  # of candidates / batches
     a_r1: int
     a_passes: int
     holds: bool
+    rule: Rule = "r1"
+    candidates: int = 0  # arm B's false candidates at `rule`: what the gate counts
+    a_candidates: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Share:
+    passes: int
+    n: int
+
+    @property
+    def rate(self) -> float | None:
+        return self.passes / self.n if self.n else None
+
+
+@dataclass(frozen=True, slots=True)
+class Reproduction:
+    """(c): arm A's passes against the reference count, both as Wilson 95 % intervals."""
+
+    passes: int
+    pairs: int
+    lo: float
+    hi: float
+    reference_passes: int
+    reference_pairs: int
+    reference_lo: float
+    reference_hi: float
+    overlap: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,53 +393,77 @@ class Judgment:
     ratio_excluded: int  # pairs left out of `ratio_diff`: a true or oracle SR undefined (no S3 spec, no variance)
     r0: dict[str, int]
     r1: dict[str, int]
+    rule: Rule = "r1"  # the stage-1 rule the passes, the gain and the null gate were counted at
+    gate_c: bool | None = None  # None: the experiment has no reproduction check
+    reproduction: Reproduction | None = None
+    # reported, not judged (ADR-083 addendum 2 reads them after E3): arm B's passes among the pairs where ONLY arm B
+    # is a candidate at `rule`, and arm A's passes among arm A's candidates
+    share_b_only: Share = Share(0, 0)
+    share_a: Share = Share(0, 0)
 
 
-def null_result(rows: Sequence[Mapping[str, object]]) -> NullResult:
+def null_result(rows: Sequence[Mapping[str, object]], exp: Experiment = F1B) -> NullResult:
     b = [_arm(r, "b") for r in rows]
     a = [_arm(r, "a") for r in rows]
-    r1 = sum(_flag(x, "r1") for x in b)
-    passes = sum(passed(x) for x in b)
+    candidates = sum(_flag(x, exp.rule) for x in b)
+    passes = sum(passed(x, exp.rule) for x in b)
     return NullResult(
         batches=len(rows),
-        r1=r1,
+        r1=sum(_flag(x, "r1") for x in b),
         passes=passes,
-        wilson_upper=wilson(r1 / len(rows), len(rows))[1] if rows else math.nan,
+        wilson_upper=wilson(candidates / len(rows), len(rows))[1] if rows else math.nan,
         a_r1=sum(_flag(x, "r1") for x in a),
-        a_passes=sum(passed(x) for x in a),
-        holds=r1 <= NULL_MAX_R1 and passes <= NULL_MAX_PASS,
+        a_passes=sum(passed(x, exp.rule) for x in a),
+        holds=candidates <= exp.null_max and passes <= exp.null_max_pass,
+        rule=exp.rule,
+        candidates=candidates,
+        a_candidates=sum(_flag(x, exp.rule) for x in a),
     )
 
 
-def judgment(rows: Sequence[Mapping[str, object]], *, check: bool = True) -> Judgment:
-    """The registered judgment. `check` refuses rows that are not the whole registered design (False: tests and
-    partial views only; a report never passes False)."""
-    if check and (problems := report_problems(rows)):
+def reproduction_check(passes: int, pairs: int, reference: tuple[int, int]) -> Reproduction:
+    """(c): do the Wilson 95 % intervals of passes / pairs and of the reference count overlap?"""
+    lo, hi = wilson(passes / pairs, pairs)
+    ref_lo, ref_hi = wilson(reference[0] / reference[1], reference[1])
+    return Reproduction(
+        passes, pairs, lo, hi, reference[0], reference[1], ref_lo, ref_hi, lo <= ref_hi and ref_lo <= hi
+    )
+
+
+def judgment(rows: Sequence[Mapping[str, object]], exp: Experiment = F1B, *, check: bool = True) -> Judgment:
+    """The registered judgment of `exp`. `check` refuses rows that are not the whole registered design (False: tests
+    and partial views only; a report never passes False)."""
+    if check and (problems := report_problems(rows, exp)):
         raise ValueError("the rows cannot be judged: " + "; ".join(problems))
     signal = [r for r in rows if str(r.get("key", "")).startswith("signal|")]
     if len(signal) < 2:
         raise ValueError(f"a judgment needs signal pairs, got {len(signal)}")
     a = [_arm(r, "a") for r in signal]
     b = [_arm(r, "b") for r in signal]
-    pa = [passed(x) for x in a]
-    pb = [passed(x) for x in b]
+    pa = [passed(x, exp.rule) for x in a]
+    pb = [passed(x, exp.rule) for x in b]
     both = sum(x and y for x, y in zip(pa, pb, strict=True))
     b_only = sum(y and not x for x, y in zip(pa, pb, strict=True))
     a_only = sum(x and not y for x, y in zip(pa, pb, strict=True))
     gain = (sum(pb) - sum(pa)) / len(signal)
     p_b, p_a = mcnemar_p(b_only, a_only), mcnemar_p(a_only, b_only)
     nulls = {
-        kind: null_result([r for r in rows if str(r.get("key", "")).startswith(f"null|{kind}|")]) for kind in NULLS
+        kind: null_result([r for r in rows if str(r.get("key", "")).startswith(f"null|{kind}|")], exp) for kind in NULLS
     }
     gate_a = all(n.holds for n in nulls.values() if n.batches)
     gate_b = gain >= MIN_GAIN and p_b <= MCNEMAR_ALPHA
+    reproduction = None if exp.reproduction is None else reproduction_check(sum(pa), len(signal), exp.reproduction)
     verdict: Verdict
-    if gate_a and gate_b:
+    if reproduction is not None and not reproduction.overlap:
+        verdict = "판정 보류"  # (c): not judged, the cause is looked into (ADR-083 decision 5, addendum 1)
+    elif gate_a and gate_b:
         verdict = "예"
     elif not gate_a or (sum(pa) > sum(pb) and p_a <= MCNEMAR_ALPHA):
         verdict = "아니오"
     else:
         verdict = "구분 불가"
+    cand_a = [_flag(x, exp.rule) for x in a]
+    cand_b = [_flag(x, exp.rule) for x in b]
     diffs: list[float] = []
     for r in signal:  # registration §4: a pair without both true SRs is left out of the interval and counted
         ta, tb, oracle = _finite(r, "true_a"), _finite(r, "true_b"), _finite(r, "oracle_true_sr")
@@ -320,6 +487,14 @@ def judgment(rows: Sequence[Mapping[str, object]], *, check: bool = True) -> Jud
         ratio_excluded=len(signal) - len(diffs),
         r0={"a": sum(_flag(x, "r0") for x in a), "b": sum(_flag(x, "r0") for x in b)},
         r1={"a": sum(_flag(x, "r1") for x in a), "b": sum(_flag(x, "r1") for x in b)},
+        rule=exp.rule,
+        gate_c=None if reproduction is None else reproduction.overlap,
+        reproduction=reproduction,
+        share_b_only=Share(
+            sum(y for y, ca, cb in zip(pb, cand_a, cand_b, strict=True) if cb and not ca),
+            sum(cb and not ca for ca, cb in zip(cand_a, cand_b, strict=True)),
+        ),
+        share_a=Share(sum(pa), sum(cand_a)),
     )
 
 

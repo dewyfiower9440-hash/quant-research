@@ -1955,6 +1955,7 @@ V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every
 # E3 75 / 76, E5 77 / 78, the stablecoin source 79 / 80, 81..90 by ADR-085), so the registered seeds are 56..90. The
 # set is a refusal list only: it is in no settings digest.
 F1B_SEEDS: dict[str, int] = {"signal_neutral": 69, "bootstrap": 70}
+E1_SEEDS: dict[str, int] = {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 5: E1 = F1b + R0
 REGISTERED_SEEDS = frozenset(range(56, 91))
 TRIAL_SEED = 9  # the seed of every trial (operations.md §24); outside REGISTERED_SEEDS
 

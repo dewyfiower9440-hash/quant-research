@@ -8,6 +8,11 @@ registration.md). Arm A = the funnel, arm B = F1b, paired on the same synthetic 
     uv run python tools/measure_f1b_confirm.py null --kind bootstrap
     uv run python tools/measure_f1b_confirm.py --report
     (trials: add --trial [--seed S] [--limit N]; never a registered seed, never judged)
+    (another experiment of the same design: add --experiment e1 to every call; default f1b)
+
+`--experiment e1` (ADR-083 decision 5, powerplan P2) runs the same pairs on E1's seeds (71 / 71 / 72) into its own
+state folder (`run/e1-f1b-r0`), under its own registration document, sha256 and settings digest, and its report
+judges at the stage-1 rule R0 with the reproduction check (c). The run path is the same for both.
 
 One signal pair = one synthetic market (shaped like w2 and w1, the alpha planted at z 4) on which BOTH arms run one
 campaign batch of the alpha's rule cell (`<family>@1d|top100|w2`) with the real runner (space version 5, raw N,
@@ -19,11 +24,11 @@ true SR of each arm's chosen spec is measured on 7 ruler markets of 700 days; ar
 Everything a batch left that is needed later (the S3 spec, the stage-1 flags, F1b's members) is read while the
 batch's session is open: a session deletes its databases on close (the 2-1 bug of 2026-12-09).
 
-Before a registered call: the work tree is clean, the registration document's sha256 is REGISTRATION_SHA256, and
+Before a registered call: the work tree is clean, the registration document's sha256 is REGISTRATION_SHA256's, and
 HEAD is the commit that last changed that document (the registration commit); otherwise exit 3. Before every market:
 free memory >= 3,000 MB, otherwise exit 3 (resume by calling again: finished keys are skipped). Every row carries
-its code_sha, settings digest (`f1b_confirm.digest_f1b`), seed and the registration sha256. `--report` judges the
-rows only when the registered key set is whole (`f1b_confirm.report_problems`)."""
+its code_sha, settings digest (`f1b_confirm.digest` of the experiment), seed and the registration sha256. `--report`
+judges the rows only when the registered key set is whole (`f1b_confirm.report_problems`)."""
 
 from __future__ import annotations
 
@@ -65,17 +70,18 @@ from quant_research.strategy.spec import StrategySpec, parse_spec
 from quant_research.validator.f1b_confirm import (
     ALPHAS,
     CELL_FAMILY,
+    EXPERIMENTS,
+    F1B,
     MIN_FREE_MB,
     NULL_MARKETS,
-    NULL_SEED,
     NULLS,
     PAIRS_PER_ALPHA,
-    REGISTRATION_DOC,
     RULER_MARKETS,
-    SIGNAL_SEED,
     TRIAL_SEED,
+    Experiment,
+    NullName,
     Z,
-    digest_f1b,
+    digest,
     judgment,
     null_key,
     report_problems,
@@ -98,8 +104,12 @@ F64 = np.ndarray[Any, np.dtype[np.float64]]
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path("C:/dev/qr-data")
 SETUP_NAME = "funnel-power-m4v21.setup.json"  # the harness v2.1 setup (symbols, volumes, strengths, start N); read only
-# sha256 of REGISTRATION_DOC (ADR-079), pinned in the code commit just before the document's own commit
-REGISTRATION_SHA256 = "6cc6ddce79f66fa28a008d5469bcc00ad8869e96a3b473a0f92ad14a95e73cc7"
+# sha256 of each experiment's registration document, pinned with the document's registration (F1b: ADR-079, in the
+# code commit just before the document's own commit). Empty = not registered yet: every non-trial call exits 3
+REGISTRATION_SHA256: dict[str, str] = {
+    "f1b": "6cc6ddce79f66fa28a008d5469bcc00ad8869e96a3b473a0f92ad14a95e73cc7",
+    "e1": "",
+}
 EXIT_REFUSED = 3
 COST_ID = "cost-cal-v1:ecb38effb8f1"
 ENV_ID = "ENV-2026.11.09"
@@ -179,20 +189,21 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def start_problems(repo: Path, expected_sha: str, git: Callable[..., str] = run_git) -> list[str]:
-    """Why a registered call may not start (ADR-079): the measured code must be the registration commit, unchanged."""
+def start_problems(repo: Path, doc_name: str, expected_sha: str, git: Callable[..., str] = run_git) -> list[str]:
+    """Why a registered call may not start (ADR-079): the measured code must be the registration commit of the
+    experiment's own document `doc_name`, unchanged."""
     out: list[str] = []
     if not expected_sha:
         out.append("REGISTRATION_SHA256 is empty: the measurement is not registered yet")
-    doc = repo / REGISTRATION_DOC
+    doc = repo / doc_name
     if not doc.exists():
-        out.append(f"the registration document {REGISTRATION_DOC} is missing")
+        out.append(f"the registration document {doc_name} is missing")
     elif expected_sha and sha256_file(doc) != expected_sha:
-        out.append(f"{REGISTRATION_DOC} does not hash to the registered sha256 {expected_sha[:12]}...")
+        out.append(f"{doc_name} does not hash to the registered sha256 {expected_sha[:12]}...")
     if git(repo, "status", "--porcelain"):
         out.append("the work tree has uncommitted changes (git status --porcelain is not empty)")
     head = git(repo, "rev-parse", "HEAD")
-    last = git(repo, "log", "-1", "--format=%H", "--", REGISTRATION_DOC)
+    last = git(repo, "log", "-1", "--format=%H", "--", doc_name)
     if head != last:
         out.append(
             f"HEAD {head[:12]} is not the registration commit {last[:12] or '-'} (the last to change the document)"
@@ -463,10 +474,16 @@ class Ruler:
     markets: list[tuple[Panel, F64]] | None  # None when read from the cache
 
 
-def ruler(h: Harness, alpha: str, base_seed: int, cache: Path) -> Ruler:
+def ruler_cache(folder: Path, exp: Experiment, alpha: str, trial: bool) -> Path:
+    """The ruler's cache file: F1b's names as they were, another experiment's with its id in the name."""
+    own = "" if exp.id == "f1b" else f"{exp.id}_"
+    return folder / f"ruler_{own}{alpha}{'_trial' if trial else ''}.npz"
+
+
+def ruler(h: Harness, alpha: str, base_seed: int, cache: Path, exp: Experiment = F1B) -> Ruler:
     family = CELL_FAMILY[alpha]
     seeds = [seed_of(base_seed, "ruler", alpha, j) for j in range(RULER_MARKETS)]
-    fingerprint = f"{alpha}|{seeds}|{h.holdout_days}|{digest_f1b()}"
+    fingerprint = f"{alpha}|{seeds}|{h.holdout_days}|{digest(exp)}"
     if cache.exists():
         d = np.load(cache)
         if str(d["fingerprint"]) == fingerprint:
@@ -547,7 +564,15 @@ def guard() -> None:
 
 
 def signal_run(
-    h: Harness, alpha: str, *, base_seed: int, state: Path, prov: Provenance, limit: int | None, deadline: float | None
+    h: Harness,
+    alpha: str,
+    *,
+    base_seed: int,
+    state: Path,
+    prov: Provenance,
+    limit: int | None,
+    deadline: float | None,
+    exp: Experiment = F1B,
 ) -> int:
     family = CELL_FAMILY[alpha]
     strength = h.strengths[f"{alpha}:{Z}"]
@@ -556,7 +581,7 @@ def signal_run(
     if not todo:
         return 0
     guard()
-    rl = ruler(h, alpha, base_seed, state.parent / f"ruler_{alpha}{'_trial' if prov.trial else ''}.npz")
+    rl = ruler(h, alpha, base_seed, ruler_cache(state.parent, exp, alpha, prov.trial), exp)
     rseeds = [seed_of(base_seed, "ruler", alpha, j) for j in range(RULER_MARKETS)]
     markets = rl.markets
     written = 0
@@ -637,16 +662,25 @@ def null_run(
 # ---- report
 
 
-def render(rows: Sequence[Mapping[str, object]]) -> str:
-    j = judgment(rows)
+def render(rows: Sequence[Mapping[str, object]], exp: Experiment = F1B) -> str:
+    """The judgment as text. F1b's report is the text it always was; another experiment names its ADR and rule and
+    adds its reproduction check (c) and the two shares ADR-083 addendum 2 reads after E3."""
+    j = judgment(rows, exp)
+    rule = exp.rule.upper()
+    first = exp.id == "f1b"
     lines = [
-        "# F1b 확인 측정 판정 (ADR-079, 등록 문서 " + REGISTRATION_DOC + ")",
+        "# F1b 확인 측정 판정 (ADR-079, 등록 문서 " + exp.registration_doc + ")"
+        if first
+        else f"# {exp.id.upper()} (F1b + {rule}) 측정 판정 ({exp.adr}, 1단 규칙 {rule}, 등록 문서 "
+        + exp.registration_doc
+        + ")",
         "",
         f"- 판정: **{j.verdict}**",
         f"- 짝 {j.pairs}: 통과 A {j.pass_a} / B {j.pass_b}, 둘 다 {j.both}, B만 {j.b_only}, A만 {j.a_only}",
         f"- 통과율 이득 {j.gain:+.4f} (기준 >= 0.05), 정확 McNemar 단측 p (B가 많음) {j.p_b_more:.4g}, "
         f"(A가 많음) {j.p_a_more:.4g}",
-        f"- 관문 (a) {'충족' if j.gate_a else '불충족'}, (b) {'충족' if j.gate_b else '불충족'}",
+        f"- 관문 (a) {'충족' if j.gate_a else '불충족'}, (b) {'충족' if j.gate_b else '불충족'}"
+        + ("" if j.gate_c is None else f", (c) {'충족' if j.gate_c else '불충족'}"),
         "- 진짜 SR 비율 짝 차이(보고용) "
         + (
             "계산 불가(두 팔 모두 진짜 SR이 있는 짝이 2개 미만)"
@@ -658,17 +692,49 @@ def render(rows: Sequence[Mapping[str, object]]) -> str:
     ]
     for kind, n in j.nulls.items():
         lines.append(
-            f"- 귀무 {kind}: 배치 {n.batches}, 팔 B R1 {n.r1} / 통과 {n.passes} (Wilson 상한 {n.wilson_upper:.4f}), "
-            f"팔 A R1 {n.a_r1} / 통과 {n.a_passes}, 관문 {'충족' if n.holds else '불충족'}"
+            f"- 귀무 {kind}: 배치 {n.batches}, 팔 B {rule} {n.candidates} / 통과 {n.passes} "
+            f"(Wilson 상한 {n.wilson_upper:.4f}), "
+            f"팔 A {rule} {n.a_candidates} / 통과 {n.a_passes}, 관문 {'충족' if n.holds else '불충족'}"
+            + ("" if first else f"; 참고 팔 B R1 {n.r1}, 팔 A R1 {n.a_r1}")
         )
+    if j.reproduction is not None:
+        c = j.reproduction
+        lines.append(
+            f"- (c) 재현 점검: 팔 A {rule} 통과 {c.passes}/{c.pairs} Wilson 95 % [{c.lo:.4f}, {c.hi:.4f}] 대 비교값 "
+            f"{c.reference_passes}/{c.reference_pairs} [{c.reference_lo:.4f}, {c.reference_hi:.4f}] "
+            "(F1b 확인 측정 뒤에 센 사후 수치, ADR-083 보강 1): "
+            + ("겹침" if c.overlap else "겹치지 않음: 판정하지 않고 원인을 조사한다(판정 보류)")
+        )
+    if exp.id == "e1":
+        lines.append(
+            f"- 보고용(판정 아님, ADR-083 보강 2의 입력): 팔 B만 {rule} 후보인 짝의 C4 통과 "
+            f"{j.share_b_only.passes}/{j.share_b_only.n}{share_text(j.share_b_only.rate)}, "
+            f"팔 A {rule} 후보의 C4 통과 {j.share_a.passes}/{j.share_a.n}{share_text(j.share_a.rate)}"
+        )
+        lines.append("- 이 판정은 E3가 끝날 때까지 잠정이다(ADR-083 보강 2: 다시 읽기는 채택을 철회하는 방향으로만).")
     return "\n".join(lines) + "\n"
+
+
+def share_text(rate: float | None) -> str:
+    return "" if rate is None else f" ({rate:.3f})"
 
 
 # ---- main
 
 
-def state_dir(root: Path, trial: bool) -> Path:
-    return root / "run" / ("f1b-confirm-trial" if trial else "f1b-confirm")
+def state_dir(root: Path, trial: bool, exp: Experiment = F1B) -> Path:
+    return root / "run" / exp.state_name(trial=trial)
+
+
+def base_seed(exp: Experiment, what: str, kind: NullName | None, trial_seed: int | None) -> int:
+    """The base seed of a run: a trial's own seed, otherwise the experiment's registered seed for that part."""
+    if trial_seed is not None:
+        return trial_seed
+    if what == "signal":
+        return exp.seeds.signal
+    if kind is None:
+        raise ValueError("a null run names its kind")
+    return exp.seeds.null(kind)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -676,6 +742,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("what", nargs="?", choices=("signal", "null"))
     ap.add_argument("--alpha", choices=ALPHAS)
     ap.add_argument("--kind", choices=NULLS)
+    ap.add_argument(
+        "--experiment",
+        choices=tuple(EXPERIMENTS),
+        default=F1B.id,
+        help="which registered measurement: f1b (ADR-079, judged at R1) or e1 (ADR-083, judged at R0)",
+    )
     ap.add_argument("--root", type=Path, default=DATA_ROOT)
     ap.add_argument("--check-only", action="store_true", help="the start checks only")
     ap.add_argument("--report", action="store_true", help="judge the rows (the whole registered design only)")
@@ -685,25 +757,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..90)")
     ap.add_argument("--small", action="store_true", help="--trial only: short markets (tests)")
     a = ap.parse_args(argv)
+    exp = EXPERIMENTS[a.experiment]
     if not a.trial and (a.seed != TRIAL_SEED or a.small):
         ap.error("--seed and --small are for --trial")
     if a.trial and a.seed in REGISTERED_SEEDS:
-        ap.error(f"seed {a.seed} is registered (56..90); a trial uses another seed (ADR-079)")
+        ap.error(f"seed {a.seed} is registered (56..90); a trial uses another seed ({exp.adr})")
     if a.what == "signal" and a.alpha is None:
         ap.error("signal needs --alpha")
     if a.what == "null" and a.kind is None:
         ap.error("null needs --kind")
     if a.report:
-        sd = state_dir(a.root, False)
+        sd = state_dir(a.root, False, exp)
         rows = [r for name in ("signal", "null-neutral", "null-bootstrap") for r in read_rows(sd / f"{name}.jsonl")]
-        if problems := report_problems(rows):
+        if problems := report_problems(rows, exp):
             print("not judged: " + "; ".join(problems), flush=True)
             return EXIT_REFUSED
-        text = render(rows)
+        text = render(rows, exp)
         (sd / "report.md").write_bytes(text.encode("utf-8"))
         print(text, flush=True)
         return 0
-    if not a.trial and (problems := start_problems(REPO, REGISTRATION_SHA256)):
+    if not a.trial and (problems := start_problems(REPO, exp.registration_doc, REGISTRATION_SHA256[exp.id])):
         print("refused: " + "; ".join(problems), flush=True)
         return EXIT_REFUSED
     if a.check_only:
@@ -715,28 +788,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
     head = run_git(REPO, "rev-parse", "HEAD")
     dirty = run_git(REPO, "status", "--porcelain", "--", "src", "tools")
-    doc = REPO / REGISTRATION_DOC
+    doc = REPO / exp.registration_doc
     prov = Provenance(
         code_sha=head + ("+dirty" if dirty else ""),
-        settings_digest=digest_f1b(),
+        settings_digest=digest(exp),
         registration_sha256=sha256_file(doc) if doc.exists() else "",
         trial=a.trial,
     )
-    sd = state_dir(a.root, a.trial)
+    sd = state_dir(a.root, a.trial, exp)
     deadline = None if a.max_hours is None else time.time() + 3_600 * a.max_hours
     inputs = load_inputs(a.root)
     shapes, holdout = (SMALL_SHAPES, SMALL_HOLDOUT) if a.small else (REGISTERED_SHAPES, HOLDOUT_DAYS)
     if a.what == "signal":
         h = Harness(inputs, sd / "tmp" / f"signal-{a.alpha}", shapes=shapes, holdout_days=holdout)
-        base = a.seed if a.trial else SIGNAL_SEED
         n = signal_run(
-            h, a.alpha, base_seed=base, state=sd / "signal.jsonl", prov=prov, limit=a.limit, deadline=deadline
+            h,
+            a.alpha,
+            base_seed=base_seed(exp, "signal", None, a.seed if a.trial else None),
+            state=sd / "signal.jsonl",
+            prov=prov,
+            limit=a.limit,
+            deadline=deadline,
+            exp=exp,
         )
     else:
         h = Harness(inputs, sd / "tmp" / f"null-{a.kind}", null=a.kind, shapes=shapes, holdout_days=holdout)
-        base = a.seed if a.trial else NULL_SEED[a.kind]
         n = null_run(
-            h, a.kind, base_seed=base, state=sd / f"null-{a.kind}.jsonl", prov=prov, limit=a.limit, deadline=deadline
+            h,
+            a.kind,
+            base_seed=base_seed(exp, "null", a.kind, a.seed if a.trial else None),
+            state=sd / f"null-{a.kind}.jsonl",
+            prov=prov,
+            limit=a.limit,
+            deadline=deadline,
         )
     shutil.rmtree(h.work, ignore_errors=True)
     print(json.dumps({"written": n, "state": str(sd)}), flush=True)
