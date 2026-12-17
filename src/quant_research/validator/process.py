@@ -15,17 +15,21 @@ spec per epoch). The validator process reads the outbox read-only and, per reque
    H_fwd [2026-07, 2026-11) is run and, for an LLM-origin trial, must have a positive SR (ADR-041: the model may know
    2023-2024 markets; Random/TPE trials only report it). The verdict spends one query and leaves one ack bit.
 
-A request whose processing raises after registration stays `registered` and is retried on the next run (same seed,
-same holdout, the same verdict); the queue goes on with the next request. The holdout evaluations are trials of the
-VALIDATOR's own ledger, never of research.db. Holdout panels come from an injected provider (validator role)."""
+A request whose processing raises after registration stays `registered`; a later run judges it again (same seed,
+same holdout, the same verdict) only under an approval that names it in `retry_registered` (the query gate below:
+judging it reads the holdout again). The queue goes on with the next request. The holdout evaluations are trials of
+the VALIDATOR's own ledger, never of research.db. Holdout panels come from an injected provider (validator role)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
@@ -42,6 +46,7 @@ from quant_research.research.ledger import TrialLedger
 from quant_research.research.store import ResearchStore
 from quant_research.search.campaign import TOP_MS, Cell, candidate_trials
 from quant_research.search.pipeline import spec_panel_datasets
+from quant_research.strategy.canonical import spec_hash as canonical_spec_hash
 from quant_research.strategy.spec import StrategySpec
 from quant_research.validator.null_pipeline import holdout_evaluation, validator_run_config
 from quant_research.validator.store import Submission, ValidatorError, ValidatorStore
@@ -121,7 +126,7 @@ def has_request_kind(research_ro: sqlite3.Connection) -> bool:
 @dataclass(frozen=True, slots=True)
 class Outcome:
     request_id: int
-    status: Literal["judged", "refused", "error"]  # error: left registered, retried on the next run
+    status: Literal["judged", "refused", "error"]  # error: not judged; if registered, it stays so
     passed: bool | None  # None unless judged
 
 
@@ -208,6 +213,214 @@ def pending_requests(research_ro: sqlite3.Connection, store: ValidatorStore) -> 
     ]
 
 
+# ADR-084 code bundle A (P1a): the query gate. The user's approval file (`<data root>/run/validator-approval.json`;
+# the tool never writes or removes it) names the pending requests it lets through, in submission order, each with
+# its spec hash, and the rule they are judged under. Bound to (request id, spec hash) pairs, it is used up by the
+# run it allows: once a request is judged or refused the pending list is another one. A request an earlier run left
+# `registered` (its judging failed after the holdout was read) is judged again only when the approval says so.
+APPROVAL_FILE = "validator-approval.json"
+APPROVAL_KEYS = ("rule_hash", "requests", "decision", "approved_by", "approved_at")
+APPROVAL_MAX_BYTES = 64 * 1024
+ApprovedRequest = tuple[int, str]  # (request id, the submitted trial's spec hash)
+_HASH64 = re.compile(r"[0-9a-f]{64}")  # the shape of a rule hash (validator.store keeps the same pattern private)
+_ECHO = 64  # characters of an approval file's own content a refusal repeats
+
+
+@dataclass(frozen=True, slots=True)
+class PendingRequest:
+    """What the gate reads of a pending request (no holdout information)."""
+
+    request_id: int
+    spec_hash: str  # trial.spec_hash through validation_request.trial_id
+    created_ns: int
+    registered: bool  # a `registered` submission exists: an earlier run read the holdout for it and did not finish
+
+
+def gate_requests(research_ro: sqlite3.Connection, validator_ro: sqlite3.Connection | None) -> list[PendingRequest]:
+    """The requests `pending_requests` would give, in submission order. `validator_ro` is a connection to
+    validator.db the gate only reads (the tool opens it read-only), or None while the file does not exist."""
+    status: dict[int, str] = {}
+    if validator_ro is not None:
+        status = {int(r[0]): str(r[1]) for r in validator_ro.execute("select request_id, status from submission")}
+    rows = research_ro.execute(
+        "select v.request_id, t.spec_hash, v.created_ns from validation_request v "
+        "join trial t on t.trial_id = v.trial_id order by v.request_id"
+    ).fetchall()
+    return [
+        PendingRequest(int(r[0]), str(r[1]), int(r[2]), status.get(int(r[0])) == "registered")
+        for r in rows
+        if status.get(int(r[0])) not in ("judged", "refused")
+    ]
+
+
+def approved_pairs(pending: Sequence[PendingRequest]) -> list[ApprovedRequest]:
+    return [(p.request_id, p.spec_hash) for p in pending]
+
+
+def approval_template(pending: Sequence[PendingRequest], rule_hash: str) -> dict[str, object]:
+    """The frame of an approval of `pending` (`--approval-template`): the user fills in the last three fields."""
+    return {
+        "rule_hash": rule_hash,
+        "requests": [{"request_id": p.request_id, "spec_hash": p.spec_hash} for p in pending],
+        "retry_registered": [p.request_id for p in pending if p.registered],
+        "decision": "",
+        "approved_by": "",
+        "approved_at": "",
+    }
+
+
+def _echo(value: object) -> str:
+    text = value if isinstance(value, str) else repr(value)
+    return text if len(text) <= _ECHO else text[:_ECHO] + "..."
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalFile:
+    body: dict[str, object]
+    sha256: str  # of the file's bytes: what a run names as the approval it ran under
+
+
+def read_approval(path: Path) -> ApprovalFile | None:
+    """The user's approval file (None: there is none). Anything that is not a small UTF-8 JSON object raises
+    ValidatorError with what to fix; a byte order mark is accepted (Windows editors write one)."""
+    where = f"run/{APPROVAL_FILE}"
+    if not path.exists():
+        return None
+    try:
+        size = path.stat().st_size
+        data = b"" if size > APPROVAL_MAX_BYTES else path.read_bytes()
+    except OSError as e:
+        raise ValidatorError(f"{where} cannot be read ({type(e).__name__}): it must be a readable file") from e
+    if max(size, len(data)) > APPROVAL_MAX_BYTES:
+        raise ValidatorError(f"{where} is larger than {APPROVAL_MAX_BYTES} bytes: that is no approval file")
+    utf8 = "save the file as UTF-8 (PowerShell 5.1 redirection writes UTF-16)"
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise ValidatorError(f"{where} is not UTF-8 text: {utf8}") from e
+    try:
+        loaded = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        hint = f"; {utf8}" if chr(0) in text else ""
+        raise ValidatorError(f"{where} is not JSON ({_echo(str(e))}){hint}") from e
+    if not isinstance(loaded, dict):
+        raise ValidatorError(f"{where} is not a JSON object")
+    return ApprovalFile(cast(dict[str, object], loaded), hashlib.sha256(data).hexdigest())
+
+
+def _ids(value: object) -> list[int] | None:
+    """`value` as a list of request ids; None when it is anything else (a bool is no id)."""
+    if not isinstance(value, list):
+        return None
+    items = cast(list[object], value)
+    ids = [i for i in items if isinstance(i, int) and not isinstance(i, bool)]
+    return ids if len(ids) == len(items) else None
+
+
+def _pairs(value: object) -> list[ApprovedRequest] | None:
+    """An approval's `requests` as pairs; None unless it is a list of {"request_id": int, "spec_hash": str}."""
+    if not isinstance(value, list):
+        return None
+    out: list[ApprovedRequest] = []
+    for item in cast(list[object], value):
+        if not isinstance(item, dict):
+            return None
+        entry = cast(dict[object, object], item)
+        rid, spec = entry.get("request_id"), entry.get("spec_hash")
+        if set(entry) != {"request_id", "spec_hash"} or not isinstance(spec, str):
+            return None
+        if not isinstance(rid, int) or isinstance(rid, bool):
+            return None
+        out.append((rid, spec))
+    return out
+
+
+def pairs_problem(named: Sequence[ApprovedRequest], pending: Sequence[ApprovedRequest]) -> str | None:
+    """Why `named` is not exactly `pending` (same requests, same specs, same order): the counts and the first
+    difference, never the whole lists."""
+    if list(named) == list(pending):
+        return None
+    counts = f"the approval names {len(named)} request(s), {len(pending)} are pending"
+    waiting = {rid for rid, _ in pending}
+    gone = [rid for rid, _ in named if rid not in waiting]
+    if gone:
+        return (
+            f"{counts}; request {gone[0]} is not pending: the approval names requests that are no longer pending; "
+            "write a new approval for the remaining ones"
+        )
+    at = next(
+        (i for i, (a, b) in enumerate(zip(named, pending, strict=False)) if a != b), min(len(named), len(pending))
+    )
+    if at >= len(named):
+        return f"{counts}; pending request {pending[at][0]} is not named"
+    if at >= len(pending):
+        return f"{counts}; request {named[at][0]} is named more than once"
+    if named[at][0] != pending[at][0]:
+        return f"{counts}; position {at + 1} names request {named[at][0]}, the pending one there is {pending[at][0]}"
+    return (
+        f"{counts}; request {named[at][0]} is approved with spec {_echo(named[at][1])}, "
+        f"its submitted spec is {pending[at][1]}"
+    )
+
+
+def approval_problem(
+    approval: Mapping[str, object] | None, pending: Sequence[PendingRequest], rule_hash: str, *, now: datetime
+) -> str | None:
+    """Why the pending requests may not be judged (None: they may). No pending request needs no approval. Otherwise
+    the approval must hold every key, name exactly the pending requests with their spec hashes in submission order
+    (ADR-082 decision 2, condition 5: count and order) and the current rule hash, name in `retry_registered` exactly
+    the requests an earlier run left registered, and say who decided it, on what ground and when (an ISO time with
+    an offset, not before the newest named request and not after `now`)."""
+    where = f"run/{APPROVAL_FILE}"
+    if not pending:
+        return None
+    if approval is None:
+        return (
+            f"{len(pending)} pending request(s) and no approval: {where} is the user's to write "
+            "(--approval-template prints its frame)"
+        )
+    missing = [k for k in APPROVAL_KEYS if k not in approval]
+    if missing:
+        return f"{where} has no {', '.join(missing)}"
+    approved_hash = approval["rule_hash"]
+    if not isinstance(approved_hash, str) or not _HASH64.fullmatch(approved_hash):
+        return f"{where}: rule_hash must be 64 lower-case hex digits, got {_echo(approved_hash)}"
+    for key in ("decision", "approved_by", "approved_at"):
+        value = approval[key]
+        if not isinstance(value, str) or not value.strip():
+            return f"{where}: {key} must be a non-empty string"
+    named = _pairs(approval["requests"])
+    if named is None:
+        return f'{where}: requests must be a list of {{"request_id": <integer>, "spec_hash": "<text>"}}'
+    retry = _ids(approval.get("retry_registered", []))
+    if retry is None:
+        return f"{where}: retry_registered must be a list of request ids"
+    if approved_hash != rule_hash:
+        return f"{where} approves rule {approved_hash}, not the current rule {rule_hash}"
+    if (why := pairs_problem(named, approved_pairs(pending))) is not None:
+        return f"{where}: {why}"
+    registered = [p.request_id for p in pending if p.registered]
+    if retry != registered:
+        if not registered:
+            return f"{where}: retry_registered names {_echo(retry)}, but no pending request is left registered"
+        return (
+            f"{where}: request(s) {registered} were registered by an earlier run that did not finish judging them; "
+            f'judging them reads the holdout again, so the approval must carry "retry_registered": {registered}'
+        )
+    try:
+        at = datetime.fromisoformat(str(approval["approved_at"]))
+    except ValueError:
+        return f"{where}: approved_at is no ISO 8601 time: {_echo(approval['approved_at'])}"
+    if at.tzinfo is None:
+        return f"{where}: approved_at needs its offset (such as +09:00): {_echo(approval['approved_at'])}"
+    if at > now:
+        return f"{where}: approved_at {at.isoformat()} is in the future"
+    newest = max(p.created_ns for p in pending)
+    if at < datetime.fromtimestamp(newest // 10**9, UTC):
+        return f"{where}: approved_at {at.isoformat()} is earlier than the newest request it names was submitted"
+    return None
+
+
 def final_bit(hist_passed: bool, fwd_sr: float | None, *, llm_origin: bool) -> bool:
     """ADR-041: an LLM-origin candidate must also be positive on the forward holdout; others only report it."""
     if not hist_passed:
@@ -258,6 +471,31 @@ def _fwd_sr(
     return sr if math.isfinite(sr) else None
 
 
+class ApprovalMismatch(ValidatorError):
+    """What is about to be judged is not what the approval names: the whole run stops (never a per-request error)."""
+
+
+def spec_mismatch(req: Request, approved_spec: str, spec: StrategySpec | None) -> str | None:
+    """Why the spec that would be judged for `req` is not the approved one (None: it is). The approval binds
+    trial.spec_hash; the judged body comes from `experiment.spec_json` through the request's experiment_key, and
+    neither row is immutable, so the canonical hash of the loaded body (`strategy.canonical.spec_hash`, what
+    `backtest.run` wrote into the trial) is compared. `spec` None: the body is not loaded (or unreadable, which
+    `process_request` refuses on its own); only the request's own hash is compared."""
+    if req.spec_hash != approved_spec:
+        return (
+            f"request {req.request_id}: its spec hash {_echo(req.spec_hash)} is not the approved spec {approved_spec}"
+        )
+    if spec is None:
+        return None
+    loaded = canonical_spec_hash(spec)
+    if loaded != approved_spec:
+        return (
+            f"request {req.request_id}: the spec stored for it hashes to {loaded}; that is not the approved spec "
+            f"{approved_spec} (experiment {_echo(req.experiment_key)} changed after the approval)"
+        )
+    return None
+
+
 def process_request(
     req: Request,
     *,
@@ -267,12 +505,17 @@ def process_request(
     catalog: Catalog,
     holdout: HoldoutProvider,
     rule: DecisionRule,
+    approved_spec: str,
     datasets_read: Sequence[str] = DEFAULT_DATASETS,
     seed: int = 0,
     calibration: CostCalibration | None = None,
 ) -> Outcome:
     """Check, register, read (logged), judge or refuse one request. `calibration` (D4-1, ADR-077 decision 6):
-    the holdout runs cost max(calibrated, prior); None = the priors."""
+    the holdout runs cost max(calibrated, prior); None = the priors. `approved_spec` is the spec hash the approval
+    names for this request: the body loaded here (the one that is judged) must hash to it, else ApprovalMismatch
+    is raised before anything is registered or read for the request."""
+    if (why := spec_mismatch(req, approved_spec, None)) is not None:
+        raise ApprovalMismatch(why)
     known = store.submission_of(req.request_id)
     placeholder = Submission(
         req.request_id, req.spec_hash, req.rule_hash, req.experiment_key, req.in_sample_sr, (), EPOCH
@@ -289,6 +532,8 @@ def process_request(
         spec = _spec(research_ro, req.experiment_key)
     except (ValidatorError, ValueError) as e:  # pydantic's ValidationError is a ValueError
         return close(f"unreadable request: {e}")
+    if (why := spec_mismatch(req, approved_spec, spec)) is not None:  # THIS body is the one judged below
+        raise ApprovalMismatch(why)
     # every dataset the holdout provider reads for this spec is logged: its ops, the default panel, and the panel
     # datasets of its family (tools/run_validator.py builds holdout panels with spec_panel_datasets; review step 9).
     # ADR-073: for a combination, the families of all its ingredients
@@ -345,15 +590,40 @@ def process_pending(
     catalog: Catalog,
     holdout: HoldoutProvider,
     rule: DecisionRule,
+    approved: Sequence[ApprovedRequest],
     datasets_read: Sequence[str] = DEFAULT_DATASETS,
     calibration: CostCalibration | None = None,
 ) -> list[Outcome]:
     """Every pending request, in order, under the epoch-2 budget k = rule.k (bound to the rule once). One request's
-    failure is logged and leaves it registered for the next run; the queue goes on. P14 = B: the holdout universe of
-    every pending request is resolved first; one request that names none (`holdout_top_m`) raises ValidatorError
-    before any request is registered or any holdout read (the tool exits 3)."""
-    store.ensure_budget(EPOCH, rule.k, rule_hash=rule.hash())
+    failure is logged and leaves it registered (judged again only under a new approval that names it in
+    `retry_registered`); the queue goes on. P14 = B: the holdout universe of every pending request is resolved first;
+    one request that names none (`holdout_top_m`) raises ValidatorError before any request is registered or any
+    holdout read (the tool exits 3).
+
+    `approved` (ADR-084 code bundle A) is what the query gate let through: the (request id, spec hash) pairs of the
+    approval, in submission order. The outbox is read again here, and a pending list that is not exactly `approved`
+    (a request submitted after the gate, one judged meanwhile, another spec) raises ValidatorError before the
+    budget row, any registration and any holdout read: nothing is judged that was not approved. A stored spec
+    body that does not hash to its approved spec raises ApprovalMismatch the same way (and again, per request,
+    just before it is judged).
+    `retry_registered` is enforced by the tool's gate (`approval_problem`), not here."""
+    wanted = list(approved)
+    if (why := pairs_problem(wanted, approved_pairs(gate_requests(research_ro, store.conn)))) is not None:
+        raise ValidatorError(f"the pending requests changed after the query gate: {why}")
     pending = pending_requests(research_ro, store)
+    if [r.request_id for r in pending] != [rid for rid, _ in wanted]:  # a second read: the list judged is the gate's
+        raise ValidatorError("the pending requests changed after the query gate: the outbox moved between two reads")
+    # N-1: every approved request's stored body must hash to its approved spec before anything is written;
+    # process_request compares again on the body it loads just before judging (a long run leaves hours between)
+    spec_of = dict(wanted)
+    for r in pending:
+        try:
+            body = _spec(research_ro, r.experiment_key)
+        except (ValidatorError, ValueError):  # unreadable: refused by process_request, never judged
+            body = None
+        if (why := spec_mismatch(r, spec_of[r.request_id], body)) is not None:
+            raise ApprovalMismatch(why)
+    store.ensure_budget(EPOCH, rule.k, rule_hash=rule.hash())
     for r in pending:
         holdout_top_m(r)
     out: list[Outcome] = []
@@ -368,11 +638,14 @@ def process_pending(
                     catalog=catalog,
                     holdout=holdout,
                     rule=rule,
+                    approved_spec=spec_of[r.request_id],
                     datasets_read=datasets_read,
                     calibration=calibration,
                 )
             )
-        except Exception:  # job boundary: one request must not stall the queue; it is retried next run
+        except ApprovalMismatch:  # not a request's failure: the run stops, the request is not registered
+            raise
+        except Exception:  # job boundary: one request must not stall the queue; it stays registered (no auto retry)
             log.exception("validator.request_failed", request_id=r.request_id)
             out.append(Outcome(r.request_id, "error", None))
     return out

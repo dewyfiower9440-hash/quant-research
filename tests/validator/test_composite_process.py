@@ -147,3 +147,30 @@ def test_the_access_log_names_the_datasets_of_every_ingredients_panel(venv: Env,
     logged = {r.dataset_id for r in venv.vstore.access_log()}
     assert METRICS in logged and "binance.um.bulk.funding" in logged
     assert venv.vstore.verify_chain()[0]
+
+
+def test_the_approved_hash_of_a_combination_is_the_canonical_hash_of_its_stored_spec(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """N-1 (P1a): the gate binds trial.spec_hash and the judging compares it with the canonical hash of the body it
+    loads; for a combination (family t5, a precheck request) the two are the same value after the JSON round trip."""
+    from quant_research.validator.process import approved_pairs, gate_requests
+    from quant_research.validator.store import open_readonly
+
+    sel, conf = panels
+    own = run_backtest(combo(), sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="t5")
+    rid = submit_candidate(venv.research, own.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
+    ro = open_readonly(venv.research_path)
+    try:
+        approved = approved_pairs(gate_requests(ro, venv.vstore.conn))
+    finally:
+        ro.close()
+    body = venv.research.conn.execute(
+        "select e.spec_json from validation_request v join experiment e on e.experiment_key = v.experiment_key "
+        "where v.request_id = ?",
+        (rid,),
+    ).fetchone()
+    stored = StrategySpec.model_validate_json(str(body[0]))
+    assert stored.family == "t5" and approved == [(rid, spec_hash(stored))] and spec_hash(stored) == spec_hash(combo())
+    ((got, status, _passed),) = venv.run(provider(conf, []), LENIENT, approved=approved)
+    assert (got, status) == (rid, "judged")

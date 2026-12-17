@@ -27,8 +27,10 @@ from quant_research.validator.process import (
     HoldoutProvider,
     HoldoutRole,
     RequestKind,
+    approved_pairs,
     final_bit,
     finite_detail,
+    gate_requests,
     has_request_kind,
     load_validator_calibration,
     pending_requests,
@@ -53,10 +55,19 @@ class Env:
         self.research_path = tmp / "r.db"
 
     def run(
-        self, holdout: HoldoutProvider, rule: DecisionRule, *, calibration: CostCalibration | None = None
+        self,
+        holdout: HoldoutProvider,
+        rule: DecisionRule,
+        *,
+        calibration: CostCalibration | None = None,
+        approved: list[tuple[int, str]] | None = None,
     ) -> list[tuple[int, str, bool | None]]:
+        """`approved` None: the query gate's answer for exactly what is pending now (P1a: `process_pending` judges
+        only what was approved; the tests of the judging itself approve everything)."""
         ro = open_readonly(self.research_path)
         try:
+            if approved is None:
+                approved = approved_pairs(gate_requests(ro, self.vstore.conn))
             out = process_pending(
                 ro,
                 store=self.vstore,
@@ -64,6 +75,7 @@ class Env:
                 catalog=self.catalog,
                 holdout=holdout,
                 rule=rule,
+                approved=approved,
                 calibration=calibration,
             )
         finally:
@@ -536,3 +548,196 @@ def test_process_pending_runs_every_holdout_evaluation_on_the_calibrated_floored
     costs = [json.loads(str(r[0]))["cost"] for r in rows]
     assert len(costs) >= 3  # precondition: the base run and the cost stresses
     assert all(c["calibration"] == table.version_id and c["prior_floor"] is True for c in costs)
+
+
+# ---- ADR-084 code bundle A (P1a): `process_pending` judges only what the query gate approved
+
+
+def _untouched(venv: Env) -> bool:
+    """No submission, no holdout access, no budget row, no verdict."""
+    row = venv.vstore.conn.execute(
+        "select (select count(*) from submission), (select count(*) from holdout_access_log), "
+        "(select count(*) from query_budget), (select count(*) from verdict)"
+    ).fetchone()
+    return [int(n) for n in row] == [0, 0, 0, 0]
+
+
+def test_process_pending_refuses_a_pending_list_that_is_not_the_approved_one(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """H-1: the outbox is read again when the judging starts. A request that was not approved (submitted after the
+    gate), one that is missing, or another spec raises before anything is registered, budgeted or read."""
+    sel, conf = panels
+    first = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=LENIENT, kind="cell", now_ns=1)
+    second = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=LENIENT, kind="cell", now_ns=2)
+    ro = open_readonly(venv.research_path)
+    try:
+        both = approved_pairs(gate_requests(ro, venv.vstore.conn))
+    finally:
+        ro.close()
+    assert [rid for rid, _ in both] == [first, second]
+    seen: list[int | None] = []
+    cases: list[tuple[list[tuple[int, str]], str]] = [
+        ([], f"pending request {first} is not named"),  # an empty outbox at the gate, two arrivals after it
+        (both[:1], f"pending request {second} is not named"),  # one arrival after the gate
+        ([*both, (99, "spec")], "request 99 is not pending"),
+        (both[::-1], f"position 1 names request {second}"),
+        ([both[0], (second, "another-spec")], f"request {second} is approved with spec another-spec"),
+    ]
+    for approved, why in cases:
+        with pytest.raises(ValidatorError, match="changed after the query gate") as refused:
+            venv.run(_recording(conf, seen), LENIENT, approved=approved)
+        assert why in str(refused.value)
+        assert _untouched(venv) and seen == []
+    out = venv.run(_recording(conf, seen), LENIENT, approved=both)
+    assert [(rid, status) for rid, status, _p in out] == [(first, "judged"), (second, "judged")] and seen
+
+
+def test_the_gate_reads_what_is_pending_and_what_was_left_registered(venv: Env, panels: tuple[Panel, Panel]) -> None:
+    """M-1 / M-3: the gate's view of the outbox: the submitted trial's spec hash, the submission time, and whether
+    an earlier run left the request registered (a judged or refused request is not pending)."""
+    sel, conf = panels
+    crashed = _s3_trial(venv, sel, 24)
+    rid = submit_candidate(venv.research, crashed, rule=LENIENT, kind="cell", now_ns=7)
+    other = submit_candidate(
+        venv.research, _s3_trial(venv, sel, 48), rule=DecisionRule(alpha=0.10), kind="cell", now_ns=9
+    )
+
+    def view() -> list[tuple[int, str, int, bool]]:
+        ro = open_readonly(venv.research_path)
+        try:
+            return [
+                (p.request_id, p.spec_hash, p.created_ns, p.registered) for p in gate_requests(ro, venv.vstore.conn)
+            ]
+        finally:
+            ro.close()
+
+    spec_of = {
+        int(r[0]): str(r[1]) for r in venv.research.conn.execute("select trial_id, spec_hash from trial").fetchall()
+    }
+    other_trial = int(
+        venv.research.conn.execute("select trial_id from validation_request where request_id = ?", (other,)).fetchone()[
+            0
+        ]
+    )
+    assert view() == [(rid, spec_of[crashed], 7, False), (other, spec_of[other_trial], 9, False)]
+
+    def broken(_spec: StrategySpec, _role: HoldoutRole, latency: int, _top_m: int | None) -> Panel:
+        if latency > 0:
+            raise FileNotFoundError("no lake files for the stressed latency yet")
+        return conf
+
+    out = dict((r, s) for r, s, _p in venv.run(broken, LENIENT))
+    assert out == {rid: "error", other: "refused"}  # the other request's rule is not the epoch's
+    assert view() == [(rid, spec_of[crashed], 7, True)]
+    ro = open_readonly(venv.research_path)
+    try:
+        assert [p.request_id for p in gate_requests(ro, None)] == [rid, other]  # no validator.db yet: all pending
+    finally:
+        ro.close()
+
+
+# ---- N-1: the spec that is judged is the spec that was approved (its canonical hash, at the moment it is loaded)
+
+
+def _two_approved(venv: Env, sel: Panel) -> tuple[int, int, list[tuple[int, str]]]:
+    first = submit_candidate(venv.research, _s3_trial(venv, sel, 24), rule=LENIENT, kind="cell", now_ns=1)
+    second = submit_candidate(venv.research, _s3_trial(venv, sel, 48), rule=LENIENT, kind="cell", now_ns=2)
+    ro = open_readonly(venv.research_path)
+    try:
+        return first, second, approved_pairs(gate_requests(ro, venv.vstore.conn))
+    finally:
+        ro.close()
+
+
+def _experiment_of(venv: Env, request_id: int) -> str:
+    row = venv.research.conn.execute(
+        "select experiment_key from validation_request where request_id = ?", (request_id,)
+    ).fetchone()
+    return str(row[0])
+
+
+def test_the_approved_spec_hash_is_the_canonical_hash_of_the_stored_spec(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """What the gate binds (trial.spec_hash) is what the judging can check: the canonical hash of the spec body the
+    validator loads from the experiment row."""
+    from quant_research.strategy.canonical import spec_hash
+
+    sel, _conf = panels
+    first, second, approved = _two_approved(venv, sel)
+    for rid, approved_hash in approved:
+        body = venv.research.conn.execute(
+            "select spec_json from experiment where experiment_key = ?", (_experiment_of(venv, rid),)
+        ).fetchone()
+        assert spec_hash(StrategySpec.model_validate_json(str(body[0]))) == approved_hash
+    assert approved == [(first, spec_hash(_spec(24))), (second, spec_hash(_spec(48)))]
+
+
+def test_a_spec_body_changed_after_the_approval_is_not_judged(venv: Env, panels: tuple[Panel, Panel]) -> None:
+    """`experiment` has no immutability trigger: an edit (or a restore) after the approval would get another
+    strategy judged under the approved hash. The run stops with nothing registered, budgeted or read."""
+    sel, conf = panels
+    _first, second, approved = _two_approved(venv, sel)
+    venv.research.conn.execute(
+        "update experiment set spec_json = ? where experiment_key = ?",
+        (_spec(72).model_dump_json(), _experiment_of(venv, second)),
+    )
+    seen: list[int | None] = []
+    with pytest.raises(ValidatorError, match="is not the approved spec") as refused:
+        venv.run(_recording(conf, seen), LENIENT, approved=approved)
+    assert f"request {second}" in str(refused.value)
+    assert _untouched(venv) and seen == []
+
+
+def test_a_request_repointed_to_another_experiment_after_the_approval_is_not_judged(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """`validation_request` has no immutability trigger either: its experiment_key decides which body is loaded."""
+    sel, conf = panels
+    first, second, approved = _two_approved(venv, sel)
+    venv.research.conn.execute(
+        "update validation_request set experiment_key = ? where request_id = ?", (_experiment_of(venv, first), second)
+    )
+    seen: list[int | None] = []
+    with pytest.raises(ValidatorError, match="is not the approved spec") as refused:
+        venv.run(_recording(conf, seen), LENIENT, approved=approved)
+    assert f"request {second}" in str(refused.value)
+    assert _untouched(venv) and seen == []
+
+
+def test_a_spec_body_changed_while_the_run_judges_stops_before_that_request(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """The window stays open for hours: the body is loaded just before each request is judged, and it is THAT body
+    whose hash is compared. Request 1 is judged; request 2, changed meanwhile, leaves no row and no holdout read."""
+    sel, conf = panels
+    first, second, approved = _two_approved(venv, sel)
+    reads: list[int] = []
+
+    def tampering(_s: StrategySpec, _role: HoldoutRole, _latency: int, _top_m: int | None) -> Panel:
+        if not reads:  # during the first request's first holdout read
+            venv.research.conn.execute(
+                "update experiment set spec_json = ? where experiment_key = ?",
+                (_spec(72).model_dump_json(), _experiment_of(venv, second)),
+            )
+        reads.append(len(reads))
+        return conf
+
+    with pytest.raises(ValidatorError, match="is not the approved spec") as refused:
+        venv.run(tampering, LENIENT, approved=approved)
+    assert f"request {second}" in str(refused.value)
+    assert venv.status(first) == "judged" and venv.status(second) == "unregistered"
+    rows = venv.vstore.conn.execute(
+        "select count(*) from holdout_access_log l join submission s on s.submission_id = l.submission_id "
+        "where s.request_id = ?",
+        (second,),
+    ).fetchone()
+    assert int(rows[0]) == 0 and venv.vstore.budget(EPOCH) == (LENIENT.k, 1)
+
+
+def test_unchanged_approved_requests_are_judged(venv: Env, panels: tuple[Panel, Panel]) -> None:
+    sel, conf = panels
+    first, second, approved = _two_approved(venv, sel)
+    out = venv.run(_holdout(conf), LENIENT, approved=approved)
+    assert [(rid, status) for rid, status, _p in out] == [(first, "judged"), (second, "judged")]
