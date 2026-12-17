@@ -55,6 +55,11 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=Path("docs/measurements/phase5-null-v2.md"))
     ap.add_argument("--jsonl", type=Path, default=None)
     a = ap.parse_args()
+    # ADR-084 code bundle A: this tool has no registered mode, so a registered seed (56..90) is always refused
+    from quant_research.validator.funnel_power import registered_seed_problem
+
+    if (why := registered_seed_problem(a.seed)) is not None:
+        ap.error(why)
     if a.reps < 1 or a.z < 0:
         ap.error("--reps must be >= 1 and --z >= 0")
     if a.alpha == "none" and a.z > 0:

@@ -62,7 +62,8 @@ SYNTHETIC_T0 = 1_767_225_600 * 10**9  # 2026-01-01: a label only, the synthetic 
 SYNTHETIC_DAYS = 40
 SYNTHETIC_CONFIRMATION_DAYS = 14
 SYNTHETIC_WARMUP_DAYS = 10
-SYNTHETIC_SEEDS = {"w1": 73, "w2": 74}
+# outside the registered seeds 56..90 (73 / 74 are E2's, ADR-083): `--trial --synthetic` only
+SYNTHETIC_SEEDS = {"w1": 1073, "w2": 1074}
 
 
 def month_ns(y: int, m: int) -> int:

@@ -1,4 +1,5 @@
-"""ADR-079 decision 5: seeds 69 / 70 are registered for the F1b confirmation measurement; registered seeds 56..70."""
+"""ADR-079 decision 5: seeds 69 / 70 are registered for the F1b confirmation measurement; registered seeds 56..90
+(ADR-083 / ADR-084 reserve 71..90 for the power plan's measurements; P1a, item B)."""
 
 from __future__ import annotations
 
@@ -17,14 +18,22 @@ from quant_research.validator.funnel_power import (
     TRIAL_SEED,
     V2_SEEDS,
     f1b_seed_problem,
+    registered_seed_problem,
     trial_seed_problem,
 )
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "measure_funnel_power.py"
 
 
-def test_registered_seeds_are_56_to_70_and_hold_every_named_seed() -> None:
-    assert frozenset(range(56, 71)) == REGISTERED_SEEDS
+@pytest.fixture(autouse=True)
+def empty_data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool's main is called here: should a refusal ever be missing, the run finds an empty data root, not
+    the real lake."""
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+
+
+def test_registered_seeds_are_56_to_90() -> None:
+    assert frozenset(range(56, 91)) == REGISTERED_SEEDS
     assert F1B_SEEDS == {"signal_neutral": 69, "bootstrap": 70}
     named = {*V2_SEEDS.values(), *M2_SEED_HISTORY.values(), PROBE_SEED, *F1B_SEEDS.values()}
     assert named <= REGISTERED_SEEDS
@@ -51,17 +60,26 @@ def test_measure_funnel_power_refuses_a_trial_on_an_f1b_seed(seed: str, monkeypa
     assert stop.value.code == 2  # argparse error, before anything is read or written
 
 
-@pytest.mark.parametrize("seed", [56, 59, 62, 64, 66, 68, 69, 70])
+@pytest.mark.parametrize("seed", [56, 59, 62, 64, 66, 68, 69, 70, 71, 80, 81, 90])
 def test_a_trial_may_not_use_any_registered_seed(seed: int) -> None:
     """Corrections addendum 5 (7) to ADR-070..078: no trial on a registered seed, not only on the F1b ones."""
     why = trial_seed_problem(seed, trial=True)
     assert why is not None and "registered" in why
     assert trial_seed_problem(seed, trial=False) is None  # a registered run checks its own seed elsewhere
     assert trial_seed_problem(TRIAL_SEED, trial=True) is None
-    assert trial_seed_problem(55, trial=True) is None and trial_seed_problem(71, trial=True) is None
+    assert trial_seed_problem(55, trial=True) is None and trial_seed_problem(91, trial=True) is None
 
 
-@pytest.mark.parametrize("seed", ["56", "66", "68"])
+@pytest.mark.parametrize("seed", [56, 70, 71, 90])
+def test_a_registered_seed_is_a_problem_whatever_the_mode(seed: int) -> None:
+    """For the tools that have no registered mode (the null tools): 56..90 is always refused."""
+    why = registered_seed_problem(seed)
+    assert why is not None and "56..90" in why
+    assert registered_seed_problem(55) is None and registered_seed_problem(91) is None
+    assert registered_seed_problem(TRIAL_SEED) is None
+
+
+@pytest.mark.parametrize("seed", ["56", "66", "68", "71", "90"])
 def test_measure_funnel_power_refuses_a_trial_on_any_registered_seed(
     seed: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

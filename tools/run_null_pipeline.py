@@ -44,6 +44,11 @@ def main() -> int:
     ap.add_argument("--families", default="trend,mean_reversion,momentum,volatility")
     ap.add_argument("--out", type=Path, default=Path("docs/measurements/phase5-null-pipeline.md"))
     a = ap.parse_args()
+    # ADR-084 code bundle A: this tool has no registered mode, so a registered seed (56..90) is always refused
+    from quant_research.validator.funnel_power import registered_seed_problem
+
+    if (why := registered_seed_problem(a.seed)) is not None:
+        ap.error(why)
     os.environ.setdefault("POLARS_MAX_THREADS", "2")
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
 

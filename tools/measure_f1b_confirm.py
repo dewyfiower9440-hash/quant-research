@@ -682,13 +682,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None, help="stop after this many new rows (resume later)")
     ap.add_argument("--max-hours", type=float, default=None, help="stop starting new markets after this long")
     ap.add_argument("--trial", action="store_true", help="an unregistered run: state of its own, never judged")
-    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..70)")
+    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..90)")
     ap.add_argument("--small", action="store_true", help="--trial only: short markets (tests)")
     a = ap.parse_args(argv)
     if not a.trial and (a.seed != TRIAL_SEED or a.small):
         ap.error("--seed and --small are for --trial")
     if a.trial and a.seed in REGISTERED_SEEDS:
-        ap.error(f"seed {a.seed} is registered (56..70); a trial uses another seed (ADR-079)")
+        ap.error(f"seed {a.seed} is registered (56..90); a trial uses another seed (ADR-079)")
     if a.what == "signal" and a.alpha is None:
         ap.error("signal needs --alpha")
     if a.what == "null" and a.kind is None:
