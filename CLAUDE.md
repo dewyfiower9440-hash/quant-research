@@ -155,7 +155,7 @@ Stack: Python (uv)
   `validator/f1b_confirm.py` (design keys, `digest_f1b`, `judgment` 예 / 아니오 / 구분 불가); `tools/measure_f1b_confirm.py`
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..90 are
-  reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
+  reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72, registered 2026-12-18; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
   ADR-085: E7 81..90): no trial may use them either; the code list holds 56..90 since P1a (2026-12-17)
 - E1 = F1b + R0 (powerplan P2, 2026-12-18, ADR-083 decision 5 with addenda 1..3; registration
   `docs/measurements/2026-12-18-e1-registration.md`, runbook `docs/operations.md` §28): the F1b measurement tool runs

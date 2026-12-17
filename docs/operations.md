@@ -739,10 +739,11 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 등록 문서: `docs/measurements/2026-12-18-e1-registration.md`. 도구는 F1b 확인 측정과 같은 `tools/measure_f1b_confirm.py`이고, **모든 호출에 `--experiment e1`을 붙인다**(빼면 F1b다).
 - **고정 작업 트리에서만 돈다**: `C:/dev/auto/code-e1`(등록 커밋, `git worktree add --detach` 뒤 그 폴더에서 `uv sync --frozen`). 작업 트리에 파일을 만들거나 고치면 시작 확인에서 exit 3이다.
 - 시작 확인(`--check-only`)이 보는 것: 작업 트리가 깨끗함, HEAD가 등록 커밋, 등록 문서 sha256, 설정 파일 `qr-data/run/funnel-power-m4v21.setup.json`의 sha256.
-- 순서(한 번에 하나, 표준 출력은 파일로 보내고 읽지 않는다):
+- 순서(Git Bash에서, 한 번에 하나. 표준 출력은 파일로 보내고 읽지 않는다. PowerShell 5.1의 `>>`는 UTF-16으로 쓰므로 쓰지 않는다):
   ```
   cd C:/dev/auto/code-e1
   uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py --experiment e1 --check-only
+  mkdir -p C:/dev/qr-data/run/e1-f1b-r0
   uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py signal --alpha slow_reversion --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1
   uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py signal --alpha cross --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1
   uv run --project C:/dev/auto/code-e1 python tools/measure_f1b_confirm.py null --kind neutral --experiment e1 >> C:/dev/qr-data/run/e1-f1b-r0/stdout-neutral.log 2>&1
