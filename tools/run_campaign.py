@@ -121,7 +121,22 @@ def resume_hint(saved: Mapping[str, object], given: Mapping[str, object]) -> str
         return None
     if {**saved, "selection_sr": "residual"} == given and "selection_sr" not in saved:
         return "this campaign selected by the raw SR: resume it with --selection-sr raw"
+    if "harness_recovery" not in saved and "harness_recovery" in given:  # P1a: the shape of c3's state file
+        return (  # true of any run saved without it, so the c3 remark is an aside (review of 2026-12-17)
+            "this run started before harness_recovery entered the campaign identity, so it cannot resume with "
+            "--harness-recovery: a run that needs the recovery gets a new run id (if this is c3: c3 is closed, "
+            "ADR-082 addendum 4)"
+        )
     return None
+
+
+def cause_cell(entry: Mapping[str, object]) -> str:
+    """The cause of a history entry as reports show it: a below_bar batch with its sub-reason, `below_bar(no_cross)`
+    (P1a; entries saved before the key existed are read from their summary)."""
+    from quant_research.search.campaign import recorded_reason
+
+    reason = recorded_reason(entry)
+    return str(entry.get("cause")) if reason is None else f"{entry.get('cause')}({reason})"
 
 
 def round_groups(families: Sequence[str], space_version: int) -> list[list[Any]]:
@@ -158,6 +173,7 @@ def campaign_config(a: argparse.Namespace) -> Any:
         selection_sr=selection_sr,
         selection_rule=a.selection_rule,
         universe=a.universe,
+        harness_recovery=parse_recovery(a.harness_recovery),
     )
 
 
@@ -366,6 +382,7 @@ def main() -> int:
         config = campaign_config(a)
     except ValueError as e:
         ap.error(str(e))
+    recovery = config.harness_recovery  # one parsed value: the identity's and the absence ledger evidence's
     cost_table = None
     if a.cost_calibration is not None:  # before the lock and any database: a missing table is a refusal
         try:
@@ -671,7 +688,7 @@ def main() -> int:
         raw = h.get("summary")
         sm: dict[str, object] = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
         lines.append(
-            f"| {i} | {md(h['cell'])} | {h['cause']} | {h['reward']} | {sm.get('best_sr_net')} "
+            f"| {i} | {md(h['cell'])} | {cause_cell(h)} | {h['reward']} | {sm.get('best_sr_net')} "
             f"| {sm.get('best_total_return')} | {sm.get('best_cost_fraction')} | {sm.get('best_funding_fraction')} "
             f"| {sm.get('s3_sr')} "
             f"| {sm.get('cross_sr')} | {sm.get('pooled_sr')} | {sm.get('pooled_threshold')} "

@@ -144,8 +144,16 @@ class CampaignConfig:
     # c3reg: the universe rule the panels are drawn from (v1 = `binance.um.pit_top100.v1`, v2 = without the
     # non-crypto products, `catalog.universe_v2`); v1 is left out of `identity()`, so c1 / c2 resume on v1
     universe: UniverseVersion = "v1"
+    # P1a: (found, planted) of the harness's z 4 recovery the campaign states its absences with (ADR-072 decision
+    # 3). None is left out of `identity()` (c1 / c2 resume); a value is part of it, as a JSON list. c3 ran with
+    # 2/60 outside the identity and is closed (ADR-082 addendum 4): its state file resumes only without a value
+    harness_recovery: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
+        if self.harness_recovery is not None:
+            found, planted = self.harness_recovery
+            if not 0 < found <= planted:
+                raise ValueError(f"harness_recovery: 0 < found <= planted, got {self.harness_recovery!r}")
         if self.universe not in ("v1", "v2"):
             raise ValueError(f"universe must be 'v1' or 'v2', got {self.universe!r}")
         if not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0):
@@ -198,6 +206,10 @@ class CampaignConfig:
             out.pop("selection_rule")
         if self.universe == "v1":
             out.pop("universe")
+        if self.harness_recovery is None:
+            out.pop("harness_recovery")
+        else:  # a list, as a saved identity read back from JSON has it
+            out["harness_recovery"] = list(self.harness_recovery)
         return out
 
 
@@ -933,8 +945,11 @@ def with_cross(
         return summary
     other = Cell(cell.family, cell.timeframe, cell.top_m, next(w for w in WINDOWS if w != cell.window))
     _selection, other_confirmation = panels(other)
-    if missing_data(other, other_confirmation, require_funding=require_funding):
-        return summary  # the other window lacks the family's data: no cross run, the cell is below_bar (no_cross)
+    lacking = missing_data(other, other_confirmation, require_funding=require_funding)
+    if lacking:
+        # the other window lacks the family's data: no cross run, the cell is below_bar (no_cross); P1a: the
+        # summary names the data (a structural no_cross), nothing else changes
+        return replace(summary, cross_missing=lacking)
     x = cross_confirm(
         ledger,
         catalog,

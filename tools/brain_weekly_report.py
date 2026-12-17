@@ -84,6 +84,16 @@ def precheck_calibration(
     return "\n".join(lines) + "\n"
 
 
+def cause_label(entry: Mapping[str, object]) -> str:
+    """A batch's cause in the cause distribution; a below_bar batch with its sub-reason (P1a), so that no_cross
+    (the cross run never happened) stands apart from the batches a cross run judged. Entries saved before the
+    `below_bar_reason` key existed are read from their summary (`search.campaign.recorded_reason`)."""
+    from quant_research.search.campaign import recorded_reason
+
+    reason = recorded_reason(entry)
+    return str(entry.get("cause")) if reason is None else f"{entry.get('cause')}({reason})"
+
+
 MIN_FREE_BYTES = 50 * 10**9  # c3reg (user decision 2026-12-11): warn below 50 GB free on the backups' drive
 
 
@@ -142,7 +152,7 @@ def main() -> int:
         ]
         fine = primary_counts(findings)
         this_types.update(fine)
-        causes = Counter(str(h.get("cause")) for h in hist)
+        causes = Counter(cause_label(h) for h in hist)
         campaigns.append(
             CampaignView(
                 f.stem,

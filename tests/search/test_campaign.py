@@ -56,28 +56,28 @@ def test_a_cell_key_round_trips_and_names_its_v2_space() -> None:
         Cell("momentum", "5m", 100, "w1")
 
 
-@pytest.mark.parametrize(
-    ("changes", "cause"),
-    [
-        ({}, "candidate"),
-        ({"data_missing": ("binance.um.bulk.funding",)}, "data_missing"),
-        ({"s1_finite": 0}, "no_signal"),
-        ({"s2_done": 0, "best_sr_net": None, "s3_sr": None}, "no_signal"),
-        ({"s2_exposed": 0, "best_sr_net": None}, "sparse"),
-        ({"error": "ValueError: boom"}, "error"),
-        ({"s3_threshold": 0.08}, "candidate"),  # ADR-049: the own-window bar is reported, the pooled bar decides
-        ({"pooled_threshold": 0.05}, "below_bar"),  # pooled SR 0.045 below the best-of-N null of both splits
-        ({"pooled_threshold": 0.045}, "below_bar"),  # the bar itself is not passed (strictly above)
-        ({"cross_sr": -0.01}, "below_bar"),  # signs disagree between the two windows
-        ({"cross_sr": 0.0}, "below_bar"),
-        ({"cross_sr": None, "pooled_sr": None}, "below_bar"),  # the cross run did not happen
-        ({"s3_sr": 0.0}, "unstable"),
-        ({"best_sr_net": -0.02, "best_total_return": -0.01, "best_cost_fraction": 0.05}, "cost_dominated"),
-        ({"best_sr_net": -0.02, "best_total_return": -0.06, "best_cost_fraction": 0.05}, "no_signal"),
-        ({"s3_sr": -0.01}, "unstable"),
-        ({"s3_sr": None}, "unstable"),
-    ],
-)
+CAUSE_TABLE: list[tuple[dict[str, object], str]] = [
+    ({}, "candidate"),
+    ({"data_missing": ("binance.um.bulk.funding",)}, "data_missing"),
+    ({"s1_finite": 0}, "no_signal"),
+    ({"s2_done": 0, "best_sr_net": None, "s3_sr": None}, "no_signal"),
+    ({"s2_exposed": 0, "best_sr_net": None}, "sparse"),
+    ({"error": "ValueError: boom"}, "error"),
+    ({"s3_threshold": 0.08}, "candidate"),  # ADR-049: the own-window bar is reported, the pooled bar decides
+    ({"pooled_threshold": 0.05}, "below_bar"),  # pooled SR 0.045 below the best-of-N null of both splits
+    ({"pooled_threshold": 0.045}, "below_bar"),  # the bar itself is not passed (strictly above)
+    ({"cross_sr": -0.01}, "below_bar"),  # signs disagree between the two windows
+    ({"cross_sr": 0.0}, "below_bar"),
+    ({"cross_sr": None, "pooled_sr": None}, "below_bar"),  # the cross run did not happen
+    ({"s3_sr": 0.0}, "unstable"),
+    ({"best_sr_net": -0.02, "best_total_return": -0.01, "best_cost_fraction": 0.05}, "cost_dominated"),
+    ({"best_sr_net": -0.02, "best_total_return": -0.06, "best_cost_fraction": 0.05}, "no_signal"),
+    ({"s3_sr": -0.01}, "unstable"),
+    ({"s3_sr": None}, "unstable"),
+]
+
+
+@pytest.mark.parametrize(("changes", "cause"), CAUSE_TABLE)
 def test_every_batch_is_given_exactly_one_cause(changes: dict[str, object], cause: str) -> None:
     assert classify(_summary(**changes), min_exposure=MIN_EXPOSURE) == cause
 
@@ -402,3 +402,108 @@ def test_first_pull_all_gives_every_cell_one_batch_before_any_second_one() -> No
     plain.record(first or cells[0], "sparse", _summary(s2_exposed=0, best_sr_net=None), reward=0.0)
     again = [plain.next_cell(bandit, seed=3, seq=s) for s in range(1, 6)]
     assert any(c is not None and c.key == favourite for c in again)  # without the rule the bandit may repeat
+
+
+# P1a item E (2026-12-17): the below_bar sub-reason and the structural no_cross are recorded beside the cause;
+# no cause code is added and no cause changes
+
+SUMMARY_KEYS = (
+    "s1_scored",
+    "s1_finite",
+    "s2_done",
+    "s2_exposed",
+    "best_sr_net",
+    "best_total_return",
+    "best_cost_fraction",
+    "best_gross_exposure",
+    "s3_sr",
+    "data_missing",
+    "s3_threshold",
+    "s3_trial_id",
+    "error",
+    "cross_sr",
+    "pooled_sr",
+    "pooled_threshold",
+    "cross_trial_id",
+    "infeasible",
+    "best_funding_fraction",
+)
+NO_CROSS = replace(BASE, cross_sr=None, pooled_sr=None)
+
+
+def test_a_below_bar_batch_records_its_sub_reason_in_the_history() -> None:
+    cell = Cell("trend", "4h", 100, "w2")
+    state = CampaignState.new("e", [cell], max_pulls=9)
+    state.record(cell, "below_bar", NO_CROSS, reward=0.0)
+    state.record(cell, "below_bar", _summary(cross_sr=-0.01), reward=0.0)
+    state.record(cell, "below_bar", _summary(pooled_threshold=0.05), reward=0.0)
+    state.record(cell, "unstable", _summary(s3_sr=-0.01), reward=0.0)
+    state.record(cell, "candidate", BASE, reward=0.1)
+    assert [h.get("below_bar_reason") for h in state.history] == [
+        "no_cross",
+        "sign_mismatch",
+        "pooled_below",
+        None,
+        None,
+    ]
+    assert all("below_bar_reason" not in h for h in state.history[3:])  # only a below_bar entry has the key
+    assert [h["cause"] for h in state.history] == ["below_bar"] * 3 + ["unstable", "candidate"]
+    restored = CampaignState.from_json(json.loads(json.dumps(state.to_json())))
+    assert restored.history == state.history
+
+
+def test_old_histories_without_the_key_still_report_sub_reasons() -> None:
+    """c1 / c2 / c3 were saved before the key existed: the sub-reason is computed from the stored summary."""
+    from quant_research.search.campaign import recorded_reason
+
+    cell = Cell("trend", "4h", 100, "w2")
+    state = CampaignState.new("e", [cell], max_pulls=9)
+    state.record(cell, "below_bar", NO_CROSS, reward=0.0)
+    state.record(cell, "below_bar", replace(NO_CROSS, cross_missing=("binance.um.bulk.funding",)), reward=0.0)
+    state.record(cell, "below_bar", _summary(cross_sr=-0.01), reward=0.0)
+    state.record(cell, "no_signal", _summary(s1_finite=0), reward=0.0)
+    new = negative_report(state)
+    for h in state.history:
+        h.pop("below_bar_reason", None)
+    assert all("below_bar_reason" not in h for h in state.history)
+    old = negative_report(state)
+    assert old["below_bar_reasons"] == new["below_bar_reasons"] == {"no_cross": 2, "sign_mismatch": 1}
+    assert old["no_cross_structural"] == new["no_cross_structural"] == 1
+    assert old["causes"] == new["causes"] == {"below_bar": 3, "no_signal": 1}
+    assert [recorded_reason(h) for h in state.history] == ["no_cross", "no_cross", "sign_mismatch", None]
+    empty = negative_report(CampaignState.new("none", [cell]))
+    assert empty["below_bar_reasons"] == {} and empty["no_cross_structural"] == 0
+
+
+@pytest.mark.parametrize(("changes", "cause"), CAUSE_TABLE)
+def test_the_cause_of_a_batch_is_unchanged_by_the_new_fields(changes: dict[str, object], cause: str) -> None:
+    """The whole cause table of `test_every_batch_is_given_exactly_one_cause`, with and without `cross_missing`:
+    the same cause, the same sub-reason, the same next experiment and retirement."""
+    plain = _summary(**changes)
+    marked = replace(plain, cross_missing=("binance.um.bulk.funding",))
+    judged = classify(plain, min_exposure=MIN_EXPOSURE)
+    assert classify(marked, min_exposure=MIN_EXPOSURE) == judged == cause
+    assert below_bar_reason(marked) == below_bar_reason(plain)
+    cell = Cell("trend", "1h", 30, "w2")
+    a, b = CampaignState.new("a", [cell]), CampaignState.new("a", [cell])
+    a.record(cell, judged, plain, reward=0.0)
+    b.record(cell, judged, marked, reward=0.0)
+    assert (a.queue, a.retired, a.candidates, a.pulls, a.cells) == (b.queue, b.retired, b.candidates, b.pulls, b.cells)
+    assert a.history[0]["cause"] == b.history[0]["cause"] == cause
+    assert a.history[0].get("below_bar_reason") == b.history[0].get("below_bar_reason")
+
+
+def test_a_summary_with_cross_missing_round_trips_and_old_files_keep_their_shape() -> None:
+    cell = Cell("trend", "4h", 100, "w2")
+    marked = replace(NO_CROSS, cross_missing=("binance.um.bulk.funding", "binance.um.bulk.metrics_5m"))
+    state = CampaignState.new("e", [cell], max_pulls=9)
+    state.record(cell, "below_bar", NO_CROSS, reward=0.0)
+    state.record(cell, "below_bar", marked, reward=0.0)
+    old_shape, new_shape = (json.loads(json.dumps(h["summary"])) for h in state.history)
+    assert tuple(old_shape) == SUMMARY_KEYS  # nothing is written while the field is empty
+    assert tuple(new_shape) == (*SUMMARY_KEYS, "cross_missing")
+    assert new_shape["cross_missing"] == ["binance.um.bulk.funding", "binance.um.bulk.metrics_5m"]
+    assert summary_from_json(old_shape) == NO_CROSS and summary_from_json(old_shape).cross_missing == ()
+    assert summary_from_json(new_shape) == marked
+    with pytest.raises(ValueError, match="cross_missing"):
+        summary_from_json(new_shape | {"cross_missing": "binance.um.bulk.funding"})

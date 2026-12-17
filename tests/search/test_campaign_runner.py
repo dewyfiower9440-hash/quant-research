@@ -356,21 +356,21 @@ def test_the_cross_step_runs_the_best_s3_spec_on_the_other_windows_split_and_ski
         == unmatched
     )
     carry = Cell("funding_carry", "1h", 30, "w2")  # the fixture has no funding: the other window lacks the data
-    assert (
-        with_cross(
-            summary,
-            result,
-            state,
-            carry,
-            ledger=ledger,
-            catalog=catalog,
-            panels=other_window,
-            seed=5,
-            fold="t:c:0",
-            prior_s3={},
-        )
-        == summary
-    )
+    # P1a item E: the skipped cross run now names the data the other window lacks; every other field is untouched
+    lacking = missing_data(Cell("funding_carry", "1h", 30, "w1"), selection)
+    assert lacking
+    assert with_cross(
+        summary,
+        result,
+        state,
+        carry,
+        ledger=ledger,
+        catalog=catalog,
+        panels=other_window,
+        seed=5,
+        fold="t:c:0",
+        prior_s3={},
+    ) == replace(summary, cross_missing=lacking)
 
 
 def test_a_failed_cross_step_keeps_the_own_s3_as_error_and_transient_failures_propagate() -> None:
@@ -867,3 +867,106 @@ def test_the_s1_exposure_switch_and_the_s1_costs_reach_only_what_they_are_meant_
             config=replace(config, space_version=3),
         )
     assert seen[2][0] == 0.0  # the model cell: every point goes to S2 whatever the switch says
+
+
+# P1a (2026-12-17): item C (harness_recovery in the identity), item E (the structural no_cross), item J (the N rule)
+
+
+def test_harness_recovery_is_in_the_identity_only_when_set() -> None:
+    """c3's `--harness-recovery 2/60` was outside the identity, so a resume with another value was not refused.
+    None (c1 / c2, every earlier state file) leaves the identity as it was; a value is stored as a JSON list."""
+    import json
+
+    assert "harness_recovery" not in CampaignConfig().identity()
+    on = CampaignConfig(n_cap=957, family_budget=1.5, harness_recovery=(2, 60)).identity()
+    assert on["harness_recovery"] == [2, 60]
+    assert json.loads(json.dumps(on)) == on  # what a state file gives back compares equal
+    other = CampaignConfig(n_cap=957, family_budget=1.5, harness_recovery=(3, 60)).identity()
+    assert other != on and {k: v for k, v in other.items() if k != "harness_recovery"} == {
+        k: v for k, v in on.items() if k != "harness_recovery"
+    }
+
+
+def test_recovery_must_be_found_over_planted() -> None:
+    assert CampaignConfig(harness_recovery=(60, 60)).harness_recovery == (60, 60)  # the boundary: all found
+    assert CampaignConfig(harness_recovery=(1, 60)).harness_recovery == (1, 60)
+    for bad in ((0, 60), (61, 60), (-1, 5), (0, 0)):
+        with pytest.raises(ValueError, match="harness_recovery"):
+            CampaignConfig(harness_recovery=bad)
+
+
+def test_a_cross_blocked_by_missing_data_is_recorded_as_structural(
+    env: tuple[Catalog, TrialLedger],
+    panels: tuple[Panel, Panel],
+) -> None:
+    """A cross run that could not start because the OTHER window lacks the family's data is an incomplete test, not
+    a failed one: the summary names the missing data. The cause, the N and the trials are what they were."""
+    from quant_research.search.campaign import classify, negative_report
+    from quant_research.search.campaign_runner import pooled_n, summarize, with_cross
+    from quant_research.search.pipeline import run_family_search
+    from quant_research.strategy.space import space_of
+
+    catalog, ledger = env
+    selection, confirmation = panels
+    result = run_family_search(
+        ledger,
+        "momentum@1h",
+        RandomSearcher(space_of("momentum@1h"), 5),
+        selection=selection,
+        confirmation=confirmation,
+        catalog=catalog,
+        config={"t": 1},
+        s1=S1Config(horizon_bars=24),
+        budget=SearchBudget(s1_count=12, top_k=3, promote_rate=0.0, s3_top=1),
+        seed=5,
+        fold="t:c:0",
+    )
+    summary = summarize(result, min_exposure=0.0)
+    assert summary.s3_trial_id is not None and summary.cross_missing == ()  # precondition: an S3 ran
+    carry = Cell("funding_carry", "1h", 30, "w2")  # the fixture has no funding: the other window lacks the data
+    lacking = missing_data(Cell("funding_carry", "1h", 30, "w1"), selection)
+    assert lacking  # precondition: the branch under test is the one taken
+    state = CampaignState.new("t", [carry])
+    before = _trials(ledger)
+    out = with_cross(
+        summary,
+        result,
+        state,
+        carry,
+        ledger=ledger,
+        catalog=catalog,
+        panels=lambda _cell: (confirmation, selection),
+        seed=5,
+        fold="t:c:0",
+        prior_s3={},
+    )
+    assert out == replace(summary, cross_missing=lacking)  # nothing else moved
+    assert out.cross_sr is None and out.cross_trial_id is None and _trials(ledger) == before  # no cross trial
+    assert classify(out, min_exposure=0.0) == classify(summary, min_exposure=0.0)
+    judged = replace(out, s2_exposed=1, best_sr_net=0.08, best_total_return=0.1, best_cost_fraction=0.02, s3_sr=0.05)
+    assert classify(judged, min_exposure=0.0) == "below_bar"
+    state.record(carry, "below_bar", judged, reward=0.0)
+    state.record(carry, "below_bar", replace(judged, cross_missing=()), reward=0.0)  # no cross for another reason
+    report = negative_report(state)
+    assert report["below_bar_reasons"] == {"no_cross": 2} and report["no_cross_structural"] == 1
+    stored = cast(Mapping[str, object], state.history[0]["summary"])
+    assert stored["cross_missing"] == list(lacking)
+    assert pooled_n(state.history, {}) == 2 + 2  # the two own S3 and the next batch's two: no cross run was judged
+
+
+def test_a_finished_s3_without_a_judged_sr_is_not_in_the_pooled_n() -> None:
+    """The CURRENT rule, pinned (P1a item J; not changed here): the N counts a batch by its judged SR, not by its
+    trial. An S3 that ran (`s3_trial_id`) but has no SR (`s3_sr` None; one batch of c1) is outside the N."""
+    from quant_research.search.campaign_runner import judged_s3_counts, pooled_n, s3_null_threshold
+
+    def entry(sr: float | None) -> dict[str, object]:
+        summary: dict[str, object] = {"s3_trial_id": 7, "s3_sr": sr, "cross_trial_id": 8, "cross_sr": sr}
+        return {"cell": "momentum@1h|top30|w2", "cause": "unstable", "reward": 0.0, "summary": summary}
+
+    unjudged, judged = [entry(None)], [entry(0.01)]
+    assert pooled_n([], {}) == 2  # the next batch's own two
+    assert pooled_n(unjudged, {}) == 2 and pooled_n(judged, {}) == 4
+    assert judged_s3_counts([unjudged]) == {} and judged_s3_counts([judged]) == {"w1": 1, "w2": 1}
+    assert s3_null_threshold(unjudged, "w2", 150) == s3_null_threshold([], "w2", 150) == 0.0
+    assert s3_null_threshold(judged, "w2", 150) > 0.0
+    assert pooled_n(unjudged + judged, {"w1": 3}) == 3 + 2 + 2

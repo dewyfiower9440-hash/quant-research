@@ -43,6 +43,7 @@ CauseCode = Literal[
     "error",
 ]
 BelowBar = Literal["no_cross", "sign_mismatch", "pooled_below", "not_cell_best"]
+BELOW_BAR_REASONS: tuple[BelowBar, ...] = ("no_cross", "sign_mismatch", "pooled_below", "not_cell_best")
 TIMEFRAMES = ("1h", "4h", "1d")
 TOP_MS = (30, 100)
 WINDOWS = ("w2", "w1")
@@ -140,6 +141,9 @@ class BatchSummary:
     f1b_members: int | None = None
     combo_off_share: float | None = None
     diluted: bool = False
+    # P1a (ADR-084 implementation note): the data the OTHER window lacked, which kept the cross run from starting
+    # (a structural no_cross: an incomplete test). A record only: `classify` and `_combined_gap` never read it
+    cross_missing: tuple[str, ...] = ()
 
 
 def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_exposure: applied by the runner
@@ -182,6 +186,21 @@ def _combined_gap(b: BatchSummary) -> BelowBar | None:
 def below_bar_reason(b: BatchSummary) -> BelowBar | None:
     """The sub-reason of a `below_bar` batch; None for any other cause (the 5 % exposure rule is the runner's)."""
     return _combined_gap(b) if classify(b, min_exposure=0.0) == "below_bar" else None
+
+
+def recorded_reason(entry: Mapping[str, object]) -> BelowBar | None:
+    """The sub-reason of a `below_bar` history entry: the stored `below_bar_reason`, or (entries saved before the
+    key existed: c1 / c2 / c3) `below_bar_reason` of the stored summary; None for any other cause."""
+    if entry.get("cause") != "below_bar":
+        return None
+    key = entry.get("below_bar_reason")
+    for known in BELOW_BAR_REASONS:
+        if key == known:
+            return known
+    summary = entry.get("summary")
+    if not isinstance(summary, Mapping):
+        return None
+    return below_bar_reason(summary_from_json(cast(Mapping[str, object], summary)))
 
 
 TRANSITION_CAUSES: tuple[CauseCode, ...] = ("cost_dominated", "sparse", "unstable", "below_bar")
@@ -351,7 +370,11 @@ class CampaignState:
         if key in self.queue:  # the head, or (an area blocked ahead of it, ADR-072) a later queued target: once
             self.queue.remove(key)
         self.pulls[key] = self.pulls.get(key, 0) + 1
-        self.history.append({"cell": key, "cause": cause, "reward": reward, "summary": _summary_json(summary)})
+        entry: dict[str, object] = {"cell": key, "cause": cause, "reward": reward, "summary": _summary_json(summary)}
+        reason = below_bar_reason(summary) if cause == "below_bar" else None
+        if reason is not None:  # the sub-reason beside the cause (a record: nothing decides by it)
+            entry["below_bar_reason"] = reason
+        self.history.append(entry)
         for target in transitions(cell, cause):
             if target.key not in self.retired and target.key not in self.queue:
                 self.queue.append(target.key)
@@ -513,6 +536,8 @@ def _summary_json(s: BatchSummary) -> dict[str, object]:
         out["f1b_members"] = s.f1b_members
         out["combo_off_share"] = s.combo_off_share
         out["diluted"] = s.diluted
+    if s.cross_missing:  # written only when a cross run was blocked by missing data: other files keep their shape
+        out["cross_missing"] = list(s.cross_missing)
     return out
 
 
@@ -540,6 +565,9 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
     missing = raw.get("data_missing", [])
     if not isinstance(missing, list):
         raise ValueError(f"batch summary: data_missing must be a list, got {missing!r}")
+    cross_missing = raw.get("cross_missing", [])
+    if not isinstance(cross_missing, list):
+        raise ValueError(f"batch summary: cross_missing must be a list, got {cross_missing!r}")
     return BatchSummary(
         s1_scored=count("s1_scored"),
         s1_finite=count("s1_finite"),
@@ -575,6 +603,7 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
         f1b_members=trial("f1b_members"),
         combo_off_share=number("combo_off_share"),
         diluted=raw.get("diluted") is True,
+        cross_missing=tuple(str(d) for d in cast(list[object], cross_missing)),
     )
 
 
@@ -626,11 +655,23 @@ def negative_report(state: CampaignState) -> dict[str, object]:
         sr = summary.get("best_sr_net")
         if isinstance(sr, int | float):
             best[str(h["cell"])] = max(best.get(str(h["cell"]), float("-inf")), float(sr))
+    # P1a: the below_bar sub-reasons, and the no_cross batches whose cross run the other window's data blocked
+    reasons: Counter[str] = Counter()
+    structural = 0
+    for h in state.history:
+        reason = recorded_reason(h)
+        if reason is None:
+            continue
+        reasons[reason] += 1
+        summary = cast(Mapping[str, object], h.get("summary", {}))
+        structural += 1 if reason == "no_cross" and summary.get("cross_missing") else 0
     return {
         "run_id": state.run_id,
         "batches": len(state.history),
         "cells_tried": len(state.pulls),
         "causes": dict(causes),
+        "below_bar_reasons": dict(reasons),
+        "no_cross_structural": structural,
         "candidates": list(state.candidates),
         "best_sr_net_by_cell": dict(sorted(best.items(), key=lambda kv: -kv[1])[:20]),
         "next_data": next_data,

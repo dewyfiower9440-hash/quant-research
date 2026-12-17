@@ -60,3 +60,39 @@ def test_the_weekly_review_shows_the_backups_folder(tmp_path: Path, monkeypatch:
     assert int(done.value.code or 0) == 0
     report = next(out.glob("*.md")).read_text(encoding="utf-8")
     assert "## research.db 백업" in report and "파일 1개" in report
+
+
+def test_the_report_and_the_weekly_review_show_no_cross_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1a item E: a below_bar batch shows its sub-reason in the campaign report's cause cell and in the weekly
+    review's cause distribution; an entry saved before the key existed (c1 / c2 / c3) is read from its summary."""
+    from quant_research.search.campaign import BatchSummary, CampaignState, Cell
+
+    no_cross = BatchSummary(30, 20, 5, 3, 0.08, 0.10, 0.02, 0.6, 0.05, ())  # a positive own S3, no cross run
+    mismatch = BatchSummary(30, 20, 5, 3, 0.08, 0.10, 0.02, 0.6, 0.05, (), cross_sr=-0.01, pooled_sr=0.02)
+    cell = Cell("trend", "4h", 100, "w2")
+    state = CampaignState.new("c9", [cell], max_pulls=9)
+    state.record(cell, "below_bar", no_cross, reward=0.0)
+    state.record(cell, "below_bar", no_cross, reward=0.0)
+    state.record(cell, "below_bar", mismatch, reward=0.0)
+    state.record(cell, "no_signal", BatchSummary(30, 0, 0, 0, None, None, None, None, None, ()), reward=0.0)
+    del state.history[0]["below_bar_reason"]  # an entry saved before the key existed
+
+    cause_cell = runpy.run_path(str(TOOL.parent / "run_campaign.py"))["cause_cell"]
+    assert callable(cause_cell)
+    assert [str(cause_cell(h)) for h in state.history] == [
+        "below_bar(no_cross)",
+        "below_bar(no_cross)",
+        "below_bar(sign_mismatch)",
+        "no_signal",
+    ]
+
+    run, out = tmp_path / "run", tmp_path / "out"
+    run.mkdir()
+    out.mkdir()
+    (run / "campaign-c9.json").write_text(json.dumps({"state": state.to_json()}), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", [str(TOOL), "--run", str(run), "--out", str(out), "--direction-share-min", "0.3"])
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(str(TOOL), run_name="__main__")
+    assert int(done.value.code or 0) == 0
+    report = next(out.glob("*.md")).read_text(encoding="utf-8")
+    assert "below_bar(no_cross) 2" in report and "below_bar(sign_mismatch) 1" in report and "no_signal 1" in report

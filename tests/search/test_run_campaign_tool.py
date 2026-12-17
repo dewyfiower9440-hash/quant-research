@@ -293,3 +293,99 @@ def test_the_tool_builds_its_campaign_config_in_one_place() -> None:
         if isinstance(node, ast.Call) and ast.unparse(node.func) == "CampaignConfig"
     ]
     assert owners == ["campaign_config"]
+
+
+# P1a item C (2026-12-17): the harness recovery is part of the campaign identity
+
+# c3's saved settings (state file `campaign-c3.json`, 2026-12-17): no harness_recovery, although every tick ran
+# with `--harness-recovery 2/60`
+C3_SAVED_CONFIG: dict[str, object] = {
+    "seed": 0,
+    "s1_count": 60,
+    "top_k": 5,
+    "promote_rate": 0.05,
+    "s3_top": 1,
+    "s3_random_rate": 0.05,
+    "min_exposure": 0.05,
+    "space_version": 5,
+    "selection_sr": "residual",
+    "n_cap": 957,
+    "family_budget": 1.5,
+    "universe": "v2",
+}
+C3_SAVED_COST: dict[str, object] = {"calibration": "cost-cal-v1:ecb38effb8f1", "s1_calibrated": True}
+C3_FLAGS = ("--space-version", "5", "--universe", "v2", "--n-cap", "957", "--family-budget", "1.5")
+
+
+def _settings(config: Mapping[str, object]) -> dict[str, object]:
+    raw: dict[str, object] = {
+        "grid": [],
+        "grid_mode": "preregistered",
+        "max_pulls": 3,
+        "config": config,
+        "cost": C3_SAVED_COST,
+    }
+    return cast(dict[str, object], json.loads(json.dumps(raw)))  # as a state file gives it back
+
+
+def test_a_run_saved_without_recovery_refuses_a_resume_with_it_and_names_the_reason() -> None:
+    """c3 started before harness_recovery entered the identity and is closed (ADR-082 addendum 4): its registered
+    command no longer resumes it, and the refusal says why and what to do."""
+    saved = _settings(C3_SAVED_CONFIG)
+    assert campaign_config(_args(*C3_FLAGS)).identity() == C3_SAVED_CONFIG  # the saved shape is what the tool built
+    given = _settings(campaign_config(_args(*C3_FLAGS, "--harness-recovery", "2/60")).identity())
+    assert cast(Mapping[str, object], given["config"])["harness_recovery"] == [2, 60]
+    assert resumable(saved, saved, [])
+    assert not resumable(saved, given, [])
+    hint = resume_hint(C3_SAVED_CONFIG, cast(Mapping[str, object], given["config"]))
+    assert hint is not None
+    for part in ("before harness_recovery entered the campaign identity", "c3 is closed", "ADR-082", "new run id"):
+        assert part in hint
+    assert resume_hint(cast(Mapping[str, object], given["config"]), cast(Mapping[str, object], given["config"])) is None
+
+
+def test_the_refused_resume_exits_1_before_the_lock_and_prints_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The resume refusal keeps its exit code (1) and happens before the research lock and any database."""
+    from quant_research.search.campaign import CampaignState, Cell
+
+    flags = ["--space-version", "5", "--n-cap", "957", "--family-budget", "1.5"]
+    state = CampaignState.new("t", [Cell("momentum", "1d", 100, "w2")])
+    state.settings = {
+        "grid": [],
+        "grid_mode": "preregistered",
+        "max_pulls": 3,
+        "config": campaign_config(_args(*flags)).identity(),
+    }
+    (tmp_path / "run").mkdir()
+    saved = json.dumps({"state": state.to_json(), "bandit": {}})
+    (tmp_path / "run" / "campaign-t.json").write_bytes(saved.encode("utf-8"))
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+    tool = str(Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py")
+    monkeypatch.setattr("sys.argv", [tool, "--run-id", "t", *flags, "--harness-recovery", "2/60"])
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(tool, run_name="__main__")
+    assert done.value.code == 1
+    refusal = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert refusal["refused"] == "resume with other settings"
+    assert "before harness_recovery entered the campaign identity" in refusal["hint"]
+    assert refusal["given"]["config"]["harness_recovery"] == [2, 60]
+    assert "harness_recovery" not in refusal["saved"]["config"]
+    assert (tmp_path / "run" / "campaign-t.json").read_bytes() == saved.encode("utf-8")  # the state is untouched
+    assert not (tmp_path / "run" / "research.lock").exists() and not (tmp_path / "meta" / "research.db").exists()
+
+
+def test_a_resume_with_another_recovery_is_refused() -> None:
+    """The Gotcha of 2026-12-12 closed: a run registered with a recovery resumes only with that recovery."""
+    with_2 = _settings(campaign_config(_args(*C3_FLAGS, "--harness-recovery", "2/60")).identity())
+    with_3 = _settings(campaign_config(_args(*C3_FLAGS, "--harness-recovery", "3/60")).identity())
+    without = _settings(campaign_config(_args(*C3_FLAGS)).identity())
+    assert resumable(with_2, with_2, [])
+    assert not resumable(with_2, with_3, [])
+    assert not resumable(with_2, without, [])  # nor without one
+    config_2, config_3 = (cast(Mapping[str, object], s["config"]) for s in (with_2, with_3))
+    assert resume_hint(config_2, config_3) is None  # the saved and the given settings say what differs
+    with pytest.raises(ValueError, match="harness-recovery"):
+        campaign_config(_args(*C3_FLAGS, "--harness-recovery", "61/60"))
+    assert campaign_config(_args(*C3_FLAGS, "--harness-recovery", "2/60")).harness_recovery == (2, 60)
