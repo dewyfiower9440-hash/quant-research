@@ -160,6 +160,19 @@ class BatchSummary:
     # the S1 / S2 counts are 0 and the best-S2 fields None, except `best_gross_exposure`, which is the own S3's
     # mean gross exposure (ADR-042's 5 % precondition is judged on it)
     prefixed: bool = False
+    # ADR-085 A3 (`CampaignConfig.model_choice_n` "candidates"; 0 everywhere else): the points of a ridge cell's
+    # batch that were compared at S2 (two or more: a hyperparameter was chosen on the selection window). It is
+    # added to the N of the batch's own bars and, through the history, of every later one (`choice_count`)
+    choice_n: int = 0
+
+
+def choice_count(summary: Mapping[str, object]) -> int:
+    """The `choice_n` of a stored batch summary (boundary: a state file): 0 when absent, the files of before.
+    ValueError for anything that is not a count: read as 0 it would silently lower the null N."""
+    v = summary.get("choice_n", 0)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise ValueError(f"batch summary: choice_n must be an integer >= 0, got {v!r}")
+    return v
 
 
 def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_exposure: applied by the runner
@@ -569,6 +582,8 @@ def _summary_json(s: BatchSummary) -> dict[str, object]:
         out["cross_missing"] = list(s.cross_missing)
     if s.prefixed:  # batches of a pre-fixed bundle only (ADR-085 A2): other files keep their shape
         out["prefixed"] = True
+    if s.choice_n > 0:  # ADR-085 A3, a ridge batch under the candidates rule only: other files keep their shape
+        out["choice_n"] = s.choice_n
     return out
 
 
@@ -636,6 +651,7 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
         diluted=raw.get("diluted") is True,
         cross_missing=tuple(str(d) for d in cast(list[object], cross_missing)),
         prefixed=raw.get("prefixed") is True,
+        choice_n=choice_count(raw),
     )
 
 

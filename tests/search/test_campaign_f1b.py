@@ -115,6 +115,25 @@ def test_an_f1b_batch_combines_the_cells_grid_and_adds_two_to_n(
     assert CELL.key in state.retired
 
 
+def test_an_f1b_batch_has_no_choice_count_under_the_candidates_rule(
+    env: tuple[Catalog, TrialLedger],
+    daily: tuple[Panel, Panel],
+) -> None:
+    """ADR-085 A3: `model_choice_n="candidates"` counts the ridge cell's compared points only. An F1b batch (24
+    grid points at S2) keeps its N: the judged S3 runs."""
+    catalog, ledger = env
+    state = CampaignState.new("f1b-t", [CELL, OTHER])
+    config = replace(_config(), model_choice_n="candidates")
+    cause, summary, reward = run_batch(
+        state, CELL, ledger=ledger, catalog=catalog, panels=lambda _c: daily, config=config, prior_s3={}
+    )
+    assert summary.f1b_members is not None and summary.s2_done == 24  # precondition: an F1b batch over the grid
+    assert summary.choice_n == 0
+    state.record(CELL, cause, summary, reward=reward)
+    assert "choice_n" not in cast(Mapping[str, object], state.history[0]["summary"])
+    assert pooled_n(state.history, {}) - 2 == (summary.s3_sr is not None) + (summary.cross_sr is not None)
+
+
 def test_f1b_needs_the_v5_spaces() -> None:
     for version in (2, 3, 4):
         with pytest.raises(ValueError, match="space_version 5"):

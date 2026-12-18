@@ -16,6 +16,9 @@ grid (still reopening). `--space-version 2` (default, campaign c1): the v2 space
 `--cross-span confirmation|evaluation` (ADR-085 C1, default confirmation; not registered for any run): the cross S3
 on the other window's confirmation split or on its whole evaluation span; the report's pooled days are then per
 cell window. A state file never resumes under the other span.
+`--ridge-alphas`, `--model-terms`, `--model-choice-n s3|candidates` (ADR-085 A3, not registered for any run): the
+ridge cell's alphas and features, and whether the points a ridge batch compared count into N; each is part of the
+campaign identity when set.
 Panels come from the panel store (B3), built on first use and reused (one panel
 in memory at a time). State + bandit are saved after every batch and round to qr-data/run/campaign-<run>.json, so
 a rerun with the same --run-id resumes where it stopped (the replayed batch reuses its trials). The S3 null N
@@ -158,11 +161,34 @@ def pooled_days_by_window(cross_span: str, space_version: int) -> dict[str, int]
     return {w: confirmation[w] + sum(d for other, d in cross.items() if other != w) for w in sorted(WINDOWS)}
 
 
+def ridge_choice(config: Any) -> int:
+    """ADR-085 A3: how many compared points a ridge batch of this campaign adds to its own N at most (one per
+    alpha under `--model-choice-n candidates` with two or more alphas); 0 = the rule adds nothing, and the
+    reports say nothing about it."""
+    counted = config.model_choice_n == "candidates" and len(config.ridge_alphas) >= 2
+    return len(config.ridge_alphas) if counted else 0
+
+
+def choice_note(k: int) -> str:
+    """The report line of the candidates rule (shown only when a ridge batch can add points, `ridge_choice`)."""
+    return (
+        f"- 후보 규칙(model_choice_n=candidates): 이 N에는 기록된 ridge 배치가 S2에서 겨룬 점의 수가 들어 있고, "
+        f"ridge 배치는 자기가 겨룬 점의 수(최대 {k})만큼 더 높은 N에서 판정한다"
+    )
+
+
 def bar_report(
-    history: Sequence[Mapping[str, object]], prior_s3: Mapping[str, int], days_by: Mapping[str, int], stage1_rule: str
+    history: Sequence[Mapping[str, object]],
+    prior_s3: Mapping[str, int],
+    days_by: Mapping[str, int],
+    stage1_rule: str,
+    *,
+    ridge_choice: int = 0,
 ) -> dict[str, object]:
     """design v2.3 section 3: the pooled bar and its power at this tick's N (a report; the bar is unchanged). One
-    bar when every cell pools the same days (the default span); otherwise one per cell window (ADR-085 C1)."""
+    bar when every cell pools the same days (the default span); otherwise one per cell window (ADR-085 C1).
+    `ridge_choice` > 0 (ADR-085 A3, the candidates rule): a `choice_note` says what the N holds and that a ridge
+    batch is judged that many points higher at most; 0 leaves the report as it was."""
     from quant_research.search.campaign_runner import pooled_power
 
     out: dict[str, object] = {}
@@ -180,24 +206,36 @@ def bar_report(
         tail = {"by_cell_window": by}
     if stage1_rule != "r0":  # the report's bar is R0's raw-N bar, not the stage-1 rule's (no verdict)
         out["bar_note"] = f"R0 raw-N bar; the stage-1 rule {stage1_rule} uses its own bar"
+    if ridge_choice > 0:
+        out["choice_note"] = (
+            "model_choice_n=candidates: pooled_n includes the points recorded ridge batches compared at S2; a "
+            f"ridge batch is judged at up to {ridge_choice} more (its own compared points)"
+        )
     return out | tail
 
 
 def power_lines(
-    history: Sequence[Mapping[str, object]], prior_s3: Mapping[str, int], days_by: Mapping[str, int]
+    history: Sequence[Mapping[str, object]],
+    prior_s3: Mapping[str, int],
+    days_by: Mapping[str, int],
+    *,
+    ridge_choice: int = 0,
 ) -> list[str]:
     """The report's section on the next batch's pooled bar and power: one table when every cell pools the same
-    days, one per cell window when they differ (ADR-085 C1: the cross S3 on the other window's evaluation span)."""
+    days, one per cell window when they differ (ADR-085 C1: the cross S3 on the other window's evaluation span).
+    `ridge_choice` > 0 (ADR-085 A3): one more line under the N line (`choice_note`); 0 = the section of before."""
     from quant_research.search.campaign_runner import pooled_power
 
     head = ["## 다음 배치의 결합 기준과 검정력 (보고용, 기준선은 바꾸지 않는다)", ""]
     table = ["| 참 연 SR | 통과 확률(iid 근사) |", "|---|---|"]
+    note = [choice_note(ridge_choice)] if ridge_choice > 0 else []
     if len(set(days_by.values())) == 1:
         days = next(iter(days_by.values()))
         n, bar, power = pooled_power(history, prior_s3, days)
         return [
             *head,
             f"- 누적 N(두 확인 구간, 다음 배치의 2건 포함): {n}",
+            *note,
             f"- 결합 확인 구간: {days}일, 기준: 연 SR {bar:.2f}",
             "",
             *table,
@@ -207,7 +245,7 @@ def power_lines(
     for i, (w, days) in enumerate(days_by.items()):
         n, bar, power = pooled_power(history, prior_s3, days)
         if i == 0:
-            lines += [f"- 누적 N(자기 확인 구간과 교차 구간, 다음 배치의 2건 포함): {n}", ""]
+            lines += [f"- 누적 N(자기 확인 구간과 교차 구간, 다음 배치의 2건 포함): {n}", *note, ""]
         lines += [
             f"- {w} 셀(자기 확인 구간 + 다른 창의 평가 구간 전체): {days}일, 기준: 연 SR {bar:.2f}",
             "",
@@ -235,12 +273,39 @@ def round_groups(families: Sequence[str], space_version: int) -> list[list[Any]]
     return preregistered_groups_v3(families) if space_version >= 3 else preregistered_groups(families)
 
 
+def parse_alphas(raw: str | None) -> tuple[float, ...] | None:
+    """`--ridge-alphas 1,10,100` (ADR-085 A3) as numbers in the order given; None when the option is absent (the
+    config's default). ValueError for an empty list or a part that is no number; the config checks the values."""
+    if raw is None:
+        return None
+    parts = [p.strip() for p in raw.split(",")]
+    try:
+        if not all(parts):
+            raise ValueError("an empty part")
+        return tuple(float(p) for p in parts)
+    except ValueError as e:
+        raise ValueError(f"--ridge-alphas must be a comma list of numbers such as 1,10,100, got {raw!r}") from e
+
+
+def parse_terms(raw: str | None) -> tuple[str, ...] | None:
+    """`--model-terms momentum,ret1` (ADR-085 A3) as names; None when the option is absent (all 13 terms).
+    ValueError for an empty list; the config checks the names."""
+    if raw is None:
+        return None
+    parts = tuple(p.strip() for p in raw.split(","))
+    if not all(parts):
+        raise ValueError(f"--model-terms must be a comma list of term names such as momentum,ret1, got {raw!r}")
+    return parts
+
+
 def campaign_config(a: argparse.Namespace) -> Any:
     """The one place the tool builds its `CampaignConfig`. The selection SR defaults to residual (ADR-078, the c3
     default); F1b takes only the raw selection (ADR-079), so with `--selection-rule f1b` the selection SR must be
     named: the residual default is never turned into raw silently. ValueError on a refused combination."""
     from quant_research.search.campaign_runner import CampaignConfig
 
+    alphas, terms = parse_alphas(a.ridge_alphas), parse_terms(a.model_terms)
+    ridge: dict[str, Any] = {} if alphas is None else {"ridge_alphas": alphas}  # absent: the config's default
     selection_sr = a.selection_sr
     if selection_sr is None:
         if a.selection_rule == "f1b":
@@ -263,6 +328,9 @@ def campaign_config(a: argparse.Namespace) -> Any:
         universe=a.universe,
         harness_recovery=parse_recovery(a.harness_recovery),
         cross_span=a.cross_span,
+        model_choice_n=a.model_choice_n,
+        model_terms=terms,
+        **ridge,
     )
 
 
@@ -388,6 +456,26 @@ def build_parser() -> argparse.ArgumentParser:
         default="confirmation",
         help="ADR-085 C1: the cross S3 on the other window's confirmation split (default) or its whole evaluation "
         "span (selection start to window end; a new run id)",
+    )
+    # ADR-085 A3 (powerplan P4a): the ridge cell's settings. Absent = every campaign before (the three alphas of
+    # ADR-054, all 13 terms, N from the judged S3 runs); not registered for any run yet
+    ap.add_argument(
+        "--ridge-alphas",
+        default=None,
+        help="ADR-085 A3: the alphas whose points compete in a ridge batch, a comma list (default 1,10,100); one "
+        "alpha is one test",
+    )
+    ap.add_argument(
+        "--model-choice-n",
+        choices=("s3", "candidates"),
+        default="s3",
+        help="ADR-085 A3: s3 (default) counts the judged S3 runs; candidates also adds the points a ridge batch "
+        "compared at S2 (two or more) to N",
+    )
+    ap.add_argument(
+        "--model-terms",
+        default=None,
+        help="ADR-085 A3: the ridge cell's features, a comma list of its registered terms (default: all 13)",
     )
     return ap
 
@@ -676,7 +764,8 @@ def main() -> int:
         # design v2.3 section 3: the pooled bar and its power at this tick's N (a report; the bar is unchanged).
         # ADR-085 C1: on the evaluation span a cell's pooled days depend on its window, so the report is per window
         days_by = pooled_days_by_window(config.cross_span, a.space_version)
-        print(json.dumps(bar_report(state.history, prior_s3, days_by, config.stage1_rule)))
+        bars = bar_report(state.history, prior_s3, days_by, config.stage1_rule, ridge_choice=ridge_choice(config))
+        print(json.dumps(bars))
 
         outcome = run_campaign(
             state,
@@ -782,7 +871,7 @@ def main() -> int:
         "|---|---|",
         *(f"| {k} | {md(json.dumps(v, ensure_ascii=False))} |" for k, v in report.items()),
         "",
-        *power_lines(state.history, prior_s3, days_by),
+        *power_lines(state.history, prior_s3, days_by, ridge_choice=ridge_choice(config)),
         "",
         "## 배치",
         "",

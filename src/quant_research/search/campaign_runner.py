@@ -49,6 +49,7 @@ from quant_research.search.campaign import (
     CampaignState,
     CauseCode,
     Cell,
+    choice_count,
     classify,
     is_prefixed,
     next_round,
@@ -56,7 +57,7 @@ from quant_research.search.campaign import (
 from quant_research.search.cost_model import spec_ops
 from quant_research.search.f1b import F1bPick, run_f1b_search, summarize_f1b
 from quant_research.search.f1b import applies as f1b_applies
-from quant_research.search.model_cells import model_points
+from quant_research.search.model_cells import RIDGE_ALPHAS, check_terms, model_points
 from quant_research.search.multiplicity import expected_max_sr, s3_power_table
 from quant_research.search.optimizers import FixedSearcher, RandomSearcher, Searcher
 from quant_research.search.pipeline import (
@@ -119,6 +120,10 @@ UniverseVersion = Literal["v1", "v2"]  # c3reg: rule pit_top100.v1 / .v2 (`catal
 # (ADR-049 decision 3, every campaign before); "evaluation" = the other window's whole evaluation span
 # (`evaluation_span`: selection start to window end). Selection, the own S3, the pooling and the N are the same
 CrossSpan = Literal["confirmation", "evaluation"]
+# ADR-085 A3: what a ridge batch adds to N. "s3" = its judged S3 runs (every campaign before); "candidates" = also
+# the number of points compared at S2 when there were two or more (a hyperparameter chosen on the selection window)
+ModelChoiceN = Literal["s3", "candidates"]
+RIDGE_SPACE_FAMILY = "ridge"  # the model family the A3 settings belong to
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,8 +176,41 @@ class CampaignConfig:
     # is left out of `identity()` (every campaign before resumes); otherwise the sorted ids are part of it. Whether
     # an id is registered is checked where the registry is known (`run_campaign` / `run_batch`, before any batch)
     prefixed: tuple[str, ...] = ()
+    # ADR-085 A3: the ridge cell's settings (the combination cell reads none of them). Each default is left out of
+    # `identity()` (every campaign before resumes); another value is part of it.
+    # the alphas whose points compete in a ridge batch, in this order (ADR-054's three); one alpha = one test
+    ridge_alphas: tuple[float, ...] = RIDGE_ALPHAS
+    # "s3": N counts the judged S3 runs (every campaign before). "candidates": a ridge batch in which two or more
+    # points were compared at S2 also adds that number of points (`BatchSummary.choice_n`), to its own bars and
+    # to every later one
+    model_choice_n: ModelChoiceN = "s3"
+    # the features of the ridge fit, a subset of its 13 registered terms (`templates.model_term_names("ridge")`);
+    # None = all 13 and the specs of before. The left-out terms get weight 0 and are not in the spec
+    model_terms: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
+        given = cast(object, self.ridge_alphas)  # boundary: a list read back from JSON or a caller's literal
+        if not isinstance(given, list | tuple):
+            raise ValueError(f"ridge_alphas: a tuple of numbers, got {given!r}")
+        parts = cast(Sequence[object], given)
+        if any(isinstance(a, bool) or not isinstance(a, int | float) for a in parts):
+            raise ValueError(f"ridge_alphas: every alpha must be a number, got {list(parts)}")
+        alphas = tuple(float(cast(float, a)) for a in parts)
+        object.__setattr__(self, "ridge_alphas", alphas)  # one form whatever was given: a tuple of floats
+        if not alphas or not all(math.isfinite(a) and a > 0.0 for a in alphas):
+            raise ValueError(f"ridge_alphas: one or more alphas, each finite and > 0, got {list(alphas)}")
+        if len({f"{a:g}" for a in alphas}) != len(alphas):
+            # `model_cells.ridge_points` records each alpha's weights under f"{alpha:g}": two that print alike
+            # (equal ones among them) would share one record
+            raise ValueError(f"ridge_alphas: every alpha must print differently under ':g', got {list(alphas)}")
+        if self.model_choice_n not in ("s3", "candidates"):
+            raise ValueError(f"model_choice_n must be 's3' or 'candidates', got {self.model_choice_n!r}")
+        if self.model_choice_n == "candidates" and self.n_rule == "cell":
+            raise ValueError(
+                "model_choice_n 'candidates' adds to the raw N (n_rule 'raw'), not to the cell rule's pairs"
+            )
+        if self.model_terms is not None:
+            check_terms(RIDGE_SPACE_FAMILY, self.model_terms, what="model_terms")
         if bad := [i for i in self.prefixed if not BUNDLE_ID.fullmatch(i)]:
             raise ValueError(f"prefixed: bundle ids must match {BUNDLE_ID.pattern}, got {bad}")
         if len(set(self.prefixed)) != len(self.prefixed) or len(self.prefixed) > MAX_BUNDLES:
@@ -247,6 +285,16 @@ class CampaignConfig:
             out.pop("prefixed")
         else:  # the set of bundles, as a JSON list (the order they are named in is not a setting)
             out["prefixed"] = sorted(self.prefixed)
+        if self.ridge_alphas == RIDGE_ALPHAS:
+            out.pop("ridge_alphas")
+        else:  # a JSON list, in the order given (the order of the points)
+            out["ridge_alphas"] = list(self.ridge_alphas)
+        if self.model_choice_n == "s3":
+            out.pop("model_choice_n")
+        if self.model_terms is None:
+            out.pop("model_terms")
+        else:  # the set of features in their registered order (the order they are named in is not a setting)
+            out["model_terms"] = list(check_terms(RIDGE_SPACE_FAMILY, self.model_terms, what="model_terms"))
         return out
 
 
@@ -394,7 +442,9 @@ def summarize(
 def _judged(history: Sequence[Mapping[str, object]], window: str) -> int:
     """S3 runs judged on this window's confirmation split: a cell's own S3 in this window, plus the cross S3 of a
     cell of the other window (ADR-049 decision 3 runs it on this split; under ADR-085 C1 on this window's whole
-    evaluation span, counted the same: one judged S3)."""
+    evaluation span, counted the same: one judged S3). ADR-085 A3: plus the `choice_n` of this window's cells (the
+    points a ridge batch compared on this window's selection, under `model_choice_n` "candidates"), whatever
+    the batch went on to judge; 0 in every file of before."""
     n = 0
     for h in history:
         summary = h.get("summary")
@@ -403,6 +453,8 @@ def _judged(history: Sequence[Mapping[str, object]], window: str) -> int:
         s = cast(Mapping[str, object], summary)
         mine = str(h.get("cell", "")).endswith(f"|{window}")
         n += (s.get("s3_sr") is not None) if mine else (s.get("cross_sr") is not None)
+        if mine:
+            n += choice_count(s)
     return n
 
 
@@ -427,23 +479,30 @@ def judged_s3_counts(histories: Sequence[Sequence[Mapping[str, object]]]) -> dic
 
 
 def s3_null_threshold(
-    history: Sequence[Mapping[str, object]], window: str, confirmation_days: int, *, prior: int = 0
+    history: Sequence[Mapping[str, object]], window: str, confirmation_days: int, *, prior: int = 0, choice_n: int = 0
 ) -> float:
     """Expected max daily SR under the null of the S3 runs judged on this window's confirmation split so far, this
-    one included (N = earlier judged S3, `prior` ones of earlier campaigns among them, + 1; variance ~ 1 / days)."""
-    return expected_max_sr(prior + _judged(history, window) + 1, 1.0 / max(confirmation_days, 1))
+    one included (N = earlier judged S3, `prior` ones of earlier campaigns among them, + 1; variance ~ 1 / days).
+    `choice_n` (ADR-085 A3): the points THIS batch compared, counted with its own trial."""
+    return expected_max_sr(prior + _judged(history, window) + 1 + choice_n, 1.0 / max(confirmation_days, 1))
 
 
-def pooled_null_threshold(history: Sequence[Mapping[str, object]], prior: Mapping[str, int], days: int) -> float:
+def pooled_null_threshold(
+    history: Sequence[Mapping[str, object]], prior: Mapping[str, int], days: int, *, choice_n: int = 0
+) -> float:
     """ADR-049 decision 3: expected max daily SR under the null of every S3 judged on the two confirmation splits
-    (earlier campaigns included) plus this batch's two (own + cross); variance ~ 1 / pooled days."""
-    return expected_max_sr(pooled_n(history, prior), 1.0 / max(days, 1))
+    (earlier campaigns included) plus this batch's two (own + cross) and (ADR-085 A3) the `choice_n` points it
+    compared; variance ~ 1 / pooled days."""
+    return expected_max_sr(pooled_n(history, prior, choice_n=choice_n), 1.0 / max(days, 1))
 
 
-def stage1_bars(history: Sequence[Mapping[str, object]], prior: Mapping[str, int], days: int) -> dict[str, float]:
-    """T1-1: the pooled bar of every stage-1 rule for the next batch (R0 = `pooled_null_threshold`)."""
+def stage1_bars(
+    history: Sequence[Mapping[str, object]], prior: Mapping[str, int], days: int, *, choice_n: int = 0
+) -> dict[str, float]:
+    """T1-1: the pooled bar of every stage-1 rule for the next batch (R0 = `pooled_null_threshold`). `choice_n`
+    (ADR-085 A3) enters R0's N; the fixed-N rules R1 / R2 have no N to add to."""
     var = 1.0 / max(days, 1)
-    bars = {"r0": pooled_null_threshold(history, prior, days)}
+    bars = {"r0": pooled_null_threshold(history, prior, days, choice_n=choice_n)}
     bars.update({rule: expected_max_sr(n, var) for rule, n in STAGE1_FIXED_N.items()})
     return bars
 
@@ -451,10 +510,21 @@ def stage1_bars(history: Sequence[Mapping[str, object]], prior: Mapping[str, int
 PRECHECK_PRIOR = "precheck"  # ADR-073 decision 3: the key of the T5 pre-check trials in a `prior` mapping
 
 
-def pooled_n(history: Sequence[Mapping[str, object]], prior: Mapping[str, int]) -> int:
-    """The N of the pooled bar for the next batch: every S3 judged on the two splits so far, plus its two, plus
-    (ADR-073 decision 3) the trials of the T5 pre-checks that ran, when `prior` carries them."""
-    return sum(prior.get(w, 0) + _judged(history, w) for w in WINDOWS) + 2 + prior.get(PRECHECK_PRIOR, 0)
+def pooled_n(history: Sequence[Mapping[str, object]], prior: Mapping[str, int], *, choice_n: int = 0) -> int:
+    """The N of the pooled bar for the next batch: every S3 judged on the two splits so far (with the compared
+    points of earlier ridge batches, `_judged`), plus its two, plus (ADR-073 decision 3) the trials of the T5
+    pre-checks that ran, when `prior` carries them. `choice_n` (ADR-085 A3): the points the batch being judged
+    compared itself, in its own N like its own two trials."""
+    base = sum(prior.get(w, 0) + _judged(history, w) for w in WINDOWS) + 2 + prior.get(PRECHECK_PRIOR, 0)
+    return base + choice_n
+
+
+def own_choice_bound(cell: Cell, config: CampaignConfig) -> int:
+    """ADR-085 A3: the most points a batch of `cell` can add to its own N as compared points: one per alpha for
+    a ridge cell under `model_choice_n` "candidates" with two or more alphas, else 0. An upper bound (equal
+    points are drawn once and a point may fail S2), used where the batch has not run yet (the n_cap check)."""
+    counted = cell.family == RIDGE_SPACE_FAMILY and config.model_choice_n == "candidates"
+    return len(config.ridge_alphas) if counted and len(config.ridge_alphas) >= 2 else 0
 
 
 MODEL_AREA = "models"
@@ -862,7 +932,8 @@ def run_batch(
         # ADR-053: the weights are estimated on the fit part of selection and the points compete on the validation
         # part, which the weights never saw; nothing is searched, so every point goes to S2
         fit, selection = split_for_reward(selection, MODEL_VALIDATION_SHARE)
-        points, fitted = model_points(space_of(name), fit)
+        # ADR-085 A3: the ridge cell's alphas and feature subset are the campaign's (the combination reads neither)
+        points, fitted = model_points(space_of(name), fit, ridge_alphas=config.ridge_alphas, terms=config.model_terms)
         del fit
         batch_config["model"] = fitted
         if not points:  # nothing could be estimated (no positive IC and no rows): nothing to evaluate
@@ -940,6 +1011,12 @@ def run_batch(
         summary = summarize(
             result, min_exposure=config.min_exposure, s3_threshold=threshold, sr_metric=SR_METRIC[config.selection_sr]
         )
+        compared = summary.s2_done  # the points with an S2 result: the stage where the batch's best is chosen
+        if cell.family == RIDGE_SPACE_FAMILY and config.model_choice_n == "candidates" and compared >= 2:
+            # ADR-085 A3: a hyperparameter chosen on the selection window. Every compared point enters N: the
+            # batch's own bars (here and in `with_cross`) and, through the history, every later one
+            counted = s3_null_threshold(state.history, cell.window, _days(confirmation), prior=prior, choice_n=compared)
+            summary = replace(summary, choice_n=compared, s3_threshold=counted)
     if config.n_rule == "cell" and summary.s3_sr is not None:
         # ADR-058 re-examination, decision 3: every judged batch says how often its cell group was judged, also
         # one that never reaches the cross step (the bars are set there)
@@ -1204,13 +1281,14 @@ def with_cross(
     )
     if x is None:
         return summary
-    bars = stage1_bars(state.history, prior_s3, x.days)
+    # ADR-085 A3: the points this batch compared are in the N of its own bar, like its own two trials
+    bars = stage1_bars(state.history, prior_s3, x.days, choice_n=summary.choice_n)
     bar = bars["r0"]
     if stage1_rule != "r0" and bars[stage1_rule] > bar:  # review of T1-1: a cumulative N below the fixed N
         log.warning(
             "campaign.stage1_rule_stricter_than_r0",
             rule=stage1_rule,
-            n_r0=pooled_n(state.history, prior_s3),
+            n_r0=pooled_n(state.history, prior_s3, choice_n=summary.choice_n),
             fixed_n=STAGE1_FIXED_N[stage1_rule],
         )
     residual = selection_sr == "residual"
@@ -1292,6 +1370,13 @@ def run_campaign(
         cell = state.next_cell(
             bandit, seed=config.seed, seq=len(state.history), first_pull_all=config.first_pull_all, blocked=blocked
         )
+        if cell is not None and config.n_cap is not None and (k := own_choice_bound(cell, config)):
+            # ADR-085 A3 with ADR-072 decision 1: this batch would be judged at N + its compared points (at most
+            # one per alpha), so the cap must hold for that N too. Not started: nothing recorded, no trial
+            n_own = pooled_n(state.history, prior_s3 or {}, choice_n=k)
+            if n_own > config.n_cap:
+                why = f"the next batch ({cell.key}) compares up to {k} points: its pooled N {n_own} passes the cap"
+                return CampaignOutcome("n_cap", ran, f"{why} {config.n_cap}")
         if cell is None and blocked and any(k in blocked for k in state.eligible()):
             # every cell left belongs to an area at its budget (ADR-072 decision 2): no new round, a human reviews
             return CampaignOutcome("exhausted", ran, "every eligible area has spent its budget (ADR-072)")

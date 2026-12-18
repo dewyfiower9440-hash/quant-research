@@ -478,3 +478,82 @@ def test_the_tool_hands_the_campaign_a_cross_provider() -> None:
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "run_campaign"]
     assert len(calls) == 1 and any(k.arg == "cross_panels" for k in calls[0].keywords)
     assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "evaluation_span" for n in ast.walk(tree))
+
+
+# powerplan P4a (2026-12-18), ADR-085 A3: `--ridge-alphas`, `--model-choice-n`, `--model-terms`
+
+
+def test_the_ridge_settings_reach_the_config_and_a_default_run_keeps_its_identity() -> None:
+    plain = campaign_config(_args(*C3_FLAGS))
+    assert (plain.ridge_alphas, plain.model_choice_n, plain.model_terms) == ((1.0, 10.0, 100.0), "s3", None)
+    assert plain.identity() == C3_SAVED_CONFIG  # c3's saved shape, unchanged
+    one = campaign_config(_args(*C3_FLAGS, "--ridge-alphas", "10"))
+    assert one.ridge_alphas == (10.0,) and one.identity() == C3_SAVED_CONFIG | {"ridge_alphas": [10.0]}
+    three = campaign_config(_args(*C3_FLAGS, "--ridge-alphas", "1, 10,100"))
+    assert three.ridge_alphas == (1.0, 10.0, 100.0) and three.identity() == C3_SAVED_CONFIG  # the default, named
+    counted = campaign_config(_args(*C3_FLAGS, "--model-choice-n", "candidates"))
+    assert counted.model_choice_n == "candidates"
+    assert counted.identity() == C3_SAVED_CONFIG | {"model_choice_n": "candidates"}
+    terms = campaign_config(_args(*C3_FLAGS, "--model-terms", "ret1,momentum"))
+    assert terms.model_terms == ("ret1", "momentum")
+    assert terms.identity() == C3_SAVED_CONFIG | {"model_terms": ["momentum", "ret1"]}
+    with pytest.raises(SystemExit) as stop:
+        _args("--model-choice-n", "points")
+    assert stop.value.code == 2
+    for flags, message in (
+        (("--ridge-alphas", "1,x"), "ridge-alphas"),
+        (("--ridge-alphas", ""), "ridge-alphas"),
+        (("--ridge-alphas", "1,1"), "ridge_alphas"),
+        (("--ridge-alphas", "0"), "ridge_alphas"),
+        (("--model-terms", "momentum,sentiment"), "model_terms"),
+        (("--model-terms", ""), "model-terms"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            campaign_config(_args(*C3_FLAGS, *flags))
+    text = build_parser().format_help()
+    for option in ("--ridge-alphas", "--model-choice-n", "--model-terms"):
+        assert option in text
+
+
+def test_the_power_report_says_what_the_candidates_rule_adds_to_n() -> None:
+    """Under `--model-choice-n candidates` the report's N line is followed by what that N holds and how much
+    higher a ridge batch is judged; without the rule (or with one alpha) the report is what it was."""
+    bar_report = cast(Callable[..., dict[str, Any]], TOOL["bar_report"])
+    power_lines = cast(Callable[..., list[str]], TOOL["power_lines"])
+    ridge_choice = cast(Callable[[Any], int], TOOL["ridge_choice"])
+    prior = {"w1": 200, "w2": 266}
+    for days_by in ({"w1": 456, "w2": 456}, {"w1": 793, "w2": 1155}):
+        plain = power_lines([], prior, days_by)
+        assert power_lines([], prior, days_by, ridge_choice=0) == plain
+        noted = power_lines([], prior, days_by, ridge_choice=3)
+        extra = [line for line in noted if line not in plain]
+        assert len(extra) == 1 and "candidates" in extra[0] and "3" in extra[0] and "ridge" in extra[0]
+        assert [line for line in noted if line != extra[0]] == plain
+        assert noted.index(extra[0]) == 3  # right under the N line
+        report = bar_report([], prior, days_by, "r0")
+        assert bar_report([], prior, days_by, "r0", ridge_choice=0) == report and "choice_note" not in report
+        with_note = bar_report([], prior, days_by, "r0", ridge_choice=3)
+        assert {k: v for k, v in with_note.items() if k != "choice_note"} == report
+        assert "candidates" in with_note["choice_note"] and "3" in with_note["choice_note"]
+    assert ridge_choice(campaign_config(_args(*C3_FLAGS))) == 0
+    assert ridge_choice(campaign_config(_args(*C3_FLAGS, "--model-choice-n", "candidates"))) == 3
+    single = _args(*C3_FLAGS, "--model-choice-n", "candidates", "--ridge-alphas", "10")
+    assert ridge_choice(campaign_config(single)) == 0
+    assert ridge_choice(campaign_config(_args(*C3_FLAGS, "--ridge-alphas", "1,10"))) == 0
+
+
+def test_a_resume_with_another_ridge_setting_is_refused() -> None:
+    """Each of the three defines what a ridge batch draws or how it is counted: a run saved without them (every
+    campaign before) resumes only without them, and a run saved with a value only with that value."""
+    plain = _settings(campaign_config(_args(*C3_FLAGS)).identity())
+    assert resumable(plain, plain, [])
+    for flags, other in (
+        (("--ridge-alphas", "10"), ("--ridge-alphas", "100")),
+        (("--model-choice-n", "candidates"), ("--ridge-alphas", "10")),
+        (("--model-terms", "momentum,ret1"), ("--model-terms", "momentum,ret5")),
+    ):
+        changed = _settings(campaign_config(_args(*C3_FLAGS, *flags)).identity())
+        another = _settings(campaign_config(_args(*C3_FLAGS, *other)).identity())
+        assert resumable(changed, changed, [])
+        assert not resumable(plain, changed, []) and not resumable(changed, plain, [])
+        assert not resumable(changed, another, [])

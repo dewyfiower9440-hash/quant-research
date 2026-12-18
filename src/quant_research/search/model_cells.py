@@ -24,7 +24,7 @@ from quant_research.strategy.compile import evaluate, order
 from quant_research.strategy.s0 import tree_lookback
 from quant_research.strategy.space import Point, Space
 from quant_research.strategy.spec import Node
-from quant_research.strategy.templates import model_terms
+from quant_research.strategy.templates import model_term_names, model_terms
 
 WEIGHT_DIGITS = 4  # the registered weight axes have a 1e-4 grid
 MIN_CROSS_SECTION = 3
@@ -56,6 +56,29 @@ def fixed_struct(space: Space) -> dict[str, str | int]:
 
 def term_names(space: Space) -> tuple[str, ...]:
     return tuple(name for name, _tree, _sign in model_terms(space.template_family, fixed_params(space)))
+
+
+def check_terms(family: str, terms: Sequence[str], *, what: str = "terms") -> tuple[str, ...]:
+    """ADR-085 A3: a feature subset of a model family, in the family's registered order (a subset is a set: the
+    order it is named in is not a setting). ValueError for an empty subset, a name twice, or a name the family
+    does not register."""
+    known = model_term_names(family)
+    if not terms:
+        raise ValueError(f"{what}: name one or more of {', '.join(known)} (leave it out for all of them)")
+    if len(set(terms)) != len(terms):
+        raise ValueError(f"{what}: every name once, got {list(terms)}")
+    if unknown := [t for t in terms if t not in known]:
+        raise ValueError(f"{what}: unknown {unknown} (known: {', '.join(known)})")
+    return tuple(name for name in known if name in terms)
+
+
+def _terms(space: Space, terms: Sequence[str] | None) -> list[tuple[str, dict[str, object], float]]:
+    """(name, value tree, orientation) of the model's terms, or of the subset `terms` of them."""
+    every = model_terms(space.template_family, fixed_params(space))
+    if terms is None:
+        return every
+    keep = check_terms(space.template_family, terms)
+    return [t for t in every if t[0] in keep]
 
 
 def fit_ics(space: Space, fit: Panel, *, horizon_bars: int) -> list[TermFit]:
@@ -108,16 +131,18 @@ def model_point(space: Space, weights: Mapping[str, float]) -> Point:
     return Point.of(space.family, params, fixed_struct(space))
 
 
-def longest_window(space: Space) -> int:
-    """The longest window (bars) any term of the model reads: the embargo's feature lookback."""
-    return max(
-        tree_lookback(Node.model_validate(tree))
-        for _n, tree, _s in model_terms(space.template_family, fixed_params(space))
-    )
+def longest_window(space: Space, terms: Sequence[str] | None = None) -> int:
+    """The longest window (bars) any term of the model reads: the embargo's feature lookback. `terms` (ADR-085
+    A3): of that subset of the terms only."""
+    return max(tree_lookback(Node.model_validate(tree)) for _n, tree, _s in _terms(space, terms))
 
 
-def training_rows(space: Space, fit: Panel, *, horizon_bars: int, embargo_bars: int) -> tuple[F64, F64]:
+def training_rows(
+    space: Space, fit: Panel, *, horizon_bars: int, embargo_bars: int, terms: Sequence[str] | None = None
+) -> tuple[F64, F64]:
     """(X, y) of the ridge fit: one row per evaluated member (decision, symbol) of the fit part.
+    `terms` (ADR-085 A3): the columns of X are that subset of the model's terms, in their registered order, and
+    only a missing value of one of THEM drops a row; None = every term, as before.
     X: every term's oriented value, standardised across the members of its decision. y: the cross-sectional rank
     of the `horizon_bars` forward return in [0, 1], centred. Rows with any missing value are dropped (never
     filled). Purge: a label needs the fill `horizon_bars` decisions ahead inside the fit part, so the last
@@ -126,10 +151,10 @@ def training_rows(space: Space, fit: Panel, *, horizon_bars: int, embargo_bars: 
     if embargo_bars < 0:
         raise ValueError(f"embargo_bars must be >= 0, got {embargo_bars}")
     frame = order(fit.frame)
-    terms = model_terms(space.template_family, fixed_params(space))
+    used = _terms(space, terms)
     # the term values are aligned with `frame`: attach them before any join (a join need not keep the row order)
     valued = frame.select("symbol", "decision_ns", "member").with_columns(
-        *((evaluate(frame, Node.model_validate(tree)) * sign).alias(f"x_{name}") for name, tree, sign in terms)
+        *((evaluate(frame, Node.model_validate(tree)) * sign).alias(f"x_{name}") for name, tree, sign in used)
     )
     work = valued.join(forward_labels(frame, horizon_bars), on=["symbol", "decision_ns"])
     work = work.filter(pl.col("member"))
@@ -139,7 +164,7 @@ def training_rows(space: Space, fit: Panel, *, horizon_bars: int, embargo_bars: 
     if embargo_bars:
         keep = decisions[: max(0, len(decisions) - embargo_bars)]
         work = work.filter(pl.col("decision_ns").is_in(keep))
-    cols = [f"x_{name}" for name, _t, _s in terms]
+    cols = [f"x_{name}" for name, _t, _s in used]
     finite = pl.all_horizontal(*(pl.col(c).is_not_null() & pl.col(c).is_finite() for c in [*cols, "label"]))
     work = work.filter(finite)
     n = pl.len().over("decision_ns")
@@ -172,19 +197,31 @@ MIN_TRAINING_ROWS = 100
 
 
 def ridge_points(
-    space: Space, fit: Panel, *, horizon_bars: int, embargo_bars: int | None = None
+    space: Space,
+    fit: Panel,
+    *,
+    horizon_bars: int,
+    embargo_bars: int | None = None,
+    alphas: Sequence[float] = RIDGE_ALPHAS,
+    terms: Sequence[str] | None = None,
 ) -> tuple[list[Point], dict[str, object]]:
     """ADR-054: one point per alpha (coefficients normalised to the weight grid; equal points once) and what
-    was estimated. No point when the fit part leaves fewer than MIN_TRAINING_ROWS rows after purge and embargo."""
-    names = term_names(space)
-    embargo = max(horizon_bars, longest_window(space)) if embargo_bars is None else embargo_bars
-    x, y = training_rows(space, fit, horizon_bars=horizon_bars, embargo_bars=embargo)
+    was estimated. No point when the fit part leaves fewer than MIN_TRAINING_ROWS rows after purge and embargo.
+    ADR-085 A3: `alphas` are the campaign's (in this order; the default is ADR-054's three) and `terms` its
+    feature subset: the fit, the dropped rows and the default embargo read those terms only, every other term
+    gets weight 0 (so it is not in the spec) and the record names the subset. None = all terms, the points and
+    the record of before."""
+    names = term_names(space) if terms is None else check_terms(space.template_family, terms)
+    embargo = max(horizon_bars, longest_window(space, terms)) if embargo_bars is None else embargo_bars
+    x, y = training_rows(space, fit, horizon_bars=horizon_bars, embargo_bars=embargo, terms=terms)
     record: dict[str, object] = {"rows": int(x.shape[0]), "embargo_bars": embargo, "alphas": {}}
+    if terms is not None:
+        record["terms"] = list(names)
     points: list[Point] = []
     if x.shape[0] < MIN_TRAINING_ROWS:
         return points, record
     fitted: dict[str, object] = {}
-    for alpha in RIDGE_ALPHAS:
+    for alpha in alphas:
         coef = ridge_coefficients(x, y, alpha)
         weights = normalise({name: float(c) for name, c in zip(names, coef, strict=True)})
         fitted[f"{alpha:g}"] = weights
@@ -197,13 +234,16 @@ def ridge_points(
     return points, record
 
 
-def model_points(space: Space, fit: Panel) -> tuple[list[Point], dict[str, object]]:
-    """The fixed points of a model cell for this fit part."""
+def model_points(
+    space: Space, fit: Panel, *, ridge_alphas: Sequence[float] = RIDGE_ALPHAS, terms: Sequence[str] | None = None
+) -> tuple[list[Point], dict[str, object]]:
+    """The fixed points of a model cell for this fit part. `ridge_alphas` and `terms` (ADR-085 A3) are the ridge
+    cell's settings; the combination cell reads neither."""
     horizon = MODEL_HORIZON_BARS[space.timeframe]
     if space.template_family == "combo":
         return combo_points(space, fit, horizon_bars=horizon)
     if space.template_family == "ridge":
-        return ridge_points(space, fit, horizon_bars=horizon)
+        return ridge_points(space, fit, horizon_bars=horizon, alphas=ridge_alphas, terms=terms)
     raise ValueError(f"{space.family} is not a model space")
 
 

@@ -717,6 +717,36 @@ def test_a_prefixed_batch_uses_the_evaluation_span_for_its_cross_run(
     assert len(_trials(ledger)) == 2
 
 
+def test_a_prefixed_batch_has_no_choice_count_under_the_candidates_rule(
+    env: tuple[Catalog, TrialLedger],
+    funded: tuple[Panel, Panel],
+) -> None:
+    """ADR-085 A3: `model_choice_n="candidates"` counts a ridge cell's compared points. A bundle is one spec:
+    nothing was chosen, N grows by its judged S3 runs only."""
+    catalog, ledger = env
+    selection, confirmation = funded
+    bundle = _bundle("pm")
+    cell = _own(bundle)
+    state = CampaignState.new("t", [cell])
+    cause, summary, reward = run_batch(
+        state,
+        cell,
+        ledger=ledger,
+        catalog=catalog,
+        panels=lambda c: (selection, confirmation) if c.window == cell.window else (confirmation, selection),
+        config=replace(_config("pm"), model_choice_n="candidates"),
+        prior_s3=PRIOR,
+        bundles=[bundle],
+    )
+    assert summary.prefixed and summary.cross_trial_id is not None  # precondition: both S3 ran
+    assert summary.choice_n == 0
+    n0 = pooled_n(state.history, PRIOR)
+    assert summary.pooled_threshold == expected_max_sr(n0, 1.0 / cast(int, summary.pooled_days))
+    state.record(cell, cause, summary, reward=reward)
+    assert "choice_n" not in cast(Mapping[str, object], state.history[0]["summary"])
+    assert pooled_n(state.history, PRIOR) - n0 == 2
+
+
 def test_the_raw_cause_of_an_under_exposed_bundle_is_sparse_not_unmeasured() -> None:
     """`raw_cause` (ADR-057): "not_measured" means the raw SRs would have reached the cross step. A bundle below the
     exposure floor reaches it under neither SR."""
