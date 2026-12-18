@@ -1330,4 +1330,4 @@
 - **리뷰.** 덩어리마다 `code-reviewer`가 커밋 전 diff를 보았다. 단계 2(심기): fix first → 고치고 재리뷰 ship. 단계 3(하네스): ship, should-fix 1건은 단계 4에 넣었다. 단계 4(E7): fix first(차단 1건: 합성 관문에 E2 채택분(M-ρ)이 빠져 있었다; should-fix 3건) → 고치고 재리뷰 ship. 단계 4 재리뷰의 low 4건(테스트 전제 assert, 낡은 f1b 경우, z4 행의 bar_days 대조, 라운드 n 자신의 행 sha 검사) 수정, 문서 리뷰 fix first → 런북 순서 수정.
 - **고치지 않은 낮음.** ADR-085 구현 메모(E7 도구)의 "등록 전에 남은 것"과 "인접 발견"(`tools/measure_e3.py`의 오라클 문턱 일수)에 있다. 해석 11건은 등록 때 사용자 확정이 필요하다.
 - **검증.** `code-p5`에서 게이트: `74c9c0f` 내용 2,852 passed(커버리지 95.55 %), `d54ac70` + `42dbc00` 내용 2,864 passed(95.58 %), `e9ae93c` 내용 2,915 passed(95.55 %), 재리뷰 low 4건 수정 뒤 2,917 passed(95.54 %).
-- **남은 단계.** main 병합, push, CI.
+- **병합.** main ff `87e1f60`, main 트리 게이트 2,917 passed(95.54 %), CI run 50379516941 success. 계획 닫음.

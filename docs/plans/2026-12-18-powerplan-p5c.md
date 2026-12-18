@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -132,7 +132,7 @@ task: powerplan
   - `uv run pyright tools/measure_e7.py`.
 - [x] 5. 덩어리마다 `code-reviewer` 리뷰와 반영. 게이트를 그대로 혼자 돌린다. 논리 단위 커밋(심기 / 하네스 / E7 / 문서).
 - [x] 6. 문서: decisions.md "ADR-085 구현 메모: E7 도구"(해석한 것, 등록 때 정할 것), operations.md(절차의 뼈대), CLAUDE.md 지도, progress.
-- [ ] 7. main ff 병합 → main 트리 게이트 → push → CI 확인. **마지막에** 계획을 닫는다.
+- [x] 7. main ff 병합 → main 트리 게이트 → push → CI 확인. **마지막에** 계획을 닫는다.
 
 ## 등록 때 정할 것 (이 계획 밖, 기록만 한다)
 - 신호 사양: 개수(설계 노트 권장 6), 모양별 창, 강도 격자(연 SR 0.5 / 0.75 / 1.0의 배분), 상관 두 수준의 실측값, 적합 시장 수(512 이상 권장)와 강도 0 한도, 신호별 순 SR 공개.
