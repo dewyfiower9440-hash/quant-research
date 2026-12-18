@@ -1318,5 +1318,6 @@
 - **A3** (`0376243`): `CampaignConfig.ridge_alphas` / `model_terms` / `model_choice_n`, `BatchSummary.choice_n`, N 상한이 ridge 배치 자신의 비교 점을 센다, `run_campaign.py --ridge-alphas --model-terms --model-choice-n`.
 - **리뷰.** 방법마다 `code-reviewer`가 커밋 전 diff를 보았다. C1: 차단 결함 없음. A2: "fix first"(묶음에 창이 없어 한 묶음이 두 창에서 두 번 시험될 수 있었다) → 창 필드와 전이 차단, N 문구, 빠진 테스트를 고치고 재리뷰 ship. A3: "fix first"(`n_cap`이 ridge 배치 자신의 비교 점을 보지 못했다) → 고치고 재리뷰 ship. 고치지 않은 낮음은 ADR-085 구현 메모에 있다.
 - **구현 중 있었던 일.** A2의 첫 테스트들은 구현 전에 실패를 확인하지 않았다. A3는 사용량 한도로 한 번 끊겼다가 이어서 끝냈다. A3 수정 지시에 범위 밖 파일(`tools/compute_rho_bar.py`의 주석)을 잘못 넣었다가 바로 취소했다(파일은 바뀌지 않았다).
-- **검증.** `code-p4`에서 게이트: C1 뒤 2,761 passed, A2 뒤 2,787 passed, A3 뒤 2,809 passed(커버리지 95.51 %). `uv run pyright tools/run_campaign.py` 오류 0.
+- **검증.** `code-p4`에서 게이트: C1 뒤 2,761 passed, A2 뒤 2,787 passed, A3 뒤 2,809 passed(커버리지 95.51 %). `uv run pyright tools/run_campaign.py` 오류 0. main 트리 게이트 2,809 passed.
+- **CI.** 첫 push(`e36f0d6`)는 run 50239743862에서 실패했다(2 failed): `test_ridge_settings.py`의 두 테스트가 백테스트의 풀링 SR을 16자리까지 `==`로 고정했고 Linux에서 끝자리가 달랐다(상대 차이 약 1.8e-13). SR 고정을 `pytest.approx(rel=1e-12)`로 바꾸고(`1e40691`, 리뷰 ship, 닫힌 식 문턱은 정확 비교 그대로) 다시 push해 run 50244225577 success. Gotcha 한 줄 추가.
 - **후속.** P5c(E7 도구: 팔별 관문, 결합 관문, C1의 누출 결함 팔), P4b(데이터 확장, 등록 전 점검 도구, P1b, 대시보드), 그 뒤 측정(E1 → E3 → E2 → E7). `tools/compute_rho_bar.py`의 낡은 주석 한 줄.

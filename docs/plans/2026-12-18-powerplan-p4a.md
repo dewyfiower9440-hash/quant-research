@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -152,7 +152,7 @@ task: powerplan
   - 정체성: 세 필드 모두 기본값이면 빠지고 값이 있으면 들어간다.
 - [x] 5. 방법마다 `code-reviewer` 리뷰와 반영. 게이트를 그대로 혼자 돌린다. 논리 단위 커밋(C1 / A2 / A3 / 문서).
 - [x] 6. 문서: decisions.md "ADR-085 구현 메모: C1·A2·A3"(해석한 것, 등록 때 정할 것), operations.md(`run_campaign.py`의 새 옵션), CLAUDE.md 지도, progress.
-- [ ] 7. main ff 병합 → push → CI 확인. **마지막에** 계획을 닫는다.
+- [x] 7. main ff 병합 → push → CI 확인. **마지막에** 계획을 닫는다.
 
 ## 등록 때 정할 것 (이 계획 밖, 기록만 한다)
 - C1: 창 경계 purge가 필요 없다는 읽기의 확정, 1h 셀의 워밍업 상한(1,200봉 < 90일), 캠페인 메모리(교차 패널이 w1에서 약 3배), E2의 M-ρ가 창별 일수 두 가지를 다루는 법, 누출 결함 팔의 정의(P5c).
