@@ -1,0 +1,640 @@
+"""The shared harness of the paired synthetic-market experiments (powerplan P3c; ADR-083 common block).
+
+`tools/measure_f1b_confirm.py` (the F1b confirmation measurement and E1) is registered and is not touched: what it
+does for every pair is repeated here with the SAME behaviour, so that E3, E2 and later experiments run on one
+implementation: the sub-seeds, the market shapes and the synthetic markets of harness v2.1, the throwaway session
+(a catalog and a research store, removed on close), the validator's C4 judgment with the prior floor, the state
+rows (a cut last line is not a row), the free-memory stop, the start checks and the provenance of a row.
+`tests/validator/test_paired_harness.py` holds the two implementations to the same row.
+
+New here: an arm is a value (`ArmSpec`: selection rule, selection SR, cost), `run_arm` runs ONE campaign batch of
+it and can call a record hook while the batch's session is open, and `judge_at` names the stage-1 flags a batch is
+judged on.
+
+Cost of an arm: "calibrated" = the campaign's stages cost with the D4-1 table and S1 with its per-symbol round trip
+(ADR-077 decisions 8 and 9); "prior" = the campaign runs on the priors (no table, S1 prior). The validator's judgment
+and the holdout always cost max(calibrated, prior) with the table (ADR-077 decision 6), whatever the arm.
+
+The record hook: anything it evaluates must run in ANOTHER session (`Harness.session()`), so that the arm's trials
+and pooled N are what they are without the hook. `run_arm` refuses a hook that left a trial in the arm's session.
+
+Process boundaries (git, memory, files, the lake) are the functions of this module that the tools pass on or
+replace in tests; nothing here prints."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import zlib
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import numpy as np
+
+from quant_research.backtest.cost_calibration import CostCalibration
+from quant_research.backtest.panel import Panel, PanelConfig, load_panel, slice_panel
+from quant_research.backtest.run import RunConfig, run_backtest, unblob
+from quant_research.catalog.bootstrap import bootstrap
+from quant_research.catalog.store import Catalog
+from quant_research.data.access import PointInTime
+from quant_research.research.ledger import TrialLedger
+from quant_research.research.store import ResearchStore
+from quant_research.search.bandit import BanditPrior, FamilyBandit
+from quant_research.search.campaign import CampaignState, Cell
+from quant_research.search.campaign_runner import (
+    CampaignConfig,
+    SelectionRule,
+    SelectionSR,
+    batch_seed,
+    pooled_n,
+    run_campaign,
+    stage_config,
+)
+from quant_research.search.pipeline import point_from_json
+from quant_research.strategy.ops import KLINES, MARK
+from quant_research.strategy.space import signal_grid, space_of
+from quant_research.strategy.spec import StrategySpec, parse_spec
+from quant_research.validator.funnel_power import in_sample_sr_of, oracle_tail, rule_candidates
+from quant_research.validator.null_pipeline import (
+    DAY_NS,
+    NullKind,
+    SyntheticSpec,
+    holdout_evaluation,
+    hourly_closes,
+    parse_alpha,
+    synthetic_panel,
+)
+from quant_research.validator.process import load_validator_calibration
+from quant_research.validator.verdict import DecisionRule
+
+F64 = np.ndarray[Any, np.dtype[np.float64]]
+ArmCost = Literal["calibrated", "prior"]
+
+SETUP_NAME = "funnel-power-m4v21.setup.json"  # the harness v2.1 setup (symbols, volumes, strengths, start N); read only
+EXIT_REFUSED = 3
+MIN_FREE_MB = 3_000  # ADR-083 common block: below this a measurement stops before its next market
+COST_ID = "cost-cal-v1:ecb38effb8f1"
+ENV_ID = "ENV-2026.11.09"
+WARMUP_DAYS, HOLDOUT_DAYS, BLOCK_DAYS = 90, 700, 5
+REGISTERED_SHAPES: dict[str, tuple[int, int]] = {"w2": (330, 149), "w1": (700, 305)}
+SMALL_SHAPES: dict[str, tuple[int, int]] = {"w2": (150, 60), "w1": (150, 60)}  # trials of the tools' tests only
+SMALL_HOLDOUT = 150
+S1_COUNT, TOP_K, PROMOTE_RATE = 60, 5, 0.05  # the budget of campaign c2
+PRECHECK_UNITS = 13  # t5-r1's spec units in the pooled N (ADR-073 addendum; N 466 + 13 + 2 = 481)
+BASE_FROM, BASE_TO = (2022, 4), (2022, 10)
+OWN_WINDOW = "w2"  # the cell of every pair is `<family>@1d|top100|w2`; the other window confirms
+
+
+def month_ns(y: int, m: int) -> int:
+    return int(datetime(y, m, 1, tzinfo=UTC).timestamp()) * 10**9
+
+
+def seed_of(*parts: object) -> int:
+    """A sub-seed of the registered seed (the rule of tools/measure_funnel_power.py)."""
+    return zlib.crc32("|".join(str(p) for p in parts).encode("utf-8")) % (2**31)
+
+
+# ---- process boundaries (the tools pass these on; tests replace them)
+
+
+def free_mb() -> float:
+    from quant_research.adapters.jobhost import memory_sample
+
+    return memory_sample()["available_ram"] / 2**20
+
+
+def peak_mb() -> float:
+    from quant_research.adapters.jobhost import memory_sample
+
+    return memory_sample()["peak_working_set"] / 2**20
+
+
+def memory_problem(free: float, minimum: float = MIN_FREE_MB) -> str | None:
+    """Why no further market may start: the free memory is under the minimum (the caller exits 3; the same command
+    resumes later, finished keys are skipped)."""
+    if free < minimum:
+        return f"free memory {free:.0f} MB < {minimum:.0f} MB; run the same command again later"
+    return None
+
+
+def run_git(repo: Path, *args: str) -> str:
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("git is not on PATH: the rows must name the code's commit")
+    out = subprocess.run(  # noqa: S603 - fixed git subcommands, no shell
+        [git, "-C", str(repo), *args], capture_output=True, text=True, check=True, timeout=30
+    )
+    return out.stdout.strip()
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class Inputs:
+    base: Panel
+    setup: Mapping[str, Any]
+    table: CostCalibration | None
+
+
+def load_inputs(root: Path, *, setup_name: str = SETUP_NAME, cost_id: str = COST_ID) -> Inputs:
+    """The registered base span (daily bars of the setup's symbols), the setup, and the cost table."""
+    setup = cast(dict[str, Any], json.loads((root / "run" / setup_name).read_text(encoding="utf-8")))
+    catalog = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        base = load_panel(
+            PointInTime(catalog),
+            root,
+            [str(s) for s in cast(Sequence[object], setup["symbols"])],
+            first_bar_ns=month_ns(*BASE_FROM),
+            last_bar_ns=month_ns(*BASE_TO) - DAY_NS,
+            config=PanelConfig(DAY_NS),
+            datasets=(KLINES, MARK),
+        )
+    finally:
+        catalog.close()
+    return Inputs(base, setup, load_validator_calibration(root, cost_id))
+
+
+# ---- start checks
+
+
+def start_problems(repo: Path, doc_name: str, expected_sha: str, git: Callable[..., str] = run_git) -> list[str]:
+    """Why a registered call may not start (ADR-079 form, ADR-083 common block): the measured code must be the
+    registration commit of the experiment's own document `doc_name`, unchanged."""
+    out: list[str] = []
+    if not expected_sha:
+        out.append("REGISTRATION_SHA256 is empty: the measurement is not registered yet")
+    doc = repo / doc_name
+    if not doc.exists():
+        out.append(f"the registration document {doc_name} is missing")
+    elif expected_sha and sha256_file(doc) != expected_sha:
+        out.append(f"{doc_name} does not hash to the registered sha256 {expected_sha[:12]}...")
+    if git(repo, "status", "--porcelain"):
+        out.append("the work tree has uncommitted changes (git status --porcelain is not empty)")
+    head = git(repo, "rev-parse", "HEAD")
+    last = git(repo, "log", "-1", "--format=%H", "--", doc_name)
+    if head != last:
+        out.append(
+            f"HEAD {head[:12]} is not the registration commit {last[:12] or '-'} (the last to change the document)"
+        )
+    return out
+
+
+def setup_problems(root: Path, expected_sha: str | None, *, setup_name: str = SETUP_NAME) -> list[str]:
+    """Why a registered call may not start: the harness setup file is not the one the experiment registered (its
+    start N, strengths and volumes decide the R0 bar and the planted signal and are in no settings digest).
+    `expected_sha` None: the experiment registered no setup hash."""
+    if expected_sha is None:
+        return []
+    path = root / "run" / setup_name
+    if not path.exists():
+        return [f"the harness setup {setup_name} is missing under {root.as_posix()}/run"]
+    if sha256_file(path) != expected_sha:
+        return [f"{setup_name} does not hash to the registered sha256 {expected_sha[:12]}..."]
+    return []
+
+
+# ---- the harness
+
+
+@dataclass
+class Markets:
+    panels: dict[str, tuple[Panel, Panel]]
+    closes: dict[str, F64]
+    seed: int
+    alpha: str
+    strength: float
+
+
+def _grid(panel: Panel) -> list[int]:
+    return sorted({int(cast(int, v)) for v in cast(Sequence[object], panel.frame["decision_ns"].to_list())})
+
+
+class Harness:
+    def __init__(
+        self,
+        inputs: Inputs,
+        work: Path,
+        *,
+        null: str = "neutral",
+        shapes: Mapping[str, tuple[int, int]] = REGISTERED_SHAPES,
+        holdout_days: int = HOLDOUT_DAYS,
+        ledger_tag: str = "paired-harness",
+    ) -> None:
+        self.base = inputs.base
+        self.table = inputs.table
+        setup = inputs.setup
+        self.volumes = {str(k): float(v) for k, v in cast(Mapping[str, float], setup["quote_volume"]).items()}
+        self.prior = {str(k): int(v) for k, v in cast(Mapping[str, int], setup["start_n"]).items()}
+        self.prior["precheck"] = PRECHECK_UNITS
+        self.strengths = {str(k): float(v) for k, v in cast(Mapping[str, float], setup["strengths"]).items()}
+        self.rule = DecisionRule()
+        self.null = null
+        self.shapes = dict(shapes)
+        self.holdout_days = holdout_days
+        self.work = work
+        self.ledger_tag = ledger_tag
+        self._n = 0
+
+    def spec(self, alpha: str, strength: float, days: int) -> SyntheticSpec:
+        kind = alpha if strength else "none"
+        return SyntheticSpec(
+            alpha=parse_alpha(kind),
+            strength=strength,
+            block_len=BLOCK_DAYS,
+            hours=days + 1,
+            null=cast(NullKind, self.null),  # SyntheticSpec checks it
+            prefix_stable=True,
+        )
+
+    def _split(self, panel: Panel, sel_days: int) -> tuple[Panel, Panel]:
+        warm = WARMUP_DAYS * DAY_NS
+        grid = _grid(panel)
+        t0 = grid[0] + warm
+        s1 = t0 + sel_days * DAY_NS
+        return slice_panel(panel, t0, s1 - DAY_NS, warmup_ns=warm), slice_panel(
+            panel, s1, grid[-1] - DAY_NS, warmup_ns=warm
+        )
+
+    def markets(self, alpha: str, strength: float, seed: int) -> Markets:
+        panels: dict[str, tuple[Panel, Panel]] = {}
+        closes: dict[str, F64] = {}
+        for i, (w, (sel, conf)) in enumerate(self.shapes.items()):
+            full = synthetic_panel(
+                self.base,
+                self.spec(alpha, strength, WARMUP_DAYS + sel + conf),
+                seed=seed + i,
+                inputs=True,
+                quote_volume=self.volumes,
+            )
+            panels[w] = self._split(full, sel)
+            closes[w] = hourly_closes(full)[2]
+        return Markets(panels, closes, seed, alpha, strength)
+
+    def _long(self, alpha: str, strength: float, seed: int, latency_ns: int | None) -> Panel:
+        return synthetic_panel(
+            self.base,
+            self.spec(alpha, strength, WARMUP_DAYS + self.holdout_days),
+            seed=seed,
+            inputs=True,
+            latency_ns=latency_ns,
+            quote_volume=self.volumes,
+        )
+
+    def holdout(self, alpha: str, strength: float, seed: int, latency_ns: int | None = None) -> Panel:
+        panel = self._long(alpha, strength, seed, latency_ns)
+        warm = WARMUP_DAYS * DAY_NS
+        grid = _grid(panel)
+        return slice_panel(panel, grid[0] + warm, grid[-1] - DAY_NS, warmup_ns=warm)
+
+    def oracle_confirmation(self, m: Markets) -> F64:
+        """The oracle's daily pnl on the two confirmation splits joined (own window first), as
+        tools/measure_funnel_power.py's `joined`."""
+        alpha = parse_alpha(m.alpha)
+        return np.concatenate([oracle_tail(alpha, m.closes[w], conf) for w, (_sel, conf) in self.shapes.items()])
+
+    def oracle_holdout(self, alpha: str, strength: float, seed: int) -> F64:
+        """The oracle's daily pnl on the synthetic holdout `holdout(alpha, strength, seed)` is cut from."""
+        closes = hourly_closes(self._long(alpha, strength, seed, None))[2]
+        return oracle_tail(parse_alpha(alpha), closes, self.holdout_days)
+
+    def pooled_n(self) -> int:
+        """The N of the pooled bar of a pair's one batch (the start N, the pre-check units and its own two)."""
+        return pooled_n([], self.prior)
+
+    @contextmanager
+    def session(self) -> Generator[Session]:
+        self._n += 1
+        ses = Session(self, self.work / f"s{self._n}")
+        try:
+            yield ses
+        finally:
+            ses.close()
+
+
+@dataclass(frozen=True, slots=True)
+class S2Trial:
+    trial_id: int
+    status: str
+    metrics: Mapping[str, object]
+
+
+class Session:
+    """One temporary catalog + research store + ledger, deleted on close."""
+
+    def __init__(self, h: Harness, folder: Path) -> None:
+        self.h = h
+        self.folder = folder
+        folder.mkdir(parents=True, exist_ok=True)
+        self.cat = Catalog.open(folder / "c.db")
+        bootstrap(self.cat)
+        self.store = ResearchStore.open(folder / "r.db")
+        self.ledger = TrialLedger(self.store, env_id=ENV_ID, code_sha=h.ledger_tag)
+        self.closed = False
+
+    def close(self) -> None:
+        self.store.close()
+        self.cat.close()
+        shutil.rmtree(self.folder, ignore_errors=True)
+        self.closed = True
+
+    def _open(self) -> None:
+        if self.closed:
+            raise RuntimeError("the session is closed: its databases are gone (read inside the batch session)")
+
+    def evaluate(
+        self, spec: StrategySpec, panel: Panel, *, seed: int, fold: str, config: RunConfig | None = None
+    ) -> F64:
+        """The daily pnl of one event-engine backtest: at the calibrated S3 costs, or under `config`. An empty
+        series when the run did not finish."""
+        cfg = stage_config("event", seed, self.h.table) if config is None else config
+        out = run_backtest(spec, panel, self.cat, self.ledger, cfg, stage="S3", fold=fold)
+        if out.status != "done":
+            return np.zeros(0)
+        return self.pnl(int(out.trial_id))
+
+    def pnl(self, trial_id: int) -> F64:
+        row = self.store.conn.execute("select pnl_daily from backtest_run where trial_id = ?", (trial_id,)).fetchone()
+        return unblob(bytes(row[0])) if row is not None and row[0] is not None else np.zeros(0)
+
+    def spec_of(self, trial_id: int) -> StrategySpec:
+        """The spec a trial ran (its experiment row): only while this session is open."""
+        self._open()
+        row = self.store.conn.execute(
+            "select e.spec_json from trial t join experiment e on e.experiment_key = t.experiment_key "
+            "where t.trial_id = ?",
+            (trial_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"trial {trial_id} is not in this session")
+        return parse_spec(str(row[0]))
+
+    def tags_of(self, trial_id: int) -> Mapping[str, object]:
+        self._open()
+        row = self.store.conn.execute("select metrics_json from trial where trial_id = ?", (trial_id,)).fetchone()
+        return cast(Mapping[str, object], json.loads(str(row[0]))) if row is not None and row[0] else {}
+
+    def trial_count(self) -> int:
+        self._open()
+        return int(self.store.conn.execute("select count(*) from trial").fetchone()[0])
+
+    def s2_trials(self, fold: str) -> list[S2Trial]:
+        """The batch's S2 trials (its fold; the bandit's reward run has a fold of its own), in trial order."""
+        self._open()
+        rows = self.store.conn.execute(
+            "select trial_id, status, metrics_json from trial where fold = ? and stage = 'S2' order by trial_id",
+            (fold,),
+        ).fetchall()
+        return [
+            S2Trial(int(tid), str(status), cast(Mapping[str, object], json.loads(str(mj))) if mj is not None else {})
+            for tid, status, mj in rows
+        ]
+
+
+@dataclass(frozen=True, slots=True)
+class ArmSpec:
+    """One arm of a pair: how its campaign batch selects and what its stages cost."""
+
+    name: str
+    selection_rule: SelectionRule
+    selection_sr: SelectionSR
+    cost: ArmCost
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("an arm has a name")
+        if self.selection_rule not in ("funnel", "f1b"):
+            raise ValueError(f"selection_rule must be 'funnel' or 'f1b', got {self.selection_rule!r}")
+        if self.selection_sr not in ("raw", "residual"):
+            raise ValueError(f"selection_sr must be 'raw' or 'residual', got {self.selection_sr!r}")
+        if self.cost not in ("calibrated", "prior"):
+            raise ValueError(f"cost must be 'calibrated' or 'prior', got {self.cost!r}")
+        if self.selection_rule == "f1b" and self.selection_sr != "raw":
+            raise ValueError("an f1b arm ranks and judges by the raw SR (ADR-079): selection_sr 'raw'")
+
+    def settings(self) -> dict[str, str]:
+        return {"selection_rule": self.selection_rule, "selection_sr": self.selection_sr, "cost": self.cost}
+
+    def table(self, h: Harness) -> CostCalibration | None:
+        """The table the campaign's stages cost with: the harness's for a calibrated arm, none for a prior one."""
+        return h.table if self.cost == "calibrated" else None
+
+
+@dataclass(frozen=True, slots=True)
+class ArmRead:
+    """Everything a batch left that the pair needs, read before its session closed."""
+
+    cause: str
+    summary: dict[str, object]
+    flags: dict[str, bool]
+    spec: StrategySpec | None  # the S3 spec (the funnel: the best S2's point; F1b: the combination)
+    members: tuple[int, ...]  # F1b: the combined grid indices (empty for the funnel)
+    fold: str  # the fold of the batch's S1 / S2 / S3 trials
+    batch_seed: int  # the seed the batch's stages ran with
+    recorded: dict[str, object] = field(default_factory=dict[str, object])  # what the record hook returned
+
+
+RecordHook = Callable[[Session, ArmRead], Mapping[str, object]]
+
+
+def campaign_config(arm: ArmSpec, seed: int) -> CampaignConfig:
+    """One batch of the c2 budget on the v5 spaces under raw N and R0, as the registered pairs run it."""
+    return CampaignConfig(
+        seed=seed,
+        s1_count=S1_COUNT,
+        top_k=TOP_K,
+        promote_rate=PROMOTE_RATE,
+        s3_top=1,
+        s3_random_rate=0.0,
+        space_version=5,
+        n_rule="raw",
+        max_batches=1,
+        selection_sr=arm.selection_sr,
+        min_s1_exposure=0.0,
+        selection_rule=arm.selection_rule,
+    )
+
+
+def run_arm(
+    h: Harness,
+    m: Markets,
+    family: str,
+    arm: ArmSpec,
+    seed: int,
+    record: RecordHook | None = None,
+    *,
+    run_id: str | None = None,
+) -> ArmRead:
+    """ONE campaign batch of `arm` on the cell `<family>@1d|top100|w2` of the markets `m`. `record` is called while
+    the batch's session is open (its trials can be read) and what it returns is kept on the read; it evaluates in
+    another session, and a hook that left a trial in this one is refused."""
+    config = campaign_config(arm, seed)
+    cell = Cell(family, "1d", 100, OWN_WINDOW)
+    name = run_id if run_id is not None else f"{arm.name}-{family}-{seed}"
+    with h.session() as ses:
+        state = CampaignState.new(name, [cell], max_pulls=1)
+        run_campaign(
+            state,
+            FamilyBandit(tuple(c.key for c in state.all_cells()), BanditPrior(min_pulls=0.0)),
+            ledger=ses.ledger,
+            catalog=ses.cat,
+            panels=lambda c: m.panels[c.window],
+            config=config,
+            gate=lambda: (True, ""),
+            stop=lambda: False,
+            persist=lambda _s, _b: None,
+            prior_s3=h.prior,
+            calibration=arm.table(h),
+            s1_calibrated=arm.cost == "calibrated",
+        )
+        if not state.history:
+            raise RuntimeError(f"{name}: the batch did not run")
+        entry = state.history[0]
+        summary = dict(cast(Mapping[str, object], entry["summary"]))
+        cause = str(entry["cause"])
+        tid = summary.get("s3_trial_id")
+        spec = ses.spec_of(int(cast(int, tid))) if tid is not None else None
+        members: tuple[int, ...] = ()
+        if arm.selection_rule == "f1b" and tid is not None:
+            grid = signal_grid(space_of(f"{family}@1d/v5"))
+            tags = ses.tags_of(int(cast(int, tid)))
+            points = [point_from_json(cast(Mapping[str, object], p)) for p in cast(list[object], tags["members"])]
+            members = tuple(grid.index(p) for p in points)
+        read = ArmRead(
+            cause,
+            summary,
+            rule_candidates(summary, cause),
+            spec,
+            members,
+            fold=f"{name}:{cell.key}:0",
+            batch_seed=batch_seed(config.seed, cell, 0),
+        )
+        if record is not None:
+            before = ses.trial_count()
+            recorded = dict(record(ses, read))
+            if ses.trial_count() != before:
+                raise RuntimeError(f"{name}: the record hook evaluated in the arm's own session")
+            read = replace(read, recorded=recorded)
+    return read
+
+
+def joined_confirmation(ses: Session, m: Markets, spec: StrategySpec, config: RunConfig, *, tag: str) -> F64 | None:
+    """The daily pnl of `spec` under `config` on the two confirmation splits joined (own window first), each split
+    its own backtest in `ses`; None when a run did not finish. `ses` is a session of the caller's (a record hook's
+    side session), never the arm's."""
+    parts: list[F64] = []
+    for w in ses.h.shapes:
+        out = run_backtest(spec, m.panels[w][1], ses.cat, ses.ledger, config, stage="S3", fold=f"{tag}:{w}")
+        if out.status != "done":
+            return None
+        parts.append(ses.pnl(int(out.trial_id)))
+    return np.concatenate(parts)
+
+
+def judge_at(flags: Mapping[str, bool], names: Sequence[str]) -> bool:
+    """Whether a batch is judged by the validator: any of the named stage-1 flags is set."""
+    return any(flags.get(name) is True for name in names)
+
+
+def judge(h: Harness, read: ArmRead, alpha: str, strength: float, seed: int) -> dict[str, object]:
+    """The validator's C4 verdict on the batch's S3 spec, on the pair's own synthetic holdout, at max(calibrated,
+    prior) costs whatever the arm's own cost."""
+    if read.spec is None:
+        raise ValueError("a judged batch without an S3 spec")
+    spec = read.spec
+    with h.session() as ses:
+        hold = h.holdout(alpha, strength, seed + 7)
+        v = holdout_evaluation(
+            spec,
+            hold,
+            ses.cat,
+            ses.ledger,
+            h.rule,
+            in_sample_sr=in_sample_sr_of(read.summary),
+            seed=seed,
+            panel_at_latency=lambda lat: h.holdout(alpha, strength, seed + 7, lat),
+            calibration=h.table,
+        )
+    return {"passed": bool(v.passed), "reasons": list(v.reasons), "insufficient": bool(v.insufficient)}
+
+
+def arm_row(
+    h: Harness, read: ArmRead, alpha: str, strength: float, seed: int, *, judge_on: Sequence[str] = ("r1",)
+) -> dict[str, object]:
+    """The arm's part of a row: the decision fields, and the verdict when a flag of `judge_on` is set."""
+    s = read.summary
+    out: dict[str, object] = {
+        "cause": read.cause,
+        **read.flags,
+        "pooled_sr": s.get("pooled_sr"),
+        "pooled_threshold": s.get("pooled_threshold"),
+        "pooled_days": s.get("pooled_days"),
+        "s3_sr": s.get("s3_sr"),
+        "spec_family": None if read.spec is None else read.spec.family,
+        "components": None if read.spec is None else len(read.spec.components),
+    }
+    if s.get("f1b_members") is not None:
+        out |= {"members": list(read.members), "combo_off_share": s.get("combo_off_share"), "diluted": s.get("diluted")}
+    if judge_at(read.flags, judge_on):
+        out["verdict"] = judge(h, read, alpha, strength, seed)
+    return out
+
+
+# ---- rows and state
+
+
+def read_rows(path: Path) -> list[dict[str, object]]:
+    """The finished rows. A last line without its newline is a row a killed process was still writing: it is not
+    a finished row (its key runs again, `append_row` cuts it). A damaged line WITH its newline raises."""
+    if not path.exists():
+        return []
+    text = path.read_bytes().decode("utf-8")
+    if text and not text.endswith("\n"):
+        text = text[: text.rfind("\n") + 1]
+    return [cast(dict[str, object], json.loads(line)) for line in text.splitlines() if line.strip()]
+
+
+def append_row(path: Path, row: Mapping[str, object]) -> int:
+    """Append one finished row. A cut last line (see `read_rows`) is dropped first; returns the bytes dropped."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dropped = 0
+    if path.exists():
+        data = path.read_bytes()
+        if data and not data.endswith(b"\n"):
+            dropped = len(data) - data.rfind(b"\n") - 1
+            path.write_bytes(data[: data.rfind(b"\n") + 1])
+    with path.open("ab") as f:
+        f.write((json.dumps(row, default=float) + "\n").encode("utf-8"))
+    return dropped
+
+
+@dataclass(frozen=True, slots=True)
+class Provenance:
+    code_sha: str
+    settings_digest: str
+    registration_sha256: str
+    trial: bool
+
+
+def provenance(
+    repo: Path, doc_name: str, settings_digest: str, *, trial: bool, git: Callable[..., str] = run_git
+) -> Provenance:
+    """What every row carries: HEAD (marked when src or tools differ from it), the settings digest, the sha256 of
+    the registration document as it is on disk ("" without one) and whether the run is a trial."""
+    head = git(repo, "rev-parse", "HEAD")
+    dirty = git(repo, "status", "--porcelain", "--", "src", "tools")
+    doc = repo / doc_name
+    return Provenance(
+        code_sha=head + ("+dirty" if dirty else ""),
+        settings_digest=settings_digest,
+        registration_sha256=sha256_file(doc) if doc.exists() else "",
+        trial=trial,
+    )

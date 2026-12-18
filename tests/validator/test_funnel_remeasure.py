@@ -18,6 +18,7 @@ from quant_research.validator.funnel_power import (
     null_conditions,
     oracle_passes,
     oracle_rates,
+    oracle_stage,
     paired,
     recovery,
     render_remeasure,
@@ -160,6 +161,37 @@ def test_the_oracle_passes_only_above_the_pooled_bar_and_with_a_significant_hold
     weak_hold = _series(0.02, 700, 2)  # z = 0.5 over 700 days: nowhere near alpha / k
     assert oracle_passes(strong_in, weak_hold, bar=0.13, rule=rule) is False
     assert oracle_passes(np.zeros(454), strong_hold, bar=0.0, rule=rule) is False  # no variance: no SR
+
+
+def _skewed(sr: float, days: int, seed: int) -> np.ndarray:
+    x = -(np.random.default_rng(seed).exponential(1.0, days) ** 1.5)  # a long left tail
+    x = (x - x.mean()) / x.std(ddof=1)
+    return np.asarray(x + sr, dtype=np.float64)
+
+
+def test_oracle_stage_names_the_first_failed_check() -> None:
+    """P3c: the same checks as `oracle_passes`, in its order: the pooled bar, H0 on the holdout, the PSR."""
+    rule = DecisionRule()
+    strong_in, strong_hold = _series(0.25, 454, 1), _series(0.25, 700, 2)
+    weak_hold = _series(0.02, 700, 2)
+    assert oracle_stage(strong_in, strong_hold, bar=0.13, rule=rule) == "pass"
+    assert oracle_stage(_series(0.12, 454, 1), strong_hold, bar=0.13, rule=rule) == "bar"
+    assert oracle_stage(np.zeros(454), strong_hold, bar=0.0, rule=rule) == "bar"  # no variance: no SR
+    assert oracle_stage(_series(0.12, 454, 1), weak_hold, bar=0.13, rule=rule) == "bar"  # the first failure is named
+    assert oracle_stage(strong_in, weak_hold, bar=0.13, rule=rule) == "holdout_h0"
+    # H0 is rejected (bootstrap p 0.001 < alpha / k 0.0025) but the long left tail keeps the PSR at 0.9959
+    assert oracle_stage(strong_in, _skewed(0.12, 700, 33), bar=0.13, rule=rule) == "holdout_psr"
+
+
+def test_oracle_passes_is_unchanged() -> None:
+    """`oracle_passes` is `oracle_stage(...) == "pass"`: the same answer on every kind of input."""
+    rule = DecisionRule()
+    ins = [_series(0.25, 454, 1), _series(0.12, 454, 1), np.zeros(454), np.asarray([0.3])]
+    holds = [_series(0.25, 700, 2), _series(0.02, 700, 2), _skewed(0.12, 700, 33), np.asarray([0.1, 0.2])]
+    expected = [True, False, False, False] + [False] * 12
+    got = [oracle_passes(i, h, bar=0.13, rule=rule) for i in ins for h in holds]
+    assert got == expected
+    assert got == [oracle_stage(i, h, bar=0.13, rule=rule) == "pass" for i in ins for h in holds]
 
 
 def test_oracle_results_are_counted_once_per_replication() -> None:

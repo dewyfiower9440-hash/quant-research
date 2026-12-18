@@ -394,18 +394,32 @@ def criterion_conditions(zs: Sequence[float] = REQUIRED_Z) -> list[Condition]:
     return [Condition(alpha, z, PAIRS[alpha][0], "expressible") for z in zs for alpha in CRITERION_ALPHAS]
 
 
+OracleStage = Literal["pass", "bar", "holdout_h0", "holdout_psr"]
+
+
+def oracle_stage(in_sample: F64, holdout: F64, *, bar: float, rule: DecisionRule) -> OracleStage:
+    """Decision 6, as the place the oracle fell (P3c, backlog #220): "bar" = its pnl does not clear the pooled bar
+    on the joined confirmation splits (daily SR above `bar`; no variance = no SR); "holdout_h0" = on the synthetic
+    holdout H0 is not rejected; "holdout_psr" = the PSR is not above 1 - alpha / k; "pass" = none of these. The
+    checks run in this order and the first failure is named. No preconditions, no stress runs, no floor against the
+    in-sample SR: a ceiling, not a strategy."""
+    sd = float(np.std(in_sample, ddof=1)) if in_sample.shape[0] > 1 else 0.0
+    if sd <= 0 or float(np.mean(in_sample)) / sd <= bar:
+        return "bar"
+    test = sr_test(holdout, rule)
+    if not test.reject:
+        return "holdout_h0"
+    stats = sharpe_stats(holdout)
+    if psr(stats.sr, 0.0, stats.skew, stats.kurt, stats.t) > 1 - rule.alpha_per_query:
+        return "pass"
+    return "holdout_psr"
+
+
 def oracle_passes(in_sample: F64, holdout: F64, *, bar: float, rule: DecisionRule) -> bool:
     """Decision 6: the oracle's pnl clears the pooled bar on the joined confirmation splits (daily SR above `bar`)
     and, on the synthetic holdout, the significance part of the validator rule (H0 rejected and the PSR above
-    1 - alpha / k). No preconditions, no stress runs, no floor against the in-sample SR: a ceiling, not a strategy."""
-    sd = float(np.std(in_sample, ddof=1)) if in_sample.shape[0] > 1 else 0.0
-    if sd <= 0 or float(np.mean(in_sample)) / sd <= bar:
-        return False
-    test = sr_test(holdout, rule)
-    if not test.reject:
-        return False
-    stats = sharpe_stats(holdout)
-    return psr(stats.sr, 0.0, stats.skew, stats.kurt, stats.t) > 1 - rule.alpha_per_query
+    1 - alpha / k): `oracle_stage` with no failed check."""
+    return oracle_stage(in_sample, holdout, bar=bar, rule=rule) == "pass"
 
 
 def oracle_rates(rows: Sequence[Mapping[str, object]]) -> dict[tuple[str, float], tuple[int, int]]:
@@ -1956,6 +1970,8 @@ V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every
 # set is a refusal list only: it is in no settings digest.
 F1B_SEEDS: dict[str, int] = {"signal_neutral": 69, "bootstrap": 70}
 E1_SEEDS: dict[str, int] = {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 5: E1 = F1b + R0
+E2_SEEDS: dict[str, int] = {"signal_neutral": 73, "bootstrap": 74}  # ADR-083 decision 4: E2 = the effective-N bar
+E3_SEEDS: dict[str, int] = {"signal": 75, "null_neutral": 76}  # ADR-083 decision 3: E3 = the cost-prior pairs
 REGISTERED_SEEDS = frozenset(range(56, 91))
 TRIAL_SEED = 9  # the seed of every trial (operations.md §24); outside REGISTERED_SEEDS
 
