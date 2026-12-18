@@ -159,7 +159,9 @@ def test_the_s3_rule_counts_as_before(env: tuple[Catalog, TrialLedger], planted:
     assert summary.choice_n == 0 and "choice_n" not in _stored(state)
     assert (summary.pooled_days, summary.pooled_threshold) == (28, expected_max_sr(N0, 1.0 / 28))
     assert summary.pooled_threshold == 0.5697017363334664 and summary.s3_threshold == 0.7756189170710852
-    assert (cause, summary.s3_sr, summary.pooled_sr) == ("below_bar", 0.2994642290330314, 0.3051688221737268)
+    # the SRs are pinned to 1e-12: the pooled SR's last digits differ between platforms (Windows / Linux CI)
+    assert cause == "below_bar"
+    assert (summary.s3_sr, summary.pooled_sr) == pytest.approx((0.2994642290330314, 0.3051688221737268), rel=1e-12)
     assert pooled_n(state.history, PRIOR) == N0 + 2
     assert summary_from_json(_stored(state)) == summary
 
@@ -227,10 +229,8 @@ def test_candidates_rule_adds_the_number_of_compared_points_to_n(
     assert summary.s3_threshold == expected_max_sr(PRIOR["w2"] + 1 + 3, 1.0 / confirmation_days)
     assert summary.s3_threshold > 0.7756189170710852
     # everything else is the batch of the s3 rule: the same runs, the same SRs, the same classification rule
-    assert (summary.s3_sr, summary.cross_sr, summary.pooled_sr) == (
-        0.2994642290330314,
-        0.2994642290330314,
-        0.3051688221737268,
+    assert (summary.s3_sr, summary.cross_sr, summary.pooled_sr) == pytest.approx(
+        (0.2994642290330314, 0.2994642290330314, 0.3051688221737268), rel=1e-12
     )
     assert cause == classify(summary, min_exposure=0.0) == "below_bar"
     # later batches: N carries the 2 judged S3 and the 3 compared points
