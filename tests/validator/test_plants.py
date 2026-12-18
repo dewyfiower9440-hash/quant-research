@@ -45,6 +45,7 @@ from quant_research.validator.null_pipeline import (
     oracle_pnl,
     plant_inputs,
     plant_oracle_pnl,
+    plant_oracle_pnls,
     plant_tilts,
     plant_zero,
     planted_check,
@@ -944,3 +945,105 @@ def test_the_common_multiplier_refuses_what_it_cannot_fit() -> None:
         fit(_spec(PAIR), {"xs_momentum": 1.0e9, "premium_tilt": 1.0e9})  # no multiplier up to the limit brackets it
     with pytest.raises(ValueError, match="cannot reach"):
         fit(_spec(tuple(Plant(p.shape, 0.0) for p in PAIR)), targets)  # nothing to scale
+
+
+def test_the_fits_refuse_bars_that_are_not_days() -> None:
+    """The target z counts one bar a day (`annual_sr_to_z` of the market's bars): on hourly bars the same number of
+    bars is 1/24 of the days, and the fit would aim at a z 4.9 times too high without saying so."""
+    closes = _closes()
+    hourly = D // 24
+    with pytest.raises(ValueError, match="daily bars"):
+        calibrate_plant(
+            "cross",
+            1.0,
+            closes,
+            days=300,
+            draws=2,
+            seed=1,
+            block_len=5,
+            null="neutral",
+            prefix_stable=False,
+            timeframe_ns=hourly,
+            iters=2,
+        )
+    with pytest.raises(ValueError, match="daily bars"):
+        targets: dict[PlantShape, float] = {"xs_momentum": 1.0, "premium_tilt": 1.0}
+        calibrate_plants_scale(_spec(PAIR), targets, closes, draws=2, seed=700, iters=2, timeframe_ns=hourly)
+
+
+# the plants of the mixed-market pins: a tilt read with the per-bar loop (cross), one read from the prices, one from
+# the inputs, and the autoregression; listed against the planting order
+MIXED = (Plant("slow_reversion", 0.2), Plant("funding_tilt", 0.004), Plant("xs_momentum", 0.004), Plant("cross", 0.004))
+
+
+def _mixed_spec(plants: tuple[Plant, ...] = MIXED) -> SyntheticSpec:
+    return _spec(plants, corr=0.5, stable=True)
+
+
+def test_the_mixed_market_fit_and_check_are_what_they_were_before_the_tilts_were_shared() -> None:
+    """Values the module gave before the oracles of a market shared one tilt computation and a fit kept every
+    market's null tilts (2026-12-18, `74c9c0f`): neither may move a digit."""
+    closes = _closes()
+    targets: dict[PlantShape, float] = {p.shape: 2.0 for p in MIXED}
+    fit = calibrate_plants_scale(_mixed_spec(), targets, closes, draws=3, seed=300, iters=6, timeframe_ns=D)
+    assert fit.multiplier == 0.46875  # a bisection step: exact
+    pinned_fit: dict[PlantShape, float] = {
+        "cross": 2.2784153449632516,
+        "xs_momentum": 1.1764572407039735,
+        "funding_tilt": 3.01748344623593,
+        "slow_reversion": 1.0201556992839793,
+    }
+    for shape, value in pinned_fit.items():
+        assert fit.mean_z[shape] == pytest.approx(value, rel=1e-12), shape
+    weights: dict[PlantShape, float] = {p.shape: 0.25 for p in MIXED}
+    check = planted_check(closes, _mixed_spec(), draws=3, seed=300, weights=weights, timeframe_ns=D)
+    pinned_check: dict[PlantShape, float] = {
+        "cross": 4.335889116880645,
+        "xs_momentum": 3.0191222522121506,
+        "funding_tilt": 5.437862367934013,
+        "slow_reversion": 1.1885803217675162,
+    }
+    for shape, value in pinned_check.items():
+        assert check.mean_z[shape] == pytest.approx(value, rel=1e-12), shape
+    assert check.combined_mean == pytest.approx(4.649231715551715, rel=1e-12)
+    assert check.combined_se == pytest.approx(0.05271005324406866, rel=1e-12)
+    assert check.corr[0][1] == pytest.approx(0.635513916764569, rel=1e-12)
+    assert check.corr[1][2] == pytest.approx(0.49469689174543247, rel=1e-12)
+
+
+@pytest.mark.parametrize("corr", [0.0, 0.5])
+def test_the_oracles_of_one_market_from_one_tilt_computation_are_each_plants_own_oracle(corr: float) -> None:
+    """`plant_oracle_pnls` reads the market's tilts once and gives every plant its oracle: bit for bit what
+    `plant_oracle_pnl` gives one shape at a time (which reads every listed tilt again for each shape)."""
+    for plants in (MIXED, (Plant("cross", 0.004), Plant("premium_tilt", 0.004)), (Plant("cross", 0.004),)):
+        spec = _spec(plants, corr=corr if len(plants) > 1 else 0.0)
+        rets, inputs = _market(spec, 21)
+        shapes: tuple[PlantShape, ...] = tuple(p.shape for p in plants)
+        every = plant_oracle_pnls(rets, shapes, inputs=inputs, plant_corr=spec.plant_corr)
+        assert set(every) == set(shapes)
+        for shape in shapes:
+            own = plant_oracle_pnl(shape, rets, inputs=inputs, planted=shapes, plant_corr=spec.plant_corr)
+            assert every[shape].dtype == own.dtype and np.array_equal(every[shape], own), (shape, corr)
+    with pytest.raises(ValueError, match="unknown plant shape"):
+        plant_oracle_pnls(rets, (cast(PlantShape, "liquidity"),))
+    with pytest.raises(ValueError, match="plant_corr"):
+        plant_oracle_pnls(rets, ("cross", "xs_momentum"), plant_corr=1.0)
+    with pytest.raises(ValueError, match="needs the market's inputs"):
+        plant_oracle_pnls(rets, ("funding_tilt",))
+    with pytest.raises(ValueError, match="more than once"):
+        plant_oracle_pnls(rets, ("cross", "cross"))
+
+
+def test_the_common_multiplier_scores_the_market_planted_check_builds() -> None:
+    """`calibrate_plants_scale` plants on null returns it drew once (`_draw`) with the inputs of the seed; the mean z
+    it reports at its multiplier must be what `planted_check` measures on the markets `synthetic_returns` builds
+    with the strengths x that multiplier: the same seeds, the same draws, the same mixing."""
+    closes = _closes()
+    targets: dict[PlantShape, float] = {p.shape: 2.0 for p in MIXED}
+    fit = calibrate_plants_scale(_mixed_spec(), targets, closes, draws=3, seed=310, iters=5, timeframe_ns=D)
+    scaled = tuple(Plant(p.shape, p.strength * fit.multiplier) for p in MIXED)
+    weights: dict[PlantShape, float] = {p.shape: 0.25 for p in MIXED}
+    check = planted_check(closes, _mixed_spec(scaled), draws=3, seed=310, weights=weights, timeframe_ns=D)
+    assert set(check.mean_z) == set(fit.mean_z)
+    for shape in check.shapes:
+        assert fit.mean_z[shape] == pytest.approx(check.mean_z[shape], rel=1e-12), shape

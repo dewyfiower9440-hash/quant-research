@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import zlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, cast, get_args
 
@@ -370,12 +370,23 @@ def plant_tilts(
         _known_shape(shape)
         if shape not in TILT_SHAPES:
             raise ValueError(f"{shape!r} is not a cross-sectional tilt; one of {TILT_SHAPES}")
-    raw: dict[PlantShape, F64] = {s: _raw_tilt(s, rets, inputs) for s in TILT_SHAPES if s in shapes}
+    return _mixed_tilts(_raw_tilts(shapes, rets, inputs), plant_corr)
+
+
+def _raw_tilts(shapes: Collection[PlantShape], rets: F64, inputs: PlantInputs | None) -> dict[PlantShape, F64]:
+    """`_raw_tilt` of every tilt shape in `shapes`, in the order of TILT_SHAPES (the order the mixing sums them)."""
+    return {s: _raw_tilt(s, rets, inputs) for s in TILT_SHAPES if s in shapes}
+
+
+def _mixed_tilts(raw: Mapping[PlantShape, F64], plant_corr: float) -> dict[PlantShape, F64]:
+    """The tilts of `raw` (in TILT_SHAPES order) mixed with their common part (`plant_tilts`); `raw` itself when
+    nothing is mixed. Never writes into `raw`'s arrays (a fit keeps them for all its steps)."""
     if plant_corr == 0.0 or len(raw) < 2:
-        return raw
-    n = rets.shape[1]
+        return dict(raw)
+    shape_of = next(iter(raw.values())).shape
+    n = shape_of[1]
     norm = math.sqrt(sum((0.5 - j / (n - 1)) ** 2 for j in range(n))) if n > 1 else 0.0  # of a full rank row
-    common = np.zeros(rets.shape)
+    common = np.zeros(shape_of)
     for tilt in raw.values():
         common += tilt
     unit = _rescaled(common / len(raw), norm)
@@ -388,13 +399,18 @@ def plant_tilts(
     return mixed
 
 
-def _planted(out: F64, spec: SyntheticSpec, inputs: PlantInputs | None) -> F64:
+def _planted(
+    out: F64, spec: SyntheticSpec, inputs: PlantInputs | None, raw: Mapping[PlantShape, F64] | None = None
+) -> F64:
     """The null log returns `out` with every plant of `spec` applied in the fixed order: all tilts, read from
-    `out` itself (nothing planted yet) and from `inputs`, added at once; then the slow reversion."""
+    `out` itself (nothing planted yet) and from `inputs`, added at once; then the slow reversion. `raw`: the
+    unmixed tilts `_raw_tilts` read from these same null returns and inputs (a fit keeps them per market: they do
+    not depend on the strengths), instead of reading them again."""
     strengths: dict[PlantShape, float] = {p.shape: float(p.strength) for p in spec.plants}
     shapes: list[PlantShape] = [s for s in TILT_SHAPES if s in strengths]
     if shapes:
-        tilts = plant_tilts(shapes, out, inputs=inputs, plant_corr=spec.plant_corr)
+        read: dict[PlantShape, F64] = _raw_tilts(shapes, out, inputs) if raw is None else {s: raw[s] for s in shapes}
+        tilts = _mixed_tilts(read, spec.plant_corr)
         added = np.zeros(out.shape)
         for shape in shapes:
             added += strengths[shape] * tilts[shape]
@@ -466,6 +482,59 @@ def plant_oracle_pnl(
     simple = np.expm1(rets)
     tilt = plant_tilts(listed, simple, inputs=inputs, plant_corr=plant_corr)[shape]
     return np.asarray((tilt * simple)[PLANT_WARMUP[shape] :].mean(axis=1), dtype=np.float64)
+
+
+def plant_oracle_pnls(
+    rets: F64,
+    planted: Sequence[PlantShape],
+    *,
+    inputs: PlantInputs | None = None,
+    plant_corr: float = 0.0,
+) -> dict[PlantShape, F64]:
+    """The oracle of EVERY plant of a market at once (`planted` = the market's list): per shape bit for bit
+    `plant_oracle_pnl(shape, rets, inputs=inputs, planted=planted, plant_corr=plant_corr)`, but the market's tilts
+    are read once for all shapes (`plant_oracle_pnl` reads every listed tilt again for each shape)."""
+    return _oracle_pnls(rets, planted, inputs=inputs, plant_corr=plant_corr, kept={})
+
+
+def _oracle_pnls(
+    rets: F64,
+    planted: Sequence[PlantShape],
+    *,
+    inputs: PlantInputs | None,
+    plant_corr: float,
+    kept: Mapping[PlantShape, F64],
+) -> dict[PlantShape, F64]:
+    """`plant_oracle_pnls`; `kept`: raw tilts of input shapes already read from these `inputs` (an input shape's
+    tilt reads the inputs only, never the returns, so the tilt a fit read from the null market is the oracle's)."""
+    for shape in planted:
+        _known_shape(shape)
+    if len(set(planted)) != len(planted):
+        raise ValueError(f"a shape is planted more than once: {sorted(planted)}")
+    if not (math.isfinite(plant_corr) and 0.0 <= plant_corr < 1.0):
+        raise ValueError(f"plant_corr must be in [0, 1), got {plant_corr}")
+    out: dict[PlantShape, F64] = {}
+    if "slow_reversion" in planted:
+        out["slow_reversion"] = oracle_pnl("slow_reversion", rets)
+    listed: list[PlantShape] = [s for s in TILT_SHAPES if s in planted]
+    if not listed:
+        return out
+    simple = np.expm1(rets)
+
+    def raw_of(shape: PlantShape) -> F64:
+        return kept[shape] if shape in kept and shape in INPUT_SHAPES else _raw_tilt(shape, simple, inputs)
+
+    if plant_corr and len(listed) >= 2:  # the oracles hold the mixed tilts of the market's whole list
+        tilts = _mixed_tilts({s: raw_of(s) for s in listed}, plant_corr)
+        for shape in listed:
+            out[shape] = np.asarray((tilts[shape] * simple)[PLANT_WARMUP[shape] :].mean(axis=1), dtype=np.float64)
+        return out
+    for shape in listed:  # each oracle holds its own unmixed tilt (`plant_oracle_pnl` with a list of one)
+        if shape == "cross":
+            out[shape] = oracle_pnl("cross", rets)
+        else:
+            out[shape] = np.asarray((raw_of(shape) * simple)[PLANT_WARMUP[shape] :].mean(axis=1), dtype=np.float64)
+    return out
 
 
 def combined_oracle_pnl(pnls: Mapping[PlantShape, F64], weights: Mapping[PlantShape, float]) -> F64:
@@ -762,44 +831,57 @@ PLANT_SCALE_START = 1.0  # `calibrate_plants_scale`: the common multiplier of st
 PLANT_SCALE_LIMIT = 64.0
 
 
+def _daily_bars(fit: str, timeframe_ns: int) -> None:
+    """The fits turn bars into days for the target z (one bar a day): other bars are refused."""
+    if timeframe_ns != DAY_NS:
+        raise ValueError(
+            f"{fit} counts one bar a day for the target z: it needs daily bars (timeframe_ns {DAY_NS}),"
+            f" got {timeframe_ns}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _Draw:
     """One market of a fit before anything is planted: what does not depend on the strengths being tried."""
 
     null: F64  # the null log returns of the market's seed; planted on a copy, never changed
     inputs: PlantInputs | None  # only the matrices the planted shapes read (the other is an empty array)
+    # the unmixed tilt of every planted tilt shape read from `null` and `inputs` (`_raw_tilts`): what the planting
+    # reads at every strength, and for an input shape also its oracle's tilt; read-only arrays
+    raw: dict[PlantShape, F64]
 
 
 def _draw(closes: F64, spec: SyntheticSpec, seed: int, timeframe_ns: int) -> _Draw:
     """Market `seed` of `spec` without its plants: the null returns `synthetic_returns` plants `spec` on (the same
-    draws: the spec without plants ends where the planting starts) and, when a planted shape reads them, the
-    inputs of the seed as `synthetic_panel` draws them on bars of `timeframe_ns`."""
+    draws: the spec without plants ends where the planting starts), when a planted shape reads them the inputs of
+    the seed as `synthetic_panel` draws them on bars of `timeframe_ns`, and the unmixed tilts of the planted tilt
+    shapes read from both (they do not depend on the strengths)."""
     null = synthetic_returns(closes, replace(spec, plants=(), plant_corr=0.0), np.random.default_rng(seed))
     read = {p.shape for p in spec.plants} & INPUT_SHAPES
-    if not read:
-        return _Draw(null, None)
-    full = null_plant_inputs(
-        closes.shape[1], null.shape[0] + 1, seed=seed, timeframe_ns=timeframe_ns, prefix_stable=spec.prefix_stable
-    )
-    unread = np.zeros((0, 0))
-    return _Draw(
-        null,
-        PlantInputs(
+    inputs: PlantInputs | None = None
+    if read:
+        full = null_plant_inputs(
+            closes.shape[1], null.shape[0] + 1, seed=seed, timeframe_ns=timeframe_ns, prefix_stable=spec.prefix_stable
+        )
+        unread = np.zeros((0, 0))
+        inputs = PlantInputs(
             premium=full.premium if "premium_tilt" in read else unread,
             funding=full.funding if "funding_tilt" in read else unread,
-        ),
-    )
+        )
+    raw = _raw_tilts({p.shape for p in spec.plants}, null, inputs)
+    for tilt in raw.values():
+        tilt.setflags(write=False)
+    return _Draw(null, inputs, raw)
 
 
 def _oracle_zs(draw: _Draw, spec: SyntheticSpec) -> dict[PlantShape, float]:
     """The oracle z of every plant of `spec` on the market of `draw` planted with `spec` (bit for bit the market
     `synthetic_returns` gives that spec and seed: the same null returns, the same planting)."""
-    rets = _planted(draw.null.copy(), spec, draw.inputs)
+    rets = _planted(draw.null.copy(), spec, draw.inputs, draw.raw)
     planted: set[PlantShape] = {p.shape for p in spec.plants}
     shapes: tuple[PlantShape, ...] = tuple(s for s in PLANT_ORDER if s in planted)
-    return {
-        s: _z(plant_oracle_pnl(s, rets, inputs=draw.inputs, planted=shapes, plant_corr=spec.plant_corr)) for s in shapes
-    }
+    pnls = _oracle_pnls(rets, shapes, inputs=draw.inputs, plant_corr=spec.plant_corr, kept=draw.raw)
+    return {s: _z(pnls[s]) for s in shapes}
 
 
 def calibrate_plant(
@@ -824,12 +906,14 @@ def calibrate_plant(
     of markets and halvings have no default: a z of 0.7 to 1.4 against a spread of about 1 a market needs hundreds
     (the registration's number).
     Memory: every market's null returns are drawn once and kept for the whole fit (days x symbols x 8 bytes a
-    draw), and for an input shape the one input matrix it reads (as much again); each step plants on a copy."""
+    draw), for an input shape the one input matrix it reads (as much again), and for a tilt shape its tilt read
+    from the null market (as much again); each step plants on a copy. Daily bars only (`timeframe_ns` DAY_NS)."""
     _known_shape(shape)
     if not (math.isfinite(annual_sr) and annual_sr > 0):
         raise ValueError(f"annual_sr must be finite and > 0, got {annual_sr}")
     if draws < 1:
         raise ValueError(f"calibrate_plant needs >= 1 draws, got {draws}")
+    _daily_bars("calibrate_plant", timeframe_ns)
     z = annual_sr_to_z(annual_sr, days)
     bare = SyntheticSpec(block_len=block_len, hours=days + 1, null=null, prefix_stable=prefix_stable)
     kept = [_draw(closes, replace(bare, plants=(Plant(shape, 0.0),)), seed + i, timeframe_ns) for i in range(draws)]
@@ -882,8 +966,9 @@ def calibrate_plants_scale(
     part of what the other plants pay, and plants also work on each other without mixing. One multiplier keeps the
     proportions of the strengths; it does NOT bring each plant to its own target (see `PlantsScale.ratios`).
     Bisection as `calibrate_plant`, from PLANT_SCALE_START up to PLANT_SCALE_LIMIT; a mean ratio that no m in that
-    range brackets is refused (so is a spec whose strengths are all 0). Memory: a market's null returns and the
-    input matrices its plants read are kept for the whole fit."""
+    range brackets is refused (so is a spec whose strengths are all 0). Memory: a market's null returns, the
+    input matrices its plants read and one tilt per tilt plant read from the null market (each days x symbols x 8
+    bytes) are kept for the whole fit. Daily bars only (`timeframe_ns` DAY_NS)."""
     if not spec.plants:
         raise ValueError("calibrate_plants_scale: the spec has no plant")
     planted: set[PlantShape] = {p.shape for p in spec.plants}
@@ -897,6 +982,7 @@ def calibrate_plants_scale(
         raise ValueError(f"calibrate_plants_scale needs >= 1 draws, got {draws}")
     if spec.hours is None:
         raise ValueError("calibrate_plants_scale needs the spec's hours (the days of the target z)")
+    _daily_bars("calibrate_plants_scale", timeframe_ns)
     target_z: dict[PlantShape, float] = {s: annual_sr_to_z(targets[s], spec.hours - 1) for s in shapes}
     kept = [_draw(closes, spec, seed + i, timeframe_ns) for i in range(draws)]
 
@@ -1017,9 +1103,8 @@ def planted_check(
             else None
         )
         rets = synthetic_returns(closes, spec, np.random.default_rng(seed + i), inputs=given)
-        pnls: dict[PlantShape, F64] = {
-            s: plant_oracle_pnl(s, rets, inputs=given, planted=shapes, plant_corr=spec.plant_corr) for s in shapes
-        }
+        every = plant_oracle_pnls(rets, shapes, inputs=given, plant_corr=spec.plant_corr)
+        pnls: dict[PlantShape, F64] = {s: every[s] for s in shapes}
         zs.append([_z(pnls[s]) for s in shapes])
         combined.append(_z(combined_oracle_pnl(pnls, weights)))
         bars = min(p.shape[0] for p in pnls.values())
