@@ -682,6 +682,15 @@ def combined_report_problems(
     z4 = [r for r in rows if str(r.get("key", "")).split("|")[2:3] == [Z4]]
     if no_oracle := [str(r.get("key")) for r in z4 if not isinstance(r.get("oracle_pass"), bool)]:
         out.append(f"{len(no_oracle)} z4 rows have no oracle result, e.g. {no_oracle[0]}")
+    # the oracle's bar must be that of the days the batch pooled (both span modes), when it reached the comparison
+    drift: list[str] = []
+    for r in z4:
+        arm = r.get(ARM_KEY)
+        days = cast(Mapping[str, object], arm).get("pooled_days") if isinstance(arm, Mapping) else None
+        if isinstance(days, int) and not isinstance(days, bool) and r.get("bar_days") != days:
+            drift.append(str(r.get("key")))
+    if drift:
+        out.append(f"{len(drift)} z4 rows have bar_days other than the arm's pooled_days, e.g. {drift[0]}")
     return out
 
 

@@ -379,8 +379,8 @@ def test_an_m_rho_combined_batch_is_judged_at_e2_s_bar(root: Path, monkeypatch: 
         assert arm[e7.M_RHO_FLAG] == e7.stage1_candidate(arm, spec)
         assert ("verdict" in arm) == arm[e7.M_RHO_FLAG]
         assert row["oracle_bar"] == pytest.approx(m_rho_bar(row["oracle_n"], row["bar_days"], 0.5), rel=1e-12)
-        if isinstance(arm["pooled_days"], int):  # the M-rho bar of the arm's own days and N
-            assert arm["bar_m_rho"] == pytest.approx(row["oracle_bar"], rel=1e-12)
+        assert isinstance(arm["pooled_days"], int)  # precondition: the batch reached the pooled comparison
+        assert arm["bar_m_rho"] == pytest.approx(row["oracle_bar"], rel=1e-12)  # the arm's own days and N
 
 
 # ---- the registered combined rule and the report
@@ -434,6 +434,27 @@ def test_a_registered_combined_round_must_be_the_one_the_rule_gives(
     _write(sd, _arm_rows(c1_wins=True))
     assert MAIN(["combined", "--round", "1", "--arms", "c1", "--limit", "0", "--root", str(root)]) == 0
     assert not (root / "run" / "e7-combined-1").exists() or not list((root / "run" / "e7-combined-1").glob("*.jsonl"))
+
+
+def test_a_registered_combined_round_refuses_its_own_rows_of_another_registration(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Round n's own state holding a row written under another registration sha stops the round before it runs."""
+    _patch(monkeypatch)
+    _register(monkeypatch)
+    _write(root / "run" / "e7-realistic", _arm_rows(c1_wins=True))
+    folder = root / "run" / "e7-combined-1"
+    key = e7.combined_key(1, "z4", e7.z4_family(0), 0)
+    row = {"key": key, "round": 1, "arms": ["c1"], e7.ARM_KEY: {"cause": "sparse", "r0": False}}
+    row |= {"alpha": e7.z4_alpha(0), "oracle_pass": False} | _prov(e7.digest(SPEC), "r" * 64)
+    _write(folder, {"z4": [row]})
+    before = folder.joinpath("z4.jsonl").read_bytes()
+    # --limit 0: a missing refusal returns at once instead of running the round
+    assert MAIN(["combined", "--round", "1", "--arms", "c1", "--limit", "0", "--root", str(root)]) == 3
+    assert "registration_sha256" in capsys.readouterr().out
+    assert folder.joinpath("z4.jsonl").read_bytes() == before  # nothing ran
+    _write(folder, {"z4": [row | {"registration_sha256": REG}]})  # the same row under this registration resumes
+    assert MAIN(["combined", "--round", "1", "--arms", "c1", "--limit", "0", "--root", str(root)]) == 0
 
 
 def test_the_report_refuses_without_the_registration_or_with_rows_of_another(

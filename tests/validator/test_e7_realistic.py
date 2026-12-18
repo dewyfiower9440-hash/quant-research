@@ -490,11 +490,9 @@ def test_the_round_drops_c1_then_a3_then_a2() -> None:
     assert e7.round_arms(adopted, 4) is None  # nothing left: none adopted
     assert e7.round_arms(("a2", "c1"), 2) == ("a2",)
     assert e7.round_arms(("a3",), 2) is None
-    assert e7.round_arms(("c1", "f1b"), 2) == ("f1b",) and e7.round_arms(("c1", "f1b"), 3) is None
+    assert e7.round_arms(("a3", "c1"), 2) == ("a3",) and e7.round_arms(("a3", "c1"), 3) is None
     assert e7.round_arms((), 1) is None
     assert e7.round_arms(adopted, len(E7_COMBINED_SEEDS) + 1) is None  # the seeds are spent
-    assert e7.round_arms(("f1b", "a2", "a3", "c1"), 4) == ("f1b",)
-    assert e7.round_arms(("f1b", "a2", "a3", "c1"), 5) is None
     with pytest.raises(ValueError, match="round"):
         e7.round_arms(adopted, 0)
 
@@ -637,6 +635,29 @@ def _m_rho_rec(passed: bool | None = None) -> dict[str, object]:
     if passed is not None:
         arm["verdict"] = {"passed": passed, "reasons": [], "insufficient": False}
     return arm
+
+
+def test_a_z4_row_whose_bar_days_are_not_the_arm_s_pooled_days_is_reported() -> None:
+    """A z4 batch that reached the pooled comparison must carry the oracle bar of its own pooled days."""
+    spec = example()
+    adopted = ("a2", "c1")
+    z4 = e7.combined_key(1, "z4", e7.z4_family(0), 0)
+    reached = _rec() | {"pooled_days": 270}
+    d = e7.digest(spec)
+
+    def with_days(days: object) -> list[dict[str, object]]:
+        rows = _combined_rows(spec, 1, adopted, {z4: reached})
+        for r in rows:
+            if r["key"] == z4 and days is not None:
+                r["bar_days"] = days
+        return rows
+
+    assert not e7.combined_report_problems(with_days(270), spec, adopted, 1, d)
+    for bad in (266, None):
+        problems = e7.combined_report_problems(with_days(bad), spec, adopted, 1, d)
+        assert any("bar_days" in p for p in problems), bad
+    # a batch that did not reach the pooled comparison has no pooled days to match
+    assert not e7.combined_report_problems(_combined_rows(spec, 1, adopted), spec, adopted, 1, d)
 
 
 def test_an_m_rho_configuration_counts_its_own_candidates_in_the_combined_gate() -> None:

@@ -676,7 +676,8 @@ def combined_problem(root: Path, spec: E7Spec, n: int, arms: tuple[str, ...]) ->
     if problems := report_problems(rows, spec, d):
         return "the arm measurements are not whole: " + "; ".join(problems)
     rounds = _rounds(root, n)
-    if problems := registration_row_problems([*rows, *(r for part in rounds.values() for r in part)]):
+    own = _round_rows(root, n) if round_dir(root, n, False).exists() else []  # round n's own rows (a resume)
+    if problems := registration_row_problems([*rows, *(r for part in rounds.values() for r in part), *own]):
         return "; ".join(problems)
     try:
         stage = judgment(rows, spec, d, rounds).stage
