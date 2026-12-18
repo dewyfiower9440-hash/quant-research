@@ -12,7 +12,11 @@ fitted on one window and carried to another, so the validator's holdout run uses
   a ridge penalty alpha / 2 * |w - e|^2 that pulls them to equal weights. Negative weights become 0, the rest is
   normalised to sum 1. alpha -> infinity gives equal weights.
 A lookback in which the rule is undefined (a flat ingredient, a singular system, no positive weight) keeps equal
-weights for that day."""
+weights for that day.
+
+ADR-085 A2 (powerplan P4a) adds a fourth kind outside the pre-check: fixed = weights registered before any result,
+one per ingredient, the same on every day. The T5 pre-check never passes weights to `check_combiner`, so it refuses
+a fixed combiner as before it existed; `choose_combiner` is the pre-check's and is not used for a fixed one."""
 
 from __future__ import annotations
 
@@ -25,13 +29,48 @@ import numpy as np
 from numpy.typing import NDArray
 
 F64 = NDArray[np.float64]
-CombinerKind = Literal["equal", "inv_vol", "ridge"]
+CombinerKind = Literal["equal", "inv_vol", "ridge", "fixed"]
 MIN_LOOKBACK_DAYS = 2
+# ADR-085 A2: how far the registered weights of a fixed combiner may be from summing to 1 (decimal fractions such
+# as 0.1 + 0.2 + 0.7 do not sum to exactly 1 in floating point)
+FIXED_WEIGHT_TOLERANCE = 1e-9
 
 
-def check_combiner(kind: CombinerKind, lookback_days: int | None, alpha: float | None) -> list[str]:
-    """Violations of a combiner's registered numbers (none: usable). Each kind takes exactly its own numbers."""
+def _check_fixed(
+    lookback_days: int | None, alpha: float | None, weights: Sequence[float] | None, components: int | None
+) -> list[str]:
     out: list[str] = []
+    if lookback_days is not None or alpha is not None:
+        out.append("combiner: fixed takes no lookback_days and no alpha")
+    if weights is None:
+        return [*out, "combiner: fixed needs weights (one per ingredient, each > 0, summing to 1)"]
+    if len(weights) < 2 or (components is not None and len(weights) != components):
+        wanted = "two or more" if components is None else str(components)
+        out.append(f"combiner: fixed needs one weight per ingredient ({wanted}), got {len(weights)}")
+    if not all(math.isfinite(w) and w > 0.0 for w in weights):
+        out.append("combiner: every fixed weight must be finite and > 0")
+    elif abs(math.fsum(weights) - 1.0) > FIXED_WEIGHT_TOLERANCE:
+        out.append(f"combiner: the fixed weights must sum to 1, got {math.fsum(weights)!r}")
+    return out
+
+
+def check_combiner(
+    kind: CombinerKind,
+    lookback_days: int | None,
+    alpha: float | None,
+    *,
+    weights: Sequence[float] | None = None,
+    components: int | None = None,
+) -> list[str]:
+    """Violations of a combiner's registered numbers (none: usable). Each kind takes exactly its own numbers.
+    `weights` belong to the kind "fixed" only (ADR-085 A2): one per ingredient (`components`, where the caller knows
+    the count), each finite and > 0, summing to 1 within FIXED_WEIGHT_TOLERANCE. A caller that passes no weights
+    refuses every fixed combiner."""
+    if kind == "fixed":
+        return _check_fixed(lookback_days, alpha, weights, components)
+    out: list[str] = []
+    if weights is not None:
+        out.append(f"combiner: {kind} takes no weights (only fixed does)")
     if kind == "equal":
         if lookback_days is not None or alpha is not None:
             out.append("combiner: equal takes no lookback_days and no alpha")
@@ -73,26 +112,37 @@ def _ridge(past: F64, alpha: float) -> F64 | None:
 
 
 def causal_weights(
-    returns: F64, kind: CombinerKind, *, lookback_days: int | None = None, alpha: float | None = None
+    returns: F64,
+    kind: CombinerKind,
+    *,
+    lookback_days: int | None = None,
+    alpha: float | None = None,
+    weights: Sequence[float] | None = None,
 ) -> F64:
     """Weights (days x k) of the k ingredients for every day of `returns` (days x k, one run's daily returns in
-    order). Row d is computed from rows d - lookback_days .. d - 1 only; earlier rows are equal weights."""
-    problems = check_combiner(kind, lookback_days, alpha)
+    order). Row d is computed from rows d - lookback_days .. d - 1 only; earlier rows are equal weights. The kind
+    "fixed" (ADR-085 A2) reads nothing: every row, the first included, is the registered `weights` in the
+    ingredients' column order."""
+    problems = check_combiner(kind, lookback_days, alpha, weights=weights)
     if problems:
         raise ValueError("; ".join(problems))
     r = np.asarray(returns, dtype=np.float64)
     if r.ndim != 2 or r.shape[1] < 2:
         raise ValueError(f"a combination needs two or more ingredients, got returns of shape {r.shape}")
     days, k = r.shape
-    weights = np.full((days, k), 1.0 / k, dtype=np.float64)
+    if kind == "fixed" and weights is not None:
+        if problems := check_combiner(kind, lookback_days, alpha, weights=weights, components=k):
+            raise ValueError("; ".join(problems))
+        return np.asarray(np.tile(np.asarray(weights, dtype=np.float64), (days, 1)), dtype=np.float64)
+    out = np.full((days, k), 1.0 / k, dtype=np.float64)
     if kind == "equal" or lookback_days is None:
-        return weights
+        return out
     for d in range(lookback_days, days):
         past = r[d - lookback_days : d]
         w = _inv_vol(past) if kind == "inv_vol" else _ridge(past, float(alpha or 0.0))
         if w is not None:
-            weights[d] = w
-    return weights
+            out[d] = w
+    return out
 
 
 def combine_returns(returns: F64, weights: F64) -> F64:

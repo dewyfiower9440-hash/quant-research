@@ -6,8 +6,8 @@ the one set of metrics the trial stores.
 
 Two cost statements, both in the trial's flags: ingredient costs are NOT netted (two ingredients trading against
 each other both pay: an overstatement), and moving capital between ingredients when a rule changes the weights
-is NOT charged (an understatement, for inv_vol and ridge only; equal weights never move). The net sign is not
-known for a rule combiner.
+is NOT charged (an understatement, for inv_vol and ridge only; equal weights and the fixed weights of ADR-085 A2
+never move). The net sign is not known for a rule combiner.
 
 `entries` is the SMALLEST ingredient's count, not the sum: the validator's minimum-entries rule must hold for
 every ingredient, or a rule that puts most of the weight on a rarely trading ingredient would pass it on the
@@ -73,7 +73,13 @@ def combine_parts(parts: Sequence[Part], combiner: Combiner, capital: float) -> 
     if not same_days(parts):
         raise ValueError("the ingredients cover different days")
     returns: F64 = np.column_stack([p.daily for p in parts]).astype(np.float64)
-    weights = causal_weights(returns, combiner.kind, lookback_days=combiner.lookback_days, alpha=combiner.alpha)
+    weights = causal_weights(
+        returns,
+        combiner.kind,
+        lookback_days=combiner.lookback_days,
+        alpha=combiner.alpha,
+        weights=combiner.weights,  # ADR-085 A2: a fixed combiner's registered weights, in the ingredients' order
+    )
     daily = combine_returns(returns, weights)
     worst = combine_returns(np.column_stack([p.worst for p in parts]).astype(np.float64), weights)
     mean_w: F64 = (

@@ -132,6 +132,9 @@ def test_a_list_states_every_number_and_keeps_equal_weights_first() -> None:
         ({"combiners": [{"kind": "equal"}, {"kind": "equal"}]}, "each kind once"),
         ({"combiners": [{"kind": "equal"}, {"kind": "ridge", "lookback_days": 30}]}, "alpha"),
         ({"combiners": []}, "combiners"),
+        # ADR-085 A2's fixed weights are not a pre-check combiner: the list is refused as before the kind existed
+        ({"combiners": [{"kind": "equal"}, {"kind": "fixed", "weights": [0.5, 0.5]}]}, "combiner: fixed"),
+        ({"combiners": [{"kind": "equal", "weights": [0.5, 0.5]}]}, "takes no weights"),
         ({"ingredients": [momentum("a", "price", 48), momentum("a", "flow", 72)]}, "distinct"),
         ({"ingredients": [momentum(f"i{k}", "price", 48) for k in range(9)]}, "ingredients"),
         ({"ingredients": [momentum("a", "price", 48, ("lookback", "quantile", "lookback"))]}, "axes"),

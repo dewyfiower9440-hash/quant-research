@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from quant_research.strategy.canonical import canonical_spec, spec_hash
@@ -123,6 +125,80 @@ def test_s0_refuses_the_t5_family_without_ingredients_and_ingredients_under_anot
 def test_combination_refuses_an_empty_list() -> None:
     with pytest.raises(ValueError, match="ingredient"):
         combination((), EQUAL)
+
+
+# powerplan P4a (2026-12-18), ADR-085 A2: the combiner kind "fixed". Hashes computed on main 0c2966e, before
+# `Combiner.weights` existed (tests/validator/test_composite_process.py's momentum ingredients, lookbacks 24 / 48).
+HASHES_BEFORE_FIXED = {
+    "plain": "6c5d292dc336fcb1c6a6fef282e118c7b95011007fe91411e16e29771bfe8672",
+    "template": "33c24f0dc67f230191f712b56907fbf312b606d3e9d8191f3b3d3a8518be465c",
+    "equal": "b3198718be2f20e5829a74d6dd57e83e7d8f31d6909d6edd46a49b35b5f107d2",
+    "inv_vol": "aa8a9ce6a7a0ae32cb78bd3a4af0bec2469b41263059ffba5de3f37181b85719",
+    "ridge": "b4cc8376e72a2c9c503589a9edb6db770b03544861b433560a10b7775d6fc1d7",
+    "f1b": "55861660128a12688d06fee8136bda4e103e4545ebcdadb92d4cc6201e41058d",
+    "v5_point": "6eaa2b17891fea92cbdab499f365e2c69446919fdeef21a731a2cc62edac11b1",
+}
+
+
+def _momentum(lookback: int) -> StrategySpec:
+    from quant_research.strategy.templates import build
+
+    body = build("momentum", {"lookback": lookback, "quantile": 0.6}, n=2).model_dump(mode="json")
+    body["sizing"] = {**body["sizing"], "method": "equal"}
+    return StrategySpec.model_validate(body)
+
+
+def test_existing_spec_hashes_are_unchanged() -> None:
+    """A plain spec, the three earlier combiners, an F1b combination (the cell's family) and a v5 grid point hash
+    to what they did before the combiner could carry weights."""
+    from quant_research.strategy.space import build_point, signal_grid, space_of
+    from quant_research.strategy.templates import build
+
+    a, b = _momentum(24), _momentum(48)
+    space = space_of("low_vol@1d/v5")
+    now = {
+        "plain": spec_hash(a),
+        "template": spec_hash(build("momentum", {"lookback": 24, "quantile": 0.6}, n=2)),
+        "equal": spec_hash(combination((a, b), EQUAL)),
+        "inv_vol": spec_hash(combination((a, b), Combiner(kind="inv_vol", lookback_days=3))),
+        "ridge": spec_hash(combination((a, b), Combiner(kind="ridge", lookback_days=20, alpha=1.0))),
+        "f1b": spec_hash(combination((a, b), EQUAL, family="momentum")),
+        "v5_point": spec_hash(build_point(space, signal_grid(space)[0])),
+    }
+    assert now == HASHES_BEFORE_FIXED
+    assert spec_hash(templates()["trend"]) == TREND_HASH
+    for combiner in (EQUAL, Combiner(kind="inv_vol", lookback_days=3)):
+        assert "weights" not in cast(dict[str, object], canonical_spec(combination((a, b), combiner))["combiner"])
+
+
+def test_a_fixed_weight_combination_hashes_its_weights_with_their_ingredients() -> None:
+    """The listing order is not logic, the pairing of weight and ingredient is: the same pairs in another order are
+    the same spec, the same weights on the other ingredients are another spec, and so is any other weight."""
+    a, b, c = _ingredients()
+    base = combination((a, b), Combiner(kind="fixed", weights=(0.7, 0.3)))
+    assert check(base) == []
+    assert parse_spec(base.model_dump_json()) == base
+    assert spec_hash(combination((b, a), Combiner(kind="fixed", weights=(0.3, 0.7)))) == spec_hash(base)
+    assert spec_hash(combination((a, b), Combiner(kind="fixed", weights=(0.3, 0.7)))) != spec_hash(base)
+    assert spec_hash(combination((a, b), Combiner(kind="fixed", weights=(0.6, 0.4)))) != spec_hash(base)
+    assert spec_hash(combination((a, c), Combiner(kind="fixed", weights=(0.7, 0.3)))) != spec_hash(base)
+    assert spec_hash(combination((a, b), Combiner(kind="fixed", weights=(0.5, 0.5)))) != spec_hash(
+        combination((a, b), EQUAL)
+    )  # a fixed half / half is registered as fixed: another spec than the equal rule
+    canon = canonical_spec(combination((b, a), Combiner(kind="fixed", weights=(0.3, 0.7))))
+    assert canon == canonical_spec(base)
+    assert cast(dict[str, object], canon["combiner"])["kind"] == "fixed"
+
+
+def test_s0_refuses_fixed_weights_that_do_not_fit_the_ingredients() -> None:
+    a, b, c = _ingredients()
+    assert any("one weight per" in v for v in check(combination((a, b, c), Combiner(kind="fixed", weights=(0.7, 0.3)))))
+    assert any("sum to 1" in v for v in check(combination((a, b), Combiner(kind="fixed", weights=(0.7, 0.2)))))
+    assert any("> 0" in v for v in check(combination((a, b), Combiner(kind="fixed", weights=(1.0, 0.0)))))
+    assert any("weights" in v for v in check(combination((a, b), Combiner(kind="fixed"))))
+    for kind in ("equal", "inv_vol", "ridge"):  # a rule combiner with weights is no spec at all
+        with pytest.raises(ValueError, match="takes no weights"):
+            Combiner.model_validate({"kind": kind, "weights": [0.5, 0.5]})
 
 
 def test_the_placeholder_signal_reads_no_dataset_of_its_own() -> None:

@@ -80,6 +80,63 @@ def test_the_validator_re_runs_the_stored_combination_and_gets_the_same_daily_re
     assert venv.vstore.budget(EPOCH) == (LENIENT.k, 1)  # one combination, one query
 
 
+def test_the_validator_re_runs_a_fixed_weight_combination_with_its_weights(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    """Powerplan P4a (ADR-085 A2): a combination under `Combiner(kind="fixed")` goes through the same outbox path
+    (ADR-073 decision 5), and the validator's holdout run of the stored spec uses the registered weights: it equals
+    research's run of that spec on the holdout panel and differs from the equal-weight combination's."""
+    sel, conf = panels
+    fixed = combination((ingredient(24), ingredient(48)), Combiner(kind="fixed", weights=(0.8, 0.2)))
+    own = run_backtest(fixed, sel, venv.catalog, venv.ledger, RunConfig(engine="event"), stage="S3", fold="a2")
+    assert own.status == "done"
+    rid = submit_candidate(venv.research, own.trial_id, rule=LENIENT, kind="precheck", now_ns=1)
+    cfg = validator_run_config(0, None)
+    expected = run_backtest(fixed, conf, venv.catalog, venv.ledger, cfg, stage="reference", fold="expected")
+    equal = run_backtest(
+        combination((ingredient(24), ingredient(48)), Combiner(kind="equal")),
+        conf,
+        venv.catalog,
+        venv.ledger,
+        cfg,
+        stage="reference",
+        fold="equal",
+    )
+    assert expected.status == "done" and equal.status == "done"
+    seen: list[StrategySpec] = []
+    ((got_rid, status, passed),) = venv.run(provider(conf, seen), LENIENT)
+    assert (got_rid, status) == (rid, "judged") and isinstance(passed, bool)
+    assert {spec_hash(s) for s in seen} == {spec_hash(fixed)}
+    assert all(s.combiner is not None and s.combiner.weights == (0.8, 0.2) for s in seen)
+    holdout = fold_pnl(venv.vresearch, "holdout")
+    assert np.array_equal(holdout, fold_pnl(venv.research, "expected"))
+    assert not np.allclose(holdout, fold_pnl(venv.research, "equal"))  # precondition: the weights are felt
+    assert venv.vstore.budget(EPOCH) == (LENIENT.k, 1)  # one bundle, one query
+    # the other weights are another spec for the one-query-per-spec rule; the same pairs listed the other way are not
+    cfg3 = RunConfig(engine="event")
+    same = run_backtest(
+        combination((ingredient(48), ingredient(24)), Combiner(kind="fixed", weights=(0.2, 0.8))),
+        sel,
+        venv.catalog,
+        venv.ledger,
+        cfg3,
+        stage="S3",
+        fold="b",
+    )
+    with pytest.raises(ValidatorError, match="spec"):
+        submit_candidate(venv.research, same.trial_id, rule=LENIENT, kind="precheck", now_ns=2)
+    other = run_backtest(
+        combination((ingredient(24), ingredient(48)), Combiner(kind="fixed", weights=(0.6, 0.4))),
+        sel,
+        venv.catalog,
+        venv.ledger,
+        cfg3,
+        stage="S3",
+        fold="c",
+    )
+    assert submit_candidate(venv.research, other.trial_id, rule=LENIENT, kind="precheck", now_ns=3) > 0
+
+
 def test_every_validator_run_of_a_combination_is_one_trial_in_the_validators_ledger(
     venv: Env, panels: tuple[Panel, Panel]
 ) -> None:

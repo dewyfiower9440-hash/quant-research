@@ -50,6 +50,7 @@ from quant_research.search.campaign import (
     CauseCode,
     Cell,
     classify,
+    is_prefixed,
     next_round,
 )
 from quant_research.search.cost_model import spec_ops
@@ -68,6 +69,15 @@ from quant_research.search.pipeline import (
     point_json,
     run_family_search,
     split_for_reward,
+)
+from quant_research.search.prefixed import (
+    BUNDLE_ID,
+    MAX_BUNDLES,
+    PrefixedBundle,
+    bundle_id_of,
+    bundle_spec,
+    bundles_of,
+    registered,
 )
 from quant_research.search.residual import sr_of
 from quant_research.search.s1 import S1Config
@@ -157,8 +167,18 @@ class CampaignConfig:
     # ADR-085 C1: the span of the cross S3; the default is left out of `identity()` (c1 / c2 / c3 resume), another
     # value is part of it, so a run never resumes under the other span. "evaluation" needs a `cross_panels` provider
     cross_span: CrossSpan = "confirmation"
+    # ADR-085 A2: the ids of the pre-fixed bundles (`search.prefixed`) this campaign runs as cells `a2.<id>`. Empty
+    # is left out of `identity()` (every campaign before resumes); otherwise the sorted ids are part of it. Whether
+    # an id is registered is checked where the registry is known (`run_campaign` / `run_batch`, before any batch)
+    prefixed: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if bad := [i for i in self.prefixed if not BUNDLE_ID.fullmatch(i)]:
+            raise ValueError(f"prefixed: bundle ids must match {BUNDLE_ID.pattern}, got {bad}")
+        if len(set(self.prefixed)) != len(self.prefixed) or len(self.prefixed) > MAX_BUNDLES:
+            raise ValueError(f"prefixed: at most {MAX_BUNDLES} different bundle ids, got {list(self.prefixed)}")
+        if self.prefixed and self.n_rule == "cell":
+            raise ValueError("prefixed: a pre-fixed bundle is judged under the raw N (n_rule 'raw'), not the cell rule")
         if self.cross_span not in ("confirmation", "evaluation"):
             raise ValueError(f"cross_span must be 'confirmation' or 'evaluation', got {self.cross_span!r}")
         if self.harness_recovery is not None:
@@ -223,6 +243,10 @@ class CampaignConfig:
             out["harness_recovery"] = list(self.harness_recovery)
         if self.cross_span == "confirmation":
             out.pop("cross_span")
+        if not self.prefixed:
+            out.pop("prefixed")
+        else:  # the set of bundles, as a JSON list (the order they are named in is not a setting)
+            out["prefixed"] = sorted(self.prefixed)
         return out
 
 
@@ -284,6 +308,32 @@ def missing_data(cell: Cell, panel: Panel, *, require_funding: bool = False) -> 
     if panel.funding.height == 0 and FUNDING_DATASET not in missing:
         missing = (*missing, FUNDING_DATASET)
     return missing
+
+
+def spec_missing(spec: StrategySpec, panel: Panel, *, require_funding: bool = False) -> tuple[str, ...]:
+    """`missing_data` for a cell that is one composite spec (ADR-085 A2): the datasets any ingredient's family needs
+    and the panel does not cover, with the same funding rule (as the pre-check's input rule, ADR-073)."""
+    also = ("funding",) if require_funding else ()
+    parts = spec.components or (spec,)
+    missing = [d for part in parts for d in missing_inputs(part.family, panel, also=also)]
+    if require_funding and panel.funding.height == 0:
+        missing.append(FUNDING_DATASET)
+    return tuple(dict.fromkeys(missing))
+
+
+def bundle_of(cell: Cell, config: CampaignConfig, bundles: Sequence[PrefixedBundle] | None) -> PrefixedBundle:
+    """The bundle a cell `a2.<id>` runs (ADR-085 A2). ValueError unless the campaign names the id
+    (`CampaignConfig.prefixed`), the id is registered (`bundles`: another registry than REGISTERED_BUNDLES) and the
+    cell is the bundle's one cell: its timeframe, top-M and window (the other window is no cell of the bundle)."""
+    bundle_id = bundle_id_of(cell.family)
+    if bundle_id not in config.prefixed:
+        raise ValueError(f"{cell.key}: bundle {bundle_id!r} is not in CampaignConfig.prefixed {list(config.prefixed)}")
+    bundle = registered(bundle_id, bundles)
+    if (cell.timeframe, cell.top_m, cell.window) != (bundle.timeframe, bundle.top_m, bundle.window):
+        raise ValueError(
+            f"{cell.key}: bundle {bundle.id} is registered on {bundle.timeframe} top{bundle.top_m} {bundle.window}"
+        )
+    return bundle
 
 
 def requires_funding(config: CampaignConfig) -> bool:
@@ -614,7 +664,7 @@ def s1_round_trips(calibration: CostCalibration) -> dict[str, float]:
 def cross_confirm(
     ledger: TrialLedger,
     catalog: Catalog,
-    space: Space,
+    space: Space | None,
     point: Point | None,
     own_s3_trial: int,
     other_confirmation: Panel,
@@ -623,15 +673,18 @@ def cross_confirm(
     seed: int,
     calibration: CostCalibration | None = None,
     spec: StrategySpec | None = None,
+    spec_tags: Mapping[str, object] | None = None,
 ) -> CrossResult | None:
     """Run (or reuse, on a replayed batch) the spec's S3 on the other window's confirmation split as one trial in fold
     `<fold>:x`, and pool its daily pnl with the own S3's. Each split is a separate backtest: no run crosses the sealed
     holdout between the research windows (v2.2 §2.1). None when the cross run was refused. `spec` (ADR-079): the
     F1b batch's own S3 spec (a combination) in place of the point's. `other_confirmation` is whatever panel of the
-    other window the caller hands over: under ADR-085 C1 its whole evaluation span; the pooled days follow it."""
+    other window the caller hands over: under ADR-085 C1 its whole evaluation span; the pooled days follow it.
+    `spec_tags` (ADR-085 A2): what a new trial of a given `spec` is tagged with in place of the F1b mark (a
+    pre-fixed bundle's own S3 spec; it has no space)."""
     if spec is None:
-        if point is None:
-            raise ValueError("cross_confirm needs a point or a spec")
+        if point is None or space is None:
+            raise ValueError("cross_confirm needs a point of a space, or a spec")
         spec = build_point(space, point)
     cfg = stage_config("event", seed, calibration)  # the pipeline's S3 engine
     h, conf = experiment_config(spec, other_confirmation, catalog, cfg)
@@ -640,8 +693,9 @@ def cross_confirm(
     if prior is not None:
         out = outcome_from_trial(ledger, prior)
     else:
+        mark: Mapping[str, object] = {"selection_rule": "f1b"} if spec_tags is None else spec_tags
         tags: dict[str, object] = {
-            **({"point": point_json(point)} if point is not None else {"selection_rule": "f1b"}),
+            **({"point": point_json(point)} if point is not None else mark),
             "cross_of": own_s3_trial,
             "rows": other_confirmation.frame.height,
             "ops": spec_ops(spec),
@@ -769,8 +823,22 @@ def run_batch(
     calibration: CostCalibration | None = None,
     s1_calibrated: bool = False,
     cross_panels: CrossPanels | None = None,
+    bundles: Sequence[PrefixedBundle] | None = None,
 ) -> tuple[CauseCode, BatchSummary, float]:
     cross_from = cross_provider(config, cross_panels)  # ADR-085 C1: refused before anything is evaluated
+    if is_prefixed(cell.family):  # ADR-085 A2: one pre-fixed spec, no search (`bundles`: a registry, tests)
+        return run_prefixed_batch(
+            state,
+            cell,
+            bundle_of(cell, config, bundles),
+            ledger=ledger,
+            catalog=catalog,
+            panels=panels,
+            config=config,
+            prior_s3=prior_s3 or {},
+            calibration=calibration,
+            cross_panels=cross_from,
+        )
     if infeasible(cell, config.space_version):  # before any panel is loaded: nothing is evaluated, no N
         return "infeasible", BatchSummary(0, 0, 0, 0, None, None, None, None, None, (), infeasible=True), 0.0
     selection, confirmation = panels(cell)
@@ -919,13 +987,113 @@ def run_batch(
     return cause, summary, reward
 
 
+PREFIXED_RULE = "prefixed"  # the `selection_rule` tag of a pre-fixed bundle's two S3 trials
+
+
+def run_prefixed_batch(
+    state: CampaignState,
+    cell: Cell,
+    bundle: PrefixedBundle,
+    *,
+    ledger: TrialLedger,
+    catalog: Catalog,
+    panels: PanelProvider,
+    config: CampaignConfig,
+    prior_s3: Mapping[str, int],
+    calibration: CostCalibration | None = None,
+    cross_panels: CrossPanels | None = None,
+) -> tuple[CauseCode, BatchSummary, float]:
+    """ADR-085 A2: the batch of a pre-fixed bundle's cell. The ONE spec `bundle_spec(bundle)` runs as the own S3 on
+    the cell's confirmation split and, when that S3 is positive and exposed, as the cross S3 on the other window
+    (`with_cross`: the campaign's pooling and bar). N grows by at most 2, counted exactly like a funnel batch
+    (`_judged`): the own S3 when it has an SR, the cross S3 when it ran; a refused own S3 is an `error` and adds
+    nothing. Nothing is searched or selected: no S1, no S2, no eligibility step, no correlation gate, no choice
+    among combiners and no reward run (reward 0; the cell retires after this batch, `CampaignState.record`, and
+    no cause moves it to another cell). The pair provider still builds the selection split; it is not evaluated.
+    A replayed batch reuses its trials."""
+    spec = bundle_spec(bundle)
+    confirmation = panels(cell)[1]
+    funded = requires_funding(config)
+    if missing := spec_missing(spec, confirmation, require_funding=funded):
+        return "data_missing", BatchSummary(0, 0, 0, 0, None, None, None, None, None, missing, prefixed=True), 0.0
+    pull = state.pulls.get(cell.key, 0)
+    seed = batch_seed(config.seed, cell, pull)
+    fold = f"{state.run_id}:{cell.key}:{pull}"
+    mark: dict[str, object] = {"selection_rule": PREFIXED_RULE, "bundle": bundle.id}
+    cfg = stage_config("event", seed, calibration)  # the pipeline's S3 engine
+    h, conf = experiment_config(spec, confirmation, catalog, cfg)
+    prior = existing_trial(ledger, experiment_key(h, conf), "S3", fold)
+    if prior is not None:
+        own = outcome_from_trial(ledger, prior)
+    else:
+        tags = {**mark, "rows": confirmation.frame.height, "ops": spec_ops(spec)}
+        own = run_backtest(spec, confirmation, catalog, ledger, cfg, stage="S3", fold=fold, tags=tags)
+    threshold = s3_null_threshold(state.history, cell.window, _days(confirmation), prior=prior_s3.get(cell.window, 0))
+    del confirmation  # one window's panel in memory at a time, also for the cross run
+    metric = SR_METRIC[config.selection_sr]
+    residual = config.selection_sr == "residual"
+    done = own.status == "done"
+    summary = BatchSummary(
+        0,
+        0,
+        0,
+        0,
+        None,
+        None,
+        None,
+        _number(own.metrics, "gross_exposure") if done else None,  # the own S3's (see BatchSummary.prefixed)
+        _number(own.metrics, metric) if done else None,
+        (),
+        s3_threshold=threshold,
+        s3_trial_id=own.trial_id if done else None,
+        s3_sr_raw=_number(own.metrics, "sr_daily") if done and residual else None,
+        error="" if done else f"prefixed: the bundle's S3 was refused: {own.reason}",
+        prefixed=True,
+    )
+    exposed = (summary.best_gross_exposure or 0.0) >= config.min_exposure
+    if done and exposed and (summary.s3_sr or 0.0) > 0:
+        judged = summary
+        summary = guarded_cross(
+            judged,
+            lambda: with_cross(
+                judged,
+                None,
+                state,
+                cell,
+                ledger=ledger,
+                catalog=catalog,
+                panels=panels,
+                seed=seed,
+                fold=fold,
+                prior_s3=prior_s3,
+                require_funding=funded,
+                stage1_rule=config.stage1_rule,
+                selection_sr=config.selection_sr,
+                space_version=config.space_version,
+                calibration=calibration,
+                cross_panels=cross_panels,
+                spec=spec,
+                spec_tags=mark,
+            ),
+            cell=cell,
+        )
+    cause = classify(summary, min_exposure=config.min_exposure)
+    if residual:
+        summary = replace(summary, cause_raw=raw_cause(summary, min_exposure=config.min_exposure))
+    return cause, summary, 0.0
+
+
 def raw_cause(summary: BatchSummary, *, min_exposure: float) -> str:
     """ADR-057 decision 3: the cause the raw SRs of the same runs give under the same bar (parallel report; the
     raw selection might have picked another S2, which is not re-run). "not_measured": the raw SRs would have
-    reached the cross step, which ran (or not) on the residual ones and did not run (review of T1-3)."""
-    raw_reaches_cross = (
-        (summary.best_sr_net_raw or 0.0) > 0 and (summary.s3_sr_raw or 0.0) > 0 and summary.s3_trial_id is not None
-    )
+    reached the cross step, which ran (or not) on the residual ones and did not run (review of T1-3). A pre-fixed
+    bundle's batch (ADR-085 A2) has no S2: its own S3 decides whether the cross step is reached, by its SR and its
+    exposure (an under-exposed bundle is sparse under the raw SR too, not unmeasured)."""
+    if summary.prefixed:
+        before_cross = (summary.best_gross_exposure or 0.0) >= min_exposure
+    else:
+        before_cross = (summary.best_sr_net_raw or 0.0) > 0
+    raw_reaches_cross = before_cross and (summary.s3_sr_raw or 0.0) > 0 and summary.s3_trial_id is not None
     if raw_reaches_cross and summary.cross_trial_id is None and not summary.error:
         return "not_measured"
     raw = replace(
@@ -962,7 +1130,7 @@ def guarded_cross(summary: BatchSummary, cross: Callable[[], BatchSummary], *, c
 
 def with_cross(
     summary: BatchSummary,
-    result: SearchResult,
+    result: SearchResult | None,
     state: CampaignState,
     cell: Cell,
     *,
@@ -981,42 +1149,58 @@ def with_cross(
     calibration: CostCalibration | None = None,
     f1b: F1bPick | None = None,
     cross_panels: CrossPanels | None = None,
+    spec: StrategySpec | None = None,
+    spec_tags: Mapping[str, object] | None = None,
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
     window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar.
     `f1b` (ADR-079): the batch's S3 was the F1b combination, which is what runs on the other window.
     `cross_panels` (ADR-085 C1, `cross_span` "evaluation"): the cross S3 and its missing-data check run on the panel
     this gives for the other window's cell (its whole evaluation span) and `panels` is not asked; the pooling, the
-    N of the bar and everything after are the same, on the days that were pooled."""
+    N of the bar and everything after are the same, on the days that were pooled.
+    `spec` (ADR-085 A2): the batch's own S3 was this one pre-fixed spec (no search result, `result` None); it runs
+    on the other window, tagged `spec_tags`, and the data it needs is its ingredients'."""
     point: Point | None = None
-    if f1b is None:
-        s3 = next((o for o in result.s3 if o.trial_id == summary.s3_trial_id), None)
-        s2_id = None if s3 is None else s3.metrics.get("s2_trial_id")
-        source = next((s.source for s in result.s2 if s.outcome.trial_id == s2_id), None)
-        if source is None:
+    cross_spec = spec
+    if spec is None:
+        if result is None:
+            raise ValueError("with_cross needs the batch's search result, or the one spec it ran")
+        if f1b is None:
+            s3 = next((o for o in result.s3 if o.trial_id == summary.s3_trial_id), None)
+            s2_id = None if s3 is None else s3.metrics.get("s2_trial_id")
+            source = next((s.source for s in result.s2 if s.outcome.trial_id == s2_id), None)
+            if source is None:
+                return summary
+            point = source.candidate.point
+        elif f1b.spec is None:
             return summary
-        point = source.candidate.point
-    elif f1b.spec is None:
-        return summary
+        else:
+            cross_spec = f1b.spec
     other = Cell(cell.family, cell.timeframe, cell.top_m, next(w for w in WINDOWS if w != cell.window))
     # the other window's confirmation split, or (ADR-085 C1) its whole evaluation span
     other_panel = panels(other)[1] if cross_panels is None else cross_panels(other)
-    lacking = missing_data(other, other_panel, require_funding=require_funding)
+    if spec is not None:
+        lacking = spec_missing(spec, other_panel, require_funding=require_funding)
+    else:
+        lacking = missing_data(other, other_panel, require_funding=require_funding)
     if lacking:
         # the other window lacks the family's data: no cross run, the cell is below_bar (no_cross); P1a: the
         # summary names the data (a structural no_cross), nothing else changes
         return replace(summary, cross_missing=lacking)
+    # the space the batch drew from (None for a pre-fixed spec: it was drawn from none)
+    family = point.family if point is not None else None if result is None else result.family
     x = cross_confirm(
         ledger,
         catalog,
-        space_of(point.family if point is not None else result.family),  # the space the batch drew from
+        None if family is None else space_of(family),
         point,
         summary.s3_trial_id or 0,
         other_panel,
         fold=fold,
         seed=seed,
         calibration=calibration,
-        spec=None if f1b is None else f1b.spec,
+        spec=cross_spec,
+        spec_tags=spec_tags,
     )
     if x is None:
         return summary
@@ -1077,14 +1261,20 @@ def run_campaign(
     calibration: CostCalibration | None = None,  # ADR-077 decision 8: the stages' calibrated costs (None: priors)
     s1_calibrated: bool = False,  # ADR-077 decision 9: S1's per-symbol round trip from that table (off: the prior)
     cross_panels: CrossPanels | None = None,  # ADR-085 C1: the other window's evaluation span (`cross_span`)
+    bundles: Sequence[PrefixedBundle] | None = None,  # ADR-085 A2: another registry than REGISTERED_BUNDLES
 ) -> CampaignOutcome:
     """Run batches until the batch or time budget is used, the stop check fires or the gate refuses. When nothing is
     eligible: without `rounds` the campaign is `exhausted`; with them the next ADR-049 round starts (persisted), and
     only a round with nothing to open ends the call as `waiting_data` (the next scheduled tick asks again). The
     state and the bandit are persisted after every batch. A batch that raises is recorded with cause `error` (its
     cell retires, the trials it wrote stay in the ledger) so one bad cell cannot stall the campaign. ValueError
-    before any batch when `config.cross_span` is "evaluation" and no `cross_panels` was given."""
+    before any batch when `config.cross_span` is "evaluation" and no `cross_panels` was given, and (ADR-085 A2) when
+    a bundle id of `config.prefixed` is not registered or a cell `a2.<id>` of the state is not such a bundle's."""
     cross_provider(config, cross_panels)  # inside a batch the refusal would be recorded as the cell's error
+    bundles_of(config.prefixed, bundles)  # likewise: an unregistered bundle is refused, not retired as an error
+    for known in state.all_cells():
+        if is_prefixed(known.family):
+            bundle_of(known, config, bundles)
     ran = 0
     while True:
         if config.max_batches is not None and ran >= config.max_batches:
@@ -1139,6 +1329,7 @@ def run_campaign(
                 calibration=calibration,
                 s1_calibrated=s1_calibrated,
                 cross_panels=cross_panels,
+                bundles=bundles,
             )
         except (MemoryError, PermissionError) as e:  # not a property of the cell: stop, nothing recorded, resumable
             log.warning("campaign.batch_transient", cell=cell.key, error=f"{type(e).__name__}: {e}")

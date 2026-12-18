@@ -75,9 +75,21 @@ def canonical_spec(spec: StrategySpec) -> dict[str, object]:
     del body["components"], body["combiner"]
     if spec.components or spec.combiner is not None:
         parts = [canonical_spec(c) for c in spec.components]
-        parts.sort(key=lambda p: json.dumps(p, sort_keys=True))
-        body["components"] = parts
-        body["combiner"] = None if spec.combiner is None else spec.combiner.model_dump(mode="json", exclude_none=True)
+        keys = [json.dumps(p, sort_keys=True) for p in parts]
+        combiner = None if spec.combiner is None else spec.combiner.model_dump(mode="json", exclude_none=True)
+        # ADR-085 A2: a fixed combiner's weights belong to their ingredients, so they move with them into the
+        # canonical order (the same pairs listed another way are the same spec); equal ingredients (S0 refuses
+        # them) are then ordered by their weight, so the form stays a function of the pairs. A weight list S0
+        # refuses (wrong count) stays as listed. No other kind has weights: their ties are empty tuples, the order
+        # is the sort by the ingredient's form of before, and `exclude_none` keeps the combiner's form as it was
+        weights = None if spec.combiner is None else spec.combiner.weights
+        paired = weights if weights is not None and len(weights) == len(parts) else None
+        ties = [()] * len(parts) if paired is None else [(w,) for w in paired]
+        order = sorted(range(len(parts)), key=lambda i: (keys[i], ties[i]))
+        body["components"] = [parts[i] for i in order]
+        if combiner is not None and paired is not None:
+            combiner["weights"] = [float(paired[i]) for i in order]
+        body["combiner"] = combiner
     return body
 
 

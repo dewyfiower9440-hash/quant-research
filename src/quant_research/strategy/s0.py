@@ -130,7 +130,13 @@ def _check_combination(spec: StrategySpec, c: S0Context) -> list[str]:
     if spec.combiner is None:
         out.append("combination: needs a combiner")
     else:
-        out += check_combiner(spec.combiner.kind, spec.combiner.lookback_days, spec.combiner.alpha)
+        out += check_combiner(
+            spec.combiner.kind,
+            spec.combiner.lookback_days,
+            spec.combiner.alpha,
+            weights=spec.combiner.weights,  # ADR-085 A2: a fixed combiner's, one per ingredient
+            components=len(spec.components),
+        )
     seen: set[str] = set()
     for i, part in enumerate(spec.components):
         if is_combination(part):

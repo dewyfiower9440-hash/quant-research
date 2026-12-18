@@ -171,6 +171,30 @@ def test_the_panel_of_a_combination_reads_the_datasets_of_every_ingredient() -> 
     assert METRICS in datasets and METRICS not in panel_datasets("momentum")
 
 
+def test_a_fixed_weight_combination_earns_its_weights_of_the_ingredients_on_every_day(
+    env: tuple[Catalog, TrialLedger], panels: tuple[Panel, Panel]
+) -> None:
+    """Powerplan P4a (ADR-085 A2): `Combiner(kind="fixed")` through `run_backtest`: one trial, the registered
+    weights on every evaluated day (the first included), no uncharged-move flag (the weights never change)."""
+    catalog, ledger = env
+    sel, _ = panels
+    a, b = ingredient(24), ingredient(48)
+    ra, rb = (pnl(ledger, run_backtest(s, sel, catalog, ledger, EVENT, stage="reference")) for s in (a, b))
+    before = trials(ledger)
+    spec = combination((a, b), Combiner(kind="fixed", weights=(0.7, 0.3)))
+    out = run_backtest(spec, sel, catalog, ledger, EVENT)
+    assert out.status == "done" and trials(ledger) == before + 1
+    got = pnl(ledger, out)
+    assert np.allclose(got, 0.7 * ra + 0.3 * rb) and not np.allclose(got, 0.5 * (ra + rb))  # precondition: they differ
+    assert out.metrics["component_mean_weight"] == pytest.approx([0.7, 0.3])  # a mean over the days: rounding
+    flags = out.metrics["flags"]
+    assert isinstance(flags, list) and NOT_NETTED in flags and NOT_CHARGED not in flags
+    swapped = run_backtest(combination((b, a), Combiner(kind="fixed", weights=(0.3, 0.7))), sel, catalog, ledger, EVENT)
+    assert np.array_equal(pnl(ledger, swapped), got)  # the same pairs listed the other way round
+    wrong = run_backtest(combination((a, b), Combiner(kind="fixed", weights=(0.7, 0.2))), sel, catalog, ledger, EVENT)
+    assert wrong.status == "rejected" and wrong.reason is not None and "sum to 1" in wrong.reason
+
+
 def test_combine_parts_refuses_ingredients_on_different_days() -> None:
     days = np.arange(5)
     a = Part(np.zeros(5), np.zeros(5), days, {})

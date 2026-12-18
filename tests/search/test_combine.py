@@ -8,9 +8,11 @@ import numpy as np
 import pytest
 
 from quant_research.search.combine import (
+    FIXED_WEIGHT_TOLERANCE,
     Candidate,
     CombinerKind,
     causal_weights,
+    check_combiner,
     choose_combiner,
     combine_returns,
     pairwise_correlation,
@@ -181,3 +183,48 @@ def test_another_combiner_is_used_only_when_it_beats_equal_weights() -> None:
     assert choose_combiner({"equal": None, "inv_vol": 0.3}) == "equal"  # nothing to beat: the default stays
     with pytest.raises(ValueError, match="equal"):
         choose_combiner({"inv_vol": 0.2})
+
+
+# powerplan P4a (2026-12-18), ADR-085 A2: the combiner kind "fixed" (weights fixed before any result)
+
+
+def test_a_fixed_combiner_needs_one_positive_weight_per_component_summing_to_one() -> None:
+    ok = check_combiner("fixed", None, None, weights=(0.7, 0.3), components=2)
+    assert ok == []
+    assert check_combiner("fixed", None, None, weights=(0.5, 0.25, 0.25), components=3) == []
+    assert check_combiner("fixed", None, None, weights=(0.7, 0.3)) == []  # the count is checked where it is known
+    assert any("weights" in p for p in check_combiner("fixed", None, None))  # no weights at all
+    assert any("one weight per" in p for p in check_combiner("fixed", None, None, weights=(0.7, 0.3), components=3))
+    assert any("one weight per" in p for p in check_combiner("fixed", None, None, weights=(1.0,), components=2))
+    for bad in ((1.0, 0.0), (1.2, -0.2), (math.nan, 0.5), (math.inf, 0.5)):
+        assert any("> 0" in p for p in check_combiner("fixed", None, None, weights=bad, components=2)), bad
+    for off in ((0.7, 0.2), (0.7, 0.31), (0.5, 0.5 + 1e-6)):
+        assert any("sum to 1" in p for p in check_combiner("fixed", None, None, weights=off, components=2)), off
+    assert check_combiner("fixed", None, None, weights=(0.1, 0.2, 0.7), components=3) == []  # float sum 0.999..9
+    assert check_combiner("fixed", None, None, weights=(0.5, 0.5 + FIXED_WEIGHT_TOLERANCE / 2), components=2) == []
+    # fixed takes nothing but its weights, and no other kind takes weights
+    assert any("lookback_days" in p for p in check_combiner("fixed", 30, None, weights=(0.7, 0.3)))
+    assert any("alpha" in p for p in check_combiner("fixed", None, 1.0, weights=(0.7, 0.3)))
+    assert any("weights" in p for p in check_combiner("equal", None, None, weights=(0.5, 0.5)))
+    assert any("weights" in p for p in check_combiner("inv_vol", 30, None, weights=(0.5, 0.5)))
+    assert any("weights" in p for p in check_combiner("ridge", 30, 1.0, weights=(0.5, 0.5)))
+    # the three earlier kinds are judged as before when no weights are given
+    assert check_combiner("equal", None, None) == [] and check_combiner("inv_vol", 30, None) == []
+    assert check_combiner("ridge", 30, 1.0) == []
+
+
+def test_fixed_weights_are_applied_every_day() -> None:
+    r = _returns()
+    w = causal_weights(r, "fixed", weights=(0.5, 0.3, 0.2))
+    assert w.shape == r.shape
+    assert np.array_equal(w, np.tile(np.array([0.5, 0.3, 0.2]), (len(r), 1)))  # day 0 too: no equal-weight start
+    assert np.allclose(combine_returns(r, w), 0.5 * r[:, 0] + 0.3 * r[:, 1] + 0.2 * r[:, 2])
+    changed = r.copy()
+    changed[60:] *= -3.0
+    assert np.array_equal(causal_weights(changed, "fixed", weights=(0.5, 0.3, 0.2)), w)  # nothing is read
+    with pytest.raises(ValueError, match="one weight per"):
+        causal_weights(r, "fixed", weights=(0.5, 0.5))
+    with pytest.raises(ValueError, match="weights"):
+        causal_weights(r, "fixed")
+    with pytest.raises(ValueError, match="weights"):
+        causal_weights(r, "equal", weights=(0.5, 0.3, 0.2))

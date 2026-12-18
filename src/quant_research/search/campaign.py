@@ -58,9 +58,19 @@ DEFAULT_DATA_TIERS = (
 )
 
 
+# ADR-085 A2 (powerplan P4a): the cell family of a pre-fixed bundle is `a2.<bundle id>` (`search.prefixed`). Its
+# timeframe, top-M and window are the bundle's, so no transition moves it anywhere; it runs one batch (the one
+# pre-fixed spec as own S3 and, when that is positive and exposed, as cross S3) and retires
+PREFIXED_PREFIX = "a2."
+
+
+def is_prefixed(family: str) -> bool:
+    return family.startswith(PREFIXED_PREFIX)
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class Cell:
-    family: str  # template family (strategy/templates.py)
+    family: str  # template family (strategy/templates.py), or `a2.<id>` for a pre-fixed bundle (ADR-085 A2)
     timeframe: str
     top_m: int
     window: str  # research window of seal epoch 2: "w1" [2020-01, 2023-01) or "w2" [2024-12, 2026-07)
@@ -146,16 +156,28 @@ class BatchSummary:
     # P1a (ADR-084 implementation note): the data the OTHER window lacked, which kept the cross run from starting
     # (a structural no_cross: an incomplete test). A record only: `classify` and `_combined_gap` never read it
     cross_missing: tuple[str, ...] = ()
+    # ADR-085 A2 (batches of a pre-fixed bundle only; False everywhere else): nothing was searched or selected, so
+    # the S1 / S2 counts are 0 and the best-S2 fields None, except `best_gross_exposure`, which is the own S3's
+    # mean gross exposure (ADR-042's 5 % precondition is judged on it)
+    prefixed: bool = False
 
 
 def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_exposure: applied by the runner
-    """Exactly one cause per batch, checked in this order."""
+    """Exactly one cause per batch, checked in this order. A pre-fixed bundle's batch (ADR-085 A2) has no S1 / S2:
+    it is judged from its own S3 on (here `min_exposure` is applied to the S3's exposure), under the same combined
+    rule."""
     if b.error:
         return "error"
     if b.infeasible:
         return "infeasible"
     if b.data_missing:
         return "data_missing"
+    if b.prefixed:
+        if b.s3_sr is None or (b.best_gross_exposure or 0.0) < min_exposure:
+            return "sparse"  # no SR (a flat run) or in the market too rarely to be judged
+        if b.s3_sr <= 0:
+            return "unstable"
+        return "below_bar" if _combined_gap(b) is not None else "candidate"
     if b.s1_finite == 0 or b.s2_done == 0:
         return "no_signal"
     if b.s2_exposed == 0 or b.best_sr_net is None:
@@ -279,6 +301,10 @@ def _versions(cell: Cell, needs: Sequence[str], available: Availability) -> dict
 
 
 def transitions(cell: Cell, cause: CauseCode) -> list[Cell]:
+    if is_prefixed(cell.family):
+        # ADR-085 A2: one bundle is one test. Its timeframe, top-M and window are its definition, so no cause moves
+        # it to slower bars, a wider universe or the other window (that window carries its cross S3 only)
+        return []
     match cause:
         case "cost_dominated":
             i = TIMEFRAMES.index(cell.timeframe)
@@ -392,7 +418,8 @@ class CampaignState:
         # ADR-053: a model cell's points are a function of its panel, so a second batch would repeat the first
         # ADR-079: so is an F1b batch's (the fixed signal grid at the reference structure): a repeat would re-judge
         # the same combination on the same confirmation split and only grow N
-        once = cell.family in MODEL_FAMILIES or summary.f1b_members is not None
+        # ADR-085 A2: a pre-fixed bundle is one spec, so its second batch would be the same two S3 runs again
+        once = cell.family in MODEL_FAMILIES or summary.f1b_members is not None or is_prefixed(cell.family)
         done = cause in ("candidate", "data_missing", "infeasible", "error") or once or used >= self.max_pulls
         if done and key not in self.retired:
             self.retired.append(key)
@@ -540,6 +567,8 @@ def _summary_json(s: BatchSummary) -> dict[str, object]:
         out["diluted"] = s.diluted
     if s.cross_missing:  # written only when a cross run was blocked by missing data: other files keep their shape
         out["cross_missing"] = list(s.cross_missing)
+    if s.prefixed:  # batches of a pre-fixed bundle only (ADR-085 A2): other files keep their shape
+        out["prefixed"] = True
     return out
 
 
@@ -606,6 +635,7 @@ def summary_from_json(raw: Mapping[str, object]) -> BatchSummary:
         combo_off_share=number("combo_off_share"),
         diluted=raw.get("diluted") is True,
         cross_missing=tuple(str(d) for d in cast(list[object], cross_missing)),
+        prefixed=raw.get("prefixed") is True,
     )
 
 
@@ -634,16 +664,29 @@ def relabel(history: Sequence[Mapping[str, object]], *, min_exposure: float) -> 
     return out
 
 
-def candidate_trials(history: Sequence[Mapping[str, object]]) -> list[int]:
-    """The own S3 trial of every candidate batch, in order (what the validator outbox receives)."""
+def _candidate_trials(history: Sequence[Mapping[str, object]], *, prefixed: bool) -> list[int]:
     out: list[int] = []
     for h in history:
         summary = h.get("summary")
         if h.get("cause") == "candidate" and isinstance(summary, Mapping):
-            trial = cast(Mapping[str, object], summary).get("s3_trial_id")
-            if isinstance(trial, int) and trial not in out:
+            s = cast(Mapping[str, object], summary)
+            trial = s.get("s3_trial_id")
+            if (s.get("prefixed") is True) == prefixed and isinstance(trial, int) and trial not in out:
                 out.append(trial)
     return out
+
+
+def candidate_trials(history: Sequence[Mapping[str, object]]) -> list[int]:
+    """The own S3 trial of every candidate batch, in order (what the validator outbox receives as a `cell`
+    request). A pre-fixed bundle's candidate (ADR-085 A2) is not among them: its query is a combination's
+    (ADR-073 decision 5, a `precheck` request), which no campaign tick submits (`prefixed_candidate_trials`)."""
+    return _candidate_trials(history, prefixed=False)
+
+
+def prefixed_candidate_trials(history: Sequence[Mapping[str, object]]) -> list[int]:
+    """The own S3 trial of every candidate batch of a pre-fixed bundle, in order (ADR-085 A2). A record for the
+    submission step of ADR-073 decision 5; nothing in the campaign submits them."""
+    return _candidate_trials(history, prefixed=True)
 
 
 def negative_report(state: CampaignState) -> dict[str, object]:

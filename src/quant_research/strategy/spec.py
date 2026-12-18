@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from quant_research.errors import AppError
 
@@ -102,9 +102,21 @@ class Combiner(BaseModel):
     its numbers are registered, nothing in it is fitted to a window."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["equal", "inv_vol", "ridge"]
+    kind: Literal["equal", "inv_vol", "ridge", "fixed"]
     lookback_days: int | None = Field(default=None, ge=2, le=2_000)
     alpha: float | None = Field(default=None, gt=0, le=1e6)
+    # ADR-085 A2 (kind "fixed" only): the weight of each ingredient, in the order of `components`, fixed before any
+    # result. None for every other kind, and then left out of the canonical form (the earlier hashes stay); S0
+    # checks count, sign and sum (`search.combine.check_combiner`)
+    weights: tuple[float, ...] | None = Field(default=None, max_length=MAX_COMPONENTS)
+
+    @model_validator(mode="after")
+    def _weights_are_fixed_only(self) -> Combiner:
+        # refused here too, not only by S0: the T5 pre-check reads a list's combiners without their weights
+        # (`precheck.PrecheckList`), so a rule combiner carrying weights must not parse at all
+        if self.weights is not None and self.kind != "fixed":
+            raise ValueError(f"combiner: {self.kind} takes no weights (only fixed does)")
+        return self
 
 
 class StrategySpec(BaseModel):
