@@ -607,6 +607,36 @@ def test_a_planted_market_s_panels_holdout_and_judgment_use_the_same_plants(
     assert (planted.plants, planted.plant_corr) == (PLANTS, 0.5)
 
 
+def test_run_arm_refuses_an_arm_whose_new_fields_do_not_fit_the_family_before_running(tmp_path: Path) -> None:
+    """Review follow-up (P5c): a prefixed arm runs only the cells `a2.<id>` of its own bundles, an arm with ridge
+    settings only the ridge cell, and an f1b arm never a bundle. Refused before any session is opened (the markets
+    are empty: nothing of them is read)."""
+    h = _harness(tmp_path / "w")
+    empty = ph.Markets({}, {}, 0, "none", 0.0)
+    bundle = ArmSpec("a2", "funnel", "raw", "calibrated", prefixed=("pz",))
+    ridge_cases = (
+        ArmSpec("r", "funnel", "raw", "calibrated", ridge_alphas=(1.0, 10.0)),
+        ArmSpec("r", "funnel", "raw", "calibrated", model_terms=RIDGE_TERMS),
+        ArmSpec("r", "funnel", "raw", "calibrated", model_choice_n="candidates"),
+    )
+    f1b_bundle = ArmSpec("fb", "f1b", "raw", "calibrated", prefixed=("pz",))
+    for arm, family, match in (
+        (bundle, "low_vol", "a2.<id>"),
+        (bundle, "a2.other", "not one of its bundles"),
+        (bundle, "ridge", "a2.<id>"),
+        *((arm, "low_vol", "ridge cell") for arm in ridge_cases),
+        *((arm, "a2.pz", "ridge cell") for arm in ridge_cases),
+        (f1b_bundle, "a2.pz", "f1b"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            run_arm(h, empty, family, arm, 1, bundles=[_test_bundle()])
+    assert not h.work.exists()  # no session was opened
+    assert ph.arm_family_problem(ARM_A, "low_vol") is None  # a default arm runs any rule cell, as before
+    assert ph.arm_family_problem(ARM_A, "ridge") is None
+    assert ph.arm_family_problem(bundle, "a2.pz") is None
+    assert all(ph.arm_family_problem(arm, "ridge") is None for arm in ridge_cases)
+
+
 def test_judge_at_reads_the_named_flags_only() -> None:
     flags = {"r0": False, "r1": True, "r2": True}
     assert judge_at(flags, ("r1",)) is True

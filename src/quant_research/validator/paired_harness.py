@@ -46,8 +46,9 @@ from quant_research.data.access import PointInTime
 from quant_research.research.ledger import TrialLedger
 from quant_research.research.store import ResearchStore
 from quant_research.search.bandit import BanditPrior, FamilyBandit
-from quant_research.search.campaign import CampaignState, Cell, choice_count
+from quant_research.search.campaign import CampaignState, Cell, choice_count, is_prefixed
 from quant_research.search.campaign_runner import (
+    RIDGE_SPACE_FAMILY,
     CampaignConfig,
     CrossPanels,
     CrossSpan,
@@ -61,7 +62,7 @@ from quant_research.search.campaign_runner import (
 )
 from quant_research.search.model_cells import RIDGE_ALPHAS
 from quant_research.search.pipeline import point_from_json
-from quant_research.search.prefixed import PrefixedBundle
+from quant_research.search.prefixed import PrefixedBundle, bundle_id_of
 from quant_research.strategy.ops import KLINES, MARK
 from quant_research.strategy.space import signal_grid, space_of
 from quant_research.strategy.spec import StrategySpec, parse_spec
@@ -573,6 +574,23 @@ def campaign_config(arm: ArmSpec, seed: int) -> CampaignConfig:
     )
 
 
+def arm_family_problem(arm: ArmSpec, family: str) -> str | None:
+    """Why `arm` may not run a batch of the cell family `family` (powerplan P5c review): a prefixed arm (ADR-085 A2)
+    runs only the cells `a2.<id>` of its own bundles, an arm with ridge settings that are not the defaults (A3)
+    only the ridge cell, and an f1b arm no bundle. None: it may (every arm of before may run any family)."""
+    if arm.selection_rule == "f1b" and (arm.prefixed or is_prefixed(family)):
+        return f"arm {arm.name}: an f1b arm runs no pre-fixed bundle (ADR-079 rule cells only), asked {family!r}"
+    if arm.prefixed:
+        if not is_prefixed(family):
+            return f"arm {arm.name}: a prefixed arm runs only the cells a2.<id> of its bundles, asked {family!r}"
+        if bundle_id_of(family) not in arm.prefixed:
+            return f"arm {arm.name}: {family!r} is not one of its bundles {list(arm.prefixed)}"
+    ridge = (arm.ridge_alphas != RIDGE_ALPHAS, arm.model_terms is not None, arm.model_choice_n != "s3")
+    if any(ridge) and family != RIDGE_SPACE_FAMILY:
+        return f"arm {arm.name}: ridge settings belong to the ridge cell ({RIDGE_SPACE_FAMILY!r}), asked {family!r}"
+    return None
+
+
 def cross_panels_of(arm: ArmSpec, m: Markets, cell: Cell) -> CrossPanels:
     """The cross-panel provider of `arm`'s batch of `cell` (the runner asks it only under `cross_span`
     "evaluation", with the OTHER window's cell): that window's evaluation span; under the leakage defect
@@ -604,7 +622,10 @@ def run_arm(
     another session, and a hook that left a trial in this one is refused. An arm with `cross_span` "evaluation"
     (ADR-085 C1) runs its cross S3 on `m.spans` of the other window, a defect arm on the own window's
     (`cross_panels_of`); markets without them are refused. `bundles` (powerplan P5c): the registry of pre-fixed
-    bundles a `prefixed` arm's cell `a2.<id>` is looked up in (None: `search.prefixed.REGISTERED_BUNDLES`)."""
+    bundles a `prefixed` arm's cell `a2.<id>` is looked up in (None: `search.prefixed.REGISTERED_BUNDLES`). An arm
+    whose fields do not fit `family` (`arm_family_problem`) is refused before anything runs."""
+    if (problem := arm_family_problem(arm, family)) is not None:
+        raise ValueError(problem)
     config = campaign_config(arm, seed)
     cell = Cell(family, "1d", 100, OWN_WINDOW)
     cross = cross_panels_of(arm, m, cell)

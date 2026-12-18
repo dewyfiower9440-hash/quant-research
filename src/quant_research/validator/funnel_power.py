@@ -1972,6 +1972,10 @@ F1B_SEEDS: dict[str, int] = {"signal_neutral": 69, "bootstrap": 70}
 E1_SEEDS: dict[str, int] = {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 5: E1 = F1b + R0
 E2_SEEDS: dict[str, int] = {"signal_neutral": 73, "bootstrap": 74}  # ADR-083 decision 4: E2 = the effective-N bar
 E3_SEEDS: dict[str, int] = {"signal": 75, "null_neutral": 76}  # ADR-083 decision 3: E3 = the cost-prior pairs
+# ADR-085 decision 4 (powerplan P5c): E7's arm measurements on 81..85, its combined gate and the re-measurements
+# after a drop on 86..90 (round n on the n-th); the assignment inside each range is the E7 registration's
+E7_ARM_SEEDS: tuple[int, ...] = (81, 82, 83, 84, 85)
+E7_COMBINED_SEEDS: tuple[int, ...] = (86, 87, 88, 89, 90)
 REGISTERED_SEEDS = frozenset(range(56, 91))
 TRIAL_SEED = 9  # the seed of every trial (operations.md §24); outside REGISTERED_SEEDS
 
