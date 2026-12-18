@@ -64,6 +64,68 @@ WINSOR = 0.99  # ADR-071 decision 1 (2): the symmetric clip of the centred simpl
 STRENGTH_ZERO_LIMIT = 0.2  # ADR-071 decision 5: |mean oracle z| at strength 0 a valid v2 harness stays within
 STRENGTH_ZERO_Q = 2.5758293035489004  # ADR-071 addendum 4: the 99 % interval of that mean must lie inside the limit
 
+# ADR-085 decision 3 (E7): the shapes several of which can be planted in ONE market (`SyntheticSpec.plants`), each
+# with the strategy family that can express it:
+#   slow_reversion     mean_reversion   each bar leans against the mean of the symbol's last SLOW_BARS bars
+#   cross              low_vol          the calmest symbols of the last CROSS_VOL_BARS bars earn, the wildest pay
+#   xs_momentum        momentum         the winners of the last XS_MOMENTUM_BARS bars earn, the losers pay
+#   xs_short_reversal  xs_reversal      the losers of the last XS_REVERSAL_BARS bars earn, the winners pay
+#   funding_tilt       funding_carry    the lowest mean funding rate of the last FUNDING_TILT_BARS decisions earns
+#   premium_tilt       premium_basis    the cheapest mean premium of the last PREMIUM_TILT_BARS decisions earns
+# The window lengths are constants a registration fixes; they are not part of a panel's data identity.
+PlantShape = Literal["slow_reversion", "cross", "xs_momentum", "xs_short_reversal", "funding_tilt", "premium_tilt"]
+XS_MOMENTUM_BARS = 20
+XS_REVERSAL_BARS = 3
+FUNDING_TILT_BARS = 3  # the synthetic funding rate forgets fast (AR(1) 0.8 a settlement): a short mean
+PREMIUM_TILT_BARS = 1  # the synthetic premium level is slow (AR(1) 0.97 a bar): the last level is the signal
+# the cross-sectional tilts, in the order their additions are summed (the listing order of a spec never matters)
+TILT_SHAPES: tuple[PlantShape, ...] = ("cross", "xs_momentum", "xs_short_reversal", "funding_tilt", "premium_tilt")
+INPUT_SHAPES: frozenset[PlantShape] = frozenset({"funding_tilt", "premium_tilt"})  # read `PlantInputs`, not prices
+PLANT_ORDER: tuple[PlantShape, ...] = (*TILT_SHAPES, "slow_reversion")  # the autoregression is applied last
+# the bars a shape needs as history: its tilt is 0 before, and its oracle's pnl starts after them
+PLANT_WARMUP: dict[PlantShape, int] = {
+    "slow_reversion": SLOW_BARS,
+    "cross": CROSS_VOL_BARS,
+    "xs_momentum": XS_MOMENTUM_BARS,
+    "xs_short_reversal": XS_REVERSAL_BARS,
+    "funding_tilt": FUNDING_TILT_BARS,
+    "premium_tilt": PREMIUM_TILT_BARS,
+}
+
+
+def _known_shape(shape: str) -> None:
+    if shape not in get_args(PlantShape):
+        raise ValueError(f"unknown plant shape {shape!r}; one of {get_args(PlantShape)}")
+
+
+@dataclass(frozen=True, slots=True)
+class Plant:
+    """One planted signal of a market with several (`SyntheticSpec.plants`): its shape and its strength. A
+    cross-sectional tilt adds `strength` x its tilt row to a bar's log returns: in a market that is not mixed
+    (`plant_corr` 0) that is `strength` x 0.5 for the extreme rank; in a mixed one the row has the same length but
+    another direction, so no single symbol's addition is fixed. `slow_reversion`: the coefficient on the mean of
+    the last bars. A plant of strength 0 adds nothing itself (in a mixed market it still is one of the tilts the
+    common part is made of)."""
+
+    shape: PlantShape
+    strength: float
+
+    def __post_init__(self) -> None:
+        _known_shape(self.shape)
+        if not math.isfinite(self.strength) or self.strength < 0:
+            raise ValueError(f"invalid strength {self.strength} for plant {self.shape!r} (finite and >= 0)")
+
+
+@dataclass(frozen=True, slots=True)
+class PlantInputs:
+    """What the input-bound shapes read: per grid point (row; a market of T bars has T + 1) and symbol (column)
+    the premium level and the funding rate available at it. The tilt of bar k (return row k) reads rows < k only,
+    as it reads the returns: the panel's decision that is filled at the start of bar k sees exactly the return
+    rows < k and the input rows < k (`synthetic_panel` shows grid row j + 1 at its j-th decision)."""
+
+    premium: F64
+    funding: F64
+
 
 @dataclass(frozen=True, slots=True)
 class SyntheticSpec:
@@ -82,7 +144,25 @@ class SyntheticSpec:
     rank = its place among the symbols by realised volatility of the last CROSS_VOL_BARS bars (0 = calmest), so
     calm symbols earn and wild ones pay, and the additions of a bar sum to zero (no market drift);
     `slow_reversion` (ADR-056 addendum 2) leans each bar against the mean of the symbol's last SLOW_BARS bars, so the
-    edge is still there one bar later (on daily bars `mechanism` is gone by then)."""
+    edge is still there one bar later (on daily bars `mechanism` is gone by then).
+    `plants` (ADR-085 decision 3, E7): several signals in one market, instead of `alpha` (never both). Empty = the
+    code path of a single alpha, unchanged. The planting order is fixed and does not depend on the listing order:
+    every cross-sectional tilt (`TILT_SHAPES`) is read from the NULL returns (the two input shapes from the
+    premium / funding inputs of the market's seed) before anything is planted, all are added at once, and
+    `slow_reversion` is applied last, on the returns the tilts already moved. A tilt of bar k reads bars < k only.
+    `plant_corr` (0 <= c < 1; needs `plants`): the TARGET correlation between the tilt plants' oracle pnl; 0 changes
+    nothing. Above 0, with K >= 2 tilt shapes listed (strength 0 included), each shape's tilt row T_s becomes
+    sqrt(1 - x) T_s + sqrt(x) U, rescaled to the length of a full rank row, where U is the mean of all the listed
+    shapes' tilt rows of that bar rescaled to the same length and x = `mixing_weight(c, K)` (`plant_tilts`). The
+    additions still sum to zero a bar. U is made of the same tilts, so a bar's addition stays a combination of the
+    listed shapes' unmixed tilt rows and brings in no new observable; the weights of that combination change from
+    bar to bar (the rescaling), so the mixed market is NOT an unmixed market of other strengths. What the knob
+    changes: every plant also pays along the shared direction, and the plants' oracles (`plant_oracle_pnl`, which
+    hold the mixed tilt) hold overlapping positions, so their pnl correlate, and each oracle also earns part of
+    what the other plants pay. A strength fitted alone therefore gives a higher z in the mixed market
+    (`calibrate_plants_scale` brings the plants back to their targets with one common multiplier).
+    `slow_reversion` is not mixed. The correlation that results is measured (`planted_check`), not promised: it
+    is c only as far as the unmixed tilts are uncorrelated with each other and the symbols' volatilities alike."""
 
     alpha: Alpha = "none"
     strength: float = 0.0  # per-hour drift (random) or mean-reversion coefficient (mechanism)
@@ -92,8 +172,19 @@ class SyntheticSpec:
     # T1 design §F.2 (M1b): every random stream is drawn step by step from its own generator, so a longer market
     # starts with the shorter one of the same seed. Off by default: the ADR-056..062 markets stay what they were.
     prefix_stable: bool = False
+    plants: tuple[Plant, ...] = ()
+    plant_corr: float = 0.0
 
     def __post_init__(self) -> None:
+        shapes = [p.shape for p in self.plants]
+        if len(set(shapes)) != len(shapes):
+            raise ValueError(f"a shape is planted more than once: {sorted(shapes)}")
+        if self.plants and (self.alpha != "none" or self.strength != 0.0):
+            raise ValueError("plants and alpha / strength cannot both be set (a single signal is one plant)")
+        if not (math.isfinite(self.plant_corr) and 0.0 <= self.plant_corr < 1.0):
+            raise ValueError(f"plant_corr must be in [0, 1), got {self.plant_corr}")
+        if self.plant_corr and not self.plants:
+            raise ValueError(f"plant_corr {self.plant_corr} has no plants to mix")
         if self.prefix_stable and self.null == "permute":
             raise ValueError("prefix_stable has no permute mode (a permutation depends on the whole length)")
         if self.null not in get_args(NullKind):
@@ -189,6 +280,132 @@ def _calm_tilt(rets: F64) -> F64:
     return tilt
 
 
+def _rank_tilt(score: F64) -> F64:
+    """Per row, 0.5 - rank of the symbol's score (rank 0 = lowest, 1 = highest, evenly spaced: a row sums to zero).
+    A row whose scores are all equal carries no tilt (the first synthetic inputs are 0 for every symbol), and
+    neither does a market of one symbol."""
+    t, n = score.shape
+    if n < 2:
+        return np.zeros((t, n))
+    order = np.argsort(np.argsort(score, axis=1, kind="stable"), axis=1, kind="stable")
+    tilt = np.asarray(0.5 - order / (n - 1), dtype=np.float64)
+    tilt[score.max(axis=1) == score.min(axis=1)] = 0.0
+    return tilt
+
+
+def _past_sum(values: F64, bars: int) -> F64:
+    """Row k: the sum of rows k - bars .. k - 1 (the rows BEFORE k); rows without a full window are 0."""
+    t = values.shape[0]
+    out = np.zeros(values.shape)
+    if t > bars:
+        total = np.vstack([np.zeros((1, values.shape[1])), np.cumsum(values, axis=0)])  # total[j] = rows < j
+        out[bars:] = total[bars:t] - total[: t - bars]
+    return out
+
+
+def _raw_tilt(shape: PlantShape, rets: F64, inputs: PlantInputs | None) -> F64:
+    """One shape's tilt per bar and symbol (values in [-0.5, 0.5], a row sums to zero), read from the bars before
+    the bar: returns rows < k, input rows < k (the decision that earns bar k is decision k - 1)."""
+    t, n = rets.shape
+    if shape == "cross":
+        return _calm_tilt(rets)
+    bars = PLANT_WARMUP[shape]
+    if shape == "xs_momentum":  # the highest past return gets +0.5
+        tilt = 0.0 - _rank_tilt(_past_sum(rets, bars))
+    elif shape == "xs_short_reversal":  # the lowest past return gets +0.5
+        tilt = _rank_tilt(_past_sum(rets, bars))
+    elif shape in INPUT_SHAPES:  # the lowest funding / the cheapest premium gets +0.5
+        if inputs is None:
+            raise ValueError(f"plant {shape!r} needs the market's inputs (premium, funding)")
+        seen = inputs.funding if shape == "funding_tilt" else inputs.premium
+        if seen.ndim != 2 or seen.shape != (t + 1, n):  # the inputs of exactly this market, not of a longer one
+            raise ValueError(
+                f"plant {shape!r}: inputs of shape {seen.shape} are not those of a market of {t} bars x {n} symbols"
+                f" ({t + 1} grid points)"
+            )
+        tilt = _rank_tilt(_past_sum(np.asarray(seen[:t], dtype=np.float64), bars))
+    else:
+        raise ValueError(f"{shape!r} is not a cross-sectional tilt; one of {TILT_SHAPES}")
+    tilt[:bars] = 0.0
+    return tilt
+
+
+def _rescaled(rows: F64, norm: float) -> F64:
+    """Every non-zero row scaled to the Euclidean length `norm`; a zero row stays zero."""
+    length = np.sqrt((rows * rows).sum(axis=1))
+    scale = np.divide(norm, length, out=np.zeros(length.shape), where=length > 0)
+    return np.asarray(rows * scale[:, None], dtype=np.float64)
+
+
+def mixing_weight(plant_corr: float, tilts: int) -> float:
+    """The weight x of the common part at which `tilts` tilt rows of one length that are uncorrelated with each
+    other, each mixed as sqrt(1 - x) T_s + sqrt(x) U (U = their mean, rescaled to that length), have the pairwise
+    cosine `plant_corr`. That cosine is (x + a) / (1 + a) with a = 2 sqrt(x (1 - x) / K), because U is made of the
+    same tilts; x is the smaller root of (K + r) x^2 - (2 K c + r) x + K c^2 = 0 with r = 4 (1 - c)^2, and x <= c.
+    Computed without a cancelling difference: the discriminant b^2 - 4 a c' is r (4 K c (1 - c) + r) exactly (the
+    4 K^2 c^2 terms cancel on paper, so they are never formed: next to c = 1 their difference was all rounding),
+    and the smaller root is 2 c' / (b + sqrt(D)) (b - sqrt(D) loses every digit next to c = 0)."""
+    if not (math.isfinite(plant_corr) and 0.0 <= plant_corr < 1.0):
+        raise ValueError(f"plant_corr must be in [0, 1), got {plant_corr}")
+    if tilts < 2:
+        raise ValueError(f"mixing needs two or more tilts, got {tilts}")
+    if plant_corr == 0.0:
+        return 0.0
+    rest = 4.0 * (1.0 - plant_corr) ** 2
+    b = 2.0 * tilts * plant_corr + rest
+    discriminant = rest * (4.0 * tilts * plant_corr * (1.0 - plant_corr) + rest)
+    return 2.0 * tilts * plant_corr**2 / (b + math.sqrt(discriminant))
+
+
+def plant_tilts(
+    shapes: Sequence[PlantShape], rets: F64, *, inputs: PlantInputs | None = None, plant_corr: float = 0.0
+) -> dict[PlantShape, F64]:
+    """The tilt (T x N) of every cross-sectional shape in `shapes`, read from `rets` (and `inputs`) causally: row k
+    depends on rows < k only. With `plant_corr` > 0 and two or more shapes the tilts are mixed with their common
+    part as `SyntheticSpec` describes (a shape has no tilt before its own window is full); the result does not
+    depend on the order of `shapes`."""
+    if not (math.isfinite(plant_corr) and 0.0 <= plant_corr < 1.0):
+        raise ValueError(f"plant_corr must be in [0, 1), got {plant_corr}")
+    for shape in shapes:
+        _known_shape(shape)
+        if shape not in TILT_SHAPES:
+            raise ValueError(f"{shape!r} is not a cross-sectional tilt; one of {TILT_SHAPES}")
+    raw: dict[PlantShape, F64] = {s: _raw_tilt(s, rets, inputs) for s in TILT_SHAPES if s in shapes}
+    if plant_corr == 0.0 or len(raw) < 2:
+        return raw
+    n = rets.shape[1]
+    norm = math.sqrt(sum((0.5 - j / (n - 1)) ** 2 for j in range(n))) if n > 1 else 0.0  # of a full rank row
+    common = np.zeros(rets.shape)
+    for tilt in raw.values():
+        common += tilt
+    unit = _rescaled(common / len(raw), norm)
+    x = mixing_weight(plant_corr, len(raw))
+    mixed: dict[PlantShape, F64] = {}
+    for shape, tilt in raw.items():
+        row = _rescaled(math.sqrt(1.0 - x) * tilt + math.sqrt(x) * unit, norm)
+        row[~tilt.any(axis=1)] = 0.0
+        mixed[shape] = row
+    return mixed
+
+
+def _planted(out: F64, spec: SyntheticSpec, inputs: PlantInputs | None) -> F64:
+    """The null log returns `out` with every plant of `spec` applied in the fixed order: all tilts, read from
+    `out` itself (nothing planted yet) and from `inputs`, added at once; then the slow reversion."""
+    strengths: dict[PlantShape, float] = {p.shape: float(p.strength) for p in spec.plants}
+    shapes: list[PlantShape] = [s for s in TILT_SHAPES if s in strengths]
+    if shapes:
+        tilts = plant_tilts(shapes, out, inputs=inputs, plant_corr=spec.plant_corr)
+        added = np.zeros(out.shape)
+        for shape in shapes:
+            added += strengths[shape] * tilts[shape]
+        out = out + added
+    slow = strengths.get("slow_reversion", 0.0)
+    if slow:
+        for k in range(SLOW_BARS, out.shape[0]):  # as the single alpha: against the bars as they came out
+            out[k] -= slow * out[k - SLOW_BARS : k].mean(axis=0)
+    return out
+
+
 def realizable_z(alpha: Alpha, rets: F64) -> float:
     """z (mean / sd * sqrt(T)) on `rets` of the best strategy that can actually be TRADED against the planted alpha
     (A3 review: the old formulas assumed independent symbols and an oracle that knows which hours drift).
@@ -216,6 +433,93 @@ def oracle_pnl(alpha: Alpha, rets: F64) -> F64:
     else:
         pnl = simple.mean(axis=1)
     return np.asarray(pnl, dtype=np.float64)
+
+
+def plant_oracle_pnl(
+    shape: PlantShape,
+    rets: F64,
+    *,
+    inputs: PlantInputs | None = None,
+    planted: Sequence[PlantShape] = (),
+    plant_corr: float = 0.0,
+) -> F64:
+    """One plant's oracle in the form of `oracle_pnl` (equal weight over all symbols, before costs, positions from
+    the bars already seen; the first PLANT_WARMUP bars dropped), on the market's log returns `rets` (T x N):
+    `slow_reversion` and `cross` are `oracle_pnl`'s; every other tilt shape holds its own tilt, read from the
+    market's returns (the oracle sees the planted market, not the null one) or from `inputs`.
+    In a market mixed with `plant_corr` > 0 the oracle holds the MIXED tilt of its shape, so it needs the market's
+    whole list `planted` (and the inputs of any input shape in it); `slow_reversion` is never mixed. With
+    `plant_corr` > 0 a list that does not hold `shape` itself is refused: it is not that market's list, and the
+    call would score the unmixed tilt without saying so."""
+    _known_shape(shape)
+    for other in planted:
+        _known_shape(other)
+    if not (math.isfinite(plant_corr) and 0.0 <= plant_corr < 1.0):
+        raise ValueError(f"plant_corr must be in [0, 1), got {plant_corr}")
+    if plant_corr and shape not in planted:
+        raise ValueError(f"plant_corr {plant_corr}: `planted` must be the market's list and hold {shape!r} itself")
+    if shape == "slow_reversion":
+        return oracle_pnl("slow_reversion", rets)
+    listed: list[PlantShape] = [s for s in TILT_SHAPES if s == shape or s in planted] if plant_corr else [shape]
+    if shape == "cross" and len(listed) < 2:
+        return oracle_pnl("cross", rets)
+    simple = np.expm1(rets)
+    tilt = plant_tilts(listed, simple, inputs=inputs, plant_corr=plant_corr)[shape]
+    return np.asarray((tilt * simple)[PLANT_WARMUP[shape] :].mean(axis=1), dtype=np.float64)
+
+
+def combined_oracle_pnl(pnls: Mapping[PlantShape, F64], weights: Mapping[PlantShape, float]) -> F64:
+    """The combined oracle: the plants' oracle pnl added with pre-fixed weights (one per plant, each finite and
+    >= 0, summing to 1). The series are aligned on their LAST bar; the longest warm-up decides the first."""
+    if not pnls:
+        raise ValueError("no plant to combine")
+    if set(weights) != set(pnls):
+        raise ValueError(f"one weight per plant: plants {sorted(pnls)}, weights {sorted(weights)}")
+    values = [float(weights[s]) for s in pnls]
+    if not all(math.isfinite(w) and w >= 0 for w in values):
+        raise ValueError(f"every weight must be finite and >= 0, got {dict(weights)}")
+    if abs(sum(values) - 1.0) > 1e-9:
+        raise ValueError(f"the weights must sum to 1, got {sum(values)}")
+    bars = min(p.shape[0] for p in pnls.values())
+    total = np.zeros(bars)
+    for shape in PLANT_ORDER:
+        if shape in pnls:
+            total += float(weights[shape]) * pnls[shape][pnls[shape].shape[0] - bars :]
+    return total
+
+
+def _z(pnl: F64) -> float:
+    """mean / sd x sqrt(T) of a pnl series (0 when it does not vary), as `realizable_z` scores an oracle."""
+    sd = float(np.std(pnl, ddof=1)) if pnl.shape[0] > 1 else 0.0
+    return float(np.mean(pnl)) / sd * math.sqrt(pnl.shape[0]) if sd > 0 else 0.0
+
+
+def _bisect_strength(
+    mean_z: Callable[[float], float],
+    z: float,
+    *,
+    hi: float,
+    widen: bool,
+    iters: int,
+    label: str,
+    limit: float = 1.0,
+) -> float:
+    """The smallest strength (to `iters` halvings) whose `mean_z` reaches `z`: `hi` is doubled while it is below
+    the target and under `limit` (`widen`), then [0, hi] is bisected. A target the bracket does not hold is
+    refused."""
+    lo = 0.0
+    while widen and mean_z(hi) < z and hi < limit:  # widen until the target is bracketed
+        hi *= 2
+    at_lo, at_hi = mean_z(lo), mean_z(hi)
+    if not at_lo < z <= at_hi:
+        raise ValueError(f"calibration cannot reach z={z} for {label} (z at {lo}: {at_lo:.2f}, at {hi}: {at_hi:.2f})")
+    for _ in range(iters):
+        mid = 0.5 * (lo + hi)
+        if mean_z(mid) < z:
+            lo = mid
+        else:
+            hi = mid
+    return hi
 
 
 def calibrate_strength(
@@ -252,19 +556,9 @@ def calibrate_strength(
         ]
         return float(np.mean(zs))
 
-    lo, hi = 0.0, (0.9 if alpha == "mechanism" else 0.01)  # per-bar drift (random) or tilt (cross)
-    while alpha != "mechanism" and mean_z(hi) < z and hi < 1.0:  # widen until the target is bracketed
-        hi *= 2
-    at_lo, at_hi = mean_z(lo), mean_z(hi)
-    if not at_lo < z <= at_hi:
-        raise ValueError(f"calibration cannot reach z={z} for {alpha} (z at {lo}: {at_lo:.2f}, at {hi}: {at_hi:.2f})")
-    for _ in range(iters):
-        mid = 0.5 * (lo + hi)
-        if mean_z(mid) < z:
-            lo = mid
-        else:
-            hi = mid
-    return hi
+    # per-bar drift (random) or tilt (cross) start at 0.01 and widen; the mechanism's coefficient stays below 1
+    mechanism = alpha == "mechanism"
+    return _bisect_strength(mean_z, z, hi=0.9 if mechanism else 0.01, widen=not mechanism, iters=iters, label=alpha)
 
 
 def hourly_closes(panel: Panel) -> tuple[list[str], NDArray[np.int64], F64]:
@@ -277,8 +571,11 @@ def hourly_closes(panel: Panel) -> tuple[list[str], NDArray[np.int64], F64]:
     return symbols, grid, closes
 
 
-def synthetic_returns(closes: F64, spec: SyntheticSpec, rng: np.random.Generator) -> F64:
-    """Block-bootstrapped log returns (T-1 x N) with the planted alpha applied."""
+def synthetic_returns(
+    closes: F64, spec: SyntheticSpec, rng: np.random.Generator, *, inputs: PlantInputs | None = None
+) -> F64:
+    """Block-bootstrapped log returns (T-1 x N) with the planted alpha applied, or every plant of `spec.plants`
+    (`inputs`: what the input-bound shapes read; needed only when one is planted, never drawn from `rng`)."""
     logp = np.log(np.where(np.isnan(closes), np.nan, closes))
     rets = np.diff(logp, axis=0)
     rets = np.nan_to_num(rets, nan=0.0)
@@ -307,6 +604,8 @@ def synthetic_returns(closes: F64, spec: SyntheticSpec, rng: np.random.Generator
             signs = np.where(sign_rng.random(t // spec.block_len + 1) < 0.5, -1.0, 1.0)
             out *= np.repeat(signs, spec.block_len)[:t, None]
     out = np.log1p(np.maximum(out, -0.99))  # back to log returns (a -100 % hour cannot exist)
+    if spec.plants:  # several signals (never together with an alpha); the null draws above are the same
+        return _planted(out, spec, inputs)
     if spec.alpha == "random" and spec.strength:
         picks = pick_rng.integers(0, 5, size=t)  # a random fifth of the hours carries a drift
         hours = np.equal(picks, 0)
@@ -444,6 +743,302 @@ def planted_z(
     return float(zs.mean()), float(zs.std(ddof=1) / math.sqrt(draws))
 
 
+def annual_sr_to_z(annual_sr: float, days: int) -> float:
+    """The z (mean / sd x sqrt(days)) of `days` daily returns whose annualised Sharpe ratio is `annual_sr`, on the
+    365-day year of `search.multiplicity` (`periods = 365`): annual 0.5 / 0.75 / 1.0 over 700 days = z 0.69 /
+    1.04 / 1.38."""
+    if not math.isfinite(annual_sr):
+        raise ValueError(f"annual_sr must be finite, got {annual_sr}")
+    if days < 1:
+        raise ValueError(f"days must be >= 1, got {days}")
+    return annual_sr / math.sqrt(365) * math.sqrt(days)
+
+
+# The brackets of the strength fits, named so that a settings digest can carry them: the first upper bound is
+# doubled while the target lies above it and the bound is under the limit; a target still outside is refused.
+PLANT_STRENGTH_START = 0.01  # `calibrate_plant`: a plant's strength (as `calibrate_strength` starts a tilt)
+PLANT_STRENGTH_LIMIT = 1.0
+PLANT_SCALE_START = 1.0  # `calibrate_plants_scale`: the common multiplier of strengths already fitted alone
+PLANT_SCALE_LIMIT = 64.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Draw:
+    """One market of a fit before anything is planted: what does not depend on the strengths being tried."""
+
+    null: F64  # the null log returns of the market's seed; planted on a copy, never changed
+    inputs: PlantInputs | None  # only the matrices the planted shapes read (the other is an empty array)
+
+
+def _draw(closes: F64, spec: SyntheticSpec, seed: int, timeframe_ns: int) -> _Draw:
+    """Market `seed` of `spec` without its plants: the null returns `synthetic_returns` plants `spec` on (the same
+    draws: the spec without plants ends where the planting starts) and, when a planted shape reads them, the
+    inputs of the seed as `synthetic_panel` draws them on bars of `timeframe_ns`."""
+    null = synthetic_returns(closes, replace(spec, plants=(), plant_corr=0.0), np.random.default_rng(seed))
+    read = {p.shape for p in spec.plants} & INPUT_SHAPES
+    if not read:
+        return _Draw(null, None)
+    full = null_plant_inputs(
+        closes.shape[1], null.shape[0] + 1, seed=seed, timeframe_ns=timeframe_ns, prefix_stable=spec.prefix_stable
+    )
+    unread = np.zeros((0, 0))
+    return _Draw(
+        null,
+        PlantInputs(
+            premium=full.premium if "premium_tilt" in read else unread,
+            funding=full.funding if "funding_tilt" in read else unread,
+        ),
+    )
+
+
+def _oracle_zs(draw: _Draw, spec: SyntheticSpec) -> dict[PlantShape, float]:
+    """The oracle z of every plant of `spec` on the market of `draw` planted with `spec` (bit for bit the market
+    `synthetic_returns` gives that spec and seed: the same null returns, the same planting)."""
+    rets = _planted(draw.null.copy(), spec, draw.inputs)
+    planted: set[PlantShape] = {p.shape for p in spec.plants}
+    shapes: tuple[PlantShape, ...] = tuple(s for s in PLANT_ORDER if s in planted)
+    return {
+        s: _z(plant_oracle_pnl(s, rets, inputs=draw.inputs, planted=shapes, plant_corr=spec.plant_corr)) for s in shapes
+    }
+
+
+def calibrate_plant(
+    shape: PlantShape,
+    annual_sr: float,
+    closes: F64,
+    *,
+    days: int,
+    draws: int,
+    seed: int,
+    block_len: int,
+    null: NullKind,
+    prefix_stable: bool,
+    timeframe_ns: int,
+    iters: int,
+) -> float:
+    """The strength at which `shape`, planted ALONE, gives its oracle (`plant_oracle_pnl`, before costs) an annual
+    SR of `annual_sr` on average over `draws` markets of `days` daily bars (seeds `seed`..`seed + draws - 1`, the
+    inputs of an input shape drawn as `synthetic_panel` draws them on bars of `timeframe_ns`): the target is the z
+    of `annual_sr_to_z`, found by the bisection of `calibrate_strength` from PLANT_STRENGTH_START (`iters`
+    halvings). A target <= 0 and a target no strength up to PLANT_STRENGTH_LIMIT brackets are refused. The numbers
+    of markets and halvings have no default: a z of 0.7 to 1.4 against a spread of about 1 a market needs hundreds
+    (the registration's number).
+    Memory: every market's null returns are drawn once and kept for the whole fit (days x symbols x 8 bytes a
+    draw), and for an input shape the one input matrix it reads (as much again); each step plants on a copy."""
+    _known_shape(shape)
+    if not (math.isfinite(annual_sr) and annual_sr > 0):
+        raise ValueError(f"annual_sr must be finite and > 0, got {annual_sr}")
+    if draws < 1:
+        raise ValueError(f"calibrate_plant needs >= 1 draws, got {draws}")
+    z = annual_sr_to_z(annual_sr, days)
+    bare = SyntheticSpec(block_len=block_len, hours=days + 1, null=null, prefix_stable=prefix_stable)
+    kept = [_draw(closes, replace(bare, plants=(Plant(shape, 0.0),)), seed + i, timeframe_ns) for i in range(draws)]
+
+    def mean_z(strength: float) -> float:
+        spec = replace(bare, plants=(Plant(shape, strength),))
+        return float(np.array([_oracle_zs(d, spec)[shape] for d in kept]).mean())
+
+    return _bisect_strength(
+        mean_z,
+        z,
+        hi=PLANT_STRENGTH_START,
+        widen=True,
+        iters=iters,
+        label=f"plant {shape}",
+        limit=PLANT_STRENGTH_LIMIT,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PlantsScale:
+    """`calibrate_plants_scale`: the common multiplier of the spec's strengths and, at it, every plant's mean oracle
+    z beside its target z (the registration reports how far each plant is from its own target)."""
+
+    multiplier: float
+    mean_z: dict[PlantShape, float]
+    target_z: dict[PlantShape, float]
+
+    def ratios(self) -> dict[PlantShape, float]:
+        """mean z / target z per plant; their mean is 1 to the bisection's resolution."""
+        return {s: self.mean_z[s] / self.target_z[s] for s in self.target_z}
+
+
+def calibrate_plants_scale(
+    spec: SyntheticSpec,
+    targets: Mapping[PlantShape, float],
+    closes: F64,
+    *,
+    draws: int,
+    seed: int,
+    iters: int,
+    timeframe_ns: int,
+) -> PlantsScale:
+    """ONE multiplier m for all the strengths of `spec.plants`, fitted on markets with ALL the plants together and
+    the spec's `plant_corr`: the m at which the mean over the plants of (mean oracle z / target z) is 1, the mean
+    oracle z taken over `draws` markets of `spec` with every strength x m (seeds `seed`..`seed + draws - 1`, inputs
+    as `synthetic_panel` draws them on bars of `timeframe_ns`), the target z of a plant = `annual_sr_to_z` of its
+    annual SR in `targets` over the market's bars (`spec.hours` - 1, one bar a day).
+    Why: strengths fitted alone (`calibrate_plant`) are too strong in a mixed market, where every oracle also earns
+    part of what the other plants pay, and plants also work on each other without mixing. One multiplier keeps the
+    proportions of the strengths; it does NOT bring each plant to its own target (see `PlantsScale.ratios`).
+    Bisection as `calibrate_plant`, from PLANT_SCALE_START up to PLANT_SCALE_LIMIT; a mean ratio that no m in that
+    range brackets is refused (so is a spec whose strengths are all 0). Memory: a market's null returns and the
+    input matrices its plants read are kept for the whole fit."""
+    if not spec.plants:
+        raise ValueError("calibrate_plants_scale: the spec has no plant")
+    planted: set[PlantShape] = {p.shape for p in spec.plants}
+    shapes: tuple[PlantShape, ...] = tuple(s for s in PLANT_ORDER if s in planted)
+    if set(targets) != planted:
+        raise ValueError(f"one target per plant: plants {sorted(planted)}, targets {sorted(targets)}")
+    for shape in shapes:
+        if not (math.isfinite(targets[shape]) and targets[shape] > 0):
+            raise ValueError(f"annual_sr must be finite and > 0, got {targets[shape]} for {shape}")
+    if draws < 1:
+        raise ValueError(f"calibrate_plants_scale needs >= 1 draws, got {draws}")
+    if spec.hours is None:
+        raise ValueError("calibrate_plants_scale needs the spec's hours (the days of the target z)")
+    target_z: dict[PlantShape, float] = {s: annual_sr_to_z(targets[s], spec.hours - 1) for s in shapes}
+    kept = [_draw(closes, spec, seed + i, timeframe_ns) for i in range(draws)]
+
+    def mean_zs(multiplier: float) -> dict[PlantShape, float]:
+        scaled = replace(spec, plants=tuple(Plant(p.shape, p.strength * multiplier) for p in spec.plants))
+        table = np.array([[zs[s] for s in shapes] for zs in (_oracle_zs(d, scaled) for d in kept)])
+        return {s: float(table[:, k].mean()) for k, s in enumerate(shapes)}
+
+    def mean_ratio(multiplier: float) -> float:
+        zs = mean_zs(multiplier)
+        return float(np.mean([zs[s] / target_z[s] for s in shapes]))
+
+    multiplier = _bisect_strength(
+        mean_ratio,
+        1.0,
+        hi=PLANT_SCALE_START,
+        widen=True,
+        iters=iters,
+        label="the plants' common multiplier (the target is the mean of z / target z)",
+        limit=PLANT_SCALE_LIMIT,
+    )
+    return PlantsScale(multiplier, mean_zs(multiplier), target_z)
+
+
+@dataclass(frozen=True, slots=True)
+class PlantZero:
+    """The oracle z of `shape` on `draws` markets with nothing planted: its mean and standard error."""
+
+    shape: PlantShape
+    null: NullKind
+    draws: int
+    mean: float
+    se: float
+
+    def interval(self, q: float) -> tuple[float, float]:
+        """mean -+ q se (q: a two-sided normal quantile the caller fixes)."""
+        return self.mean - q * self.se, self.mean + q * self.se
+
+    def valid(self, *, limit: float, q: float) -> bool:
+        """Whether that interval lies inside [-limit, +limit] (`strength_zero_valid`; no default: E7's targets are
+        too small for the 0.2 of ADR-071, the registration fixes the limit)."""
+        return strength_zero_valid(self.mean, self.se, limit=limit, q=q)
+
+
+def plant_zero(
+    shape: PlantShape,
+    closes: F64,
+    *,
+    days: int,
+    draws: int,
+    seed: int,
+    block_len: int,
+    null: NullKind,
+    prefix_stable: bool,
+    timeframe_ns: int,
+) -> PlantZero:
+    """`strength_zero` for a plant shape: the oracle of `shape` on `draws` null markets of `days` bars (seeds
+    `seed`..`seed + draws - 1`, as `calibrate_plant` draws them), nothing planted. A market is built, scored and
+    dropped before the next one."""
+    _known_shape(shape)
+    if draws < 2:
+        raise ValueError(f"plant_zero needs >= 2 draws, got {draws}")
+    spec = SyntheticSpec(
+        block_len=block_len, hours=days + 1, null=null, prefix_stable=prefix_stable, plants=(Plant(shape, 0.0),)
+    )
+    zs = np.array([_oracle_zs(_draw(closes, spec, seed + i, timeframe_ns), spec)[shape] for i in range(draws)])
+    return PlantZero(shape, null, draws, float(zs.mean()), float(zs.std(ddof=1) / math.sqrt(draws)))
+
+
+@dataclass(frozen=True, slots=True)
+class PlantedCheck:
+    """What `planted_check` measured on `draws` markets with every plant of a spec: per plant the mean and standard
+    error of its oracle z, the same for the combined oracle, and `corr[a][b]` = the correlation of the oracle pnl of
+    `shapes[a]` and `shapes[b]`, averaged over the markets."""
+
+    shapes: tuple[PlantShape, ...]
+    draws: int
+    mean_z: dict[PlantShape, float]
+    se_z: dict[PlantShape, float]
+    combined_mean: float
+    combined_se: float
+    corr: tuple[tuple[float, ...], ...]
+
+
+def planted_check(
+    closes: F64,
+    spec: SyntheticSpec,
+    *,
+    draws: int,
+    seed: int,
+    weights: Mapping[PlantShape, float],
+    timeframe_ns: int,
+) -> PlantedCheck:
+    """The calibration check of a market with several plants: `draws` markets of `spec` (seeds `seed`..`seed +
+    draws - 1`, inputs as `synthetic_panel` draws them on bars of `timeframe_ns`), on each the oracle of every
+    plant (`plant_oracle_pnl`, with the spec's mixing), the combined oracle (`combined_oracle_pnl` with `weights`)
+    and the pairwise correlation of the oracles' pnl on their common bars. The numbers are for the registration
+    document; nothing here judges them."""
+    if not spec.plants:
+        raise ValueError("planted_check: the spec has no plant")
+    if draws < 2:
+        raise ValueError(f"planted_check needs >= 2 draws, got {draws}")
+    planted: set[PlantShape] = {p.shape for p in spec.plants}
+    shapes: tuple[PlantShape, ...] = tuple(s for s in PLANT_ORDER if s in planted)
+    if set(weights) != planted:
+        raise ValueError(f"one weight per plant: plants {sorted(planted)}, weights {sorted(weights)}")
+    rows = closes.shape[0] if spec.hours is None else spec.hours  # decisions = bars + 1
+    with_inputs = bool(planted & INPUT_SHAPES)
+    zs: list[list[float]] = []
+    combined: list[float] = []
+    corrs: list[F64] = []
+    for i in range(draws):
+        given = (
+            null_plant_inputs(
+                closes.shape[1], rows, seed=seed + i, timeframe_ns=timeframe_ns, prefix_stable=spec.prefix_stable
+            )
+            if with_inputs
+            else None
+        )
+        rets = synthetic_returns(closes, spec, np.random.default_rng(seed + i), inputs=given)
+        pnls: dict[PlantShape, F64] = {
+            s: plant_oracle_pnl(s, rets, inputs=given, planted=shapes, plant_corr=spec.plant_corr) for s in shapes
+        }
+        zs.append([_z(pnls[s]) for s in shapes])
+        combined.append(_z(combined_oracle_pnl(pnls, weights)))
+        bars = min(p.shape[0] for p in pnls.values())
+        corrs.append(np.asarray(np.corrcoef(np.vstack([pnls[s][-bars:] for s in shapes])), dtype=np.float64))
+    table = np.array(zs)
+    both = np.array(combined)
+    corr = np.atleast_2d(np.mean(np.stack(corrs), axis=0))
+    root = math.sqrt(draws)
+    return PlantedCheck(
+        shapes=shapes,
+        draws=draws,
+        mean_z={s: float(table[:, k].mean()) for k, s in enumerate(shapes)},
+        se_z={s: float(table[:, k].std(ddof=1) / root) for k, s in enumerate(shapes)},
+        combined_mean=float(both.mean()),
+        combined_se=float(both.std(ddof=1) / root),
+        corr=tuple(tuple(float(v) for v in row) for row in corr),
+    )
+
+
 FUNDING_INTERVAL_HOURS = 8
 
 
@@ -503,6 +1098,49 @@ def null_inputs(
     return pl.concat(premium), pl.concat(funding)
 
 
+def plant_inputs(
+    premium: pl.DataFrame, funding: pl.DataFrame, symbols: Sequence[str], grid: NDArray[np.int64]
+) -> PlantInputs:
+    """The frames of `null_inputs` as the matrices the input shapes read: per time of `grid` (row) and symbol
+    (column) the newest premium close and funding rate with `available_ns` <= that time, which is what the
+    panel's as-of join shows a decision made then. A time without a value yet is refused."""
+
+    order = pl.DataFrame({"symbol": list(symbols), "_column": np.arange(len(symbols), dtype=np.int64)})
+
+    def seen(frame: pl.DataFrame, column: str, what: str) -> F64:
+        # one pass: the rows of the wanted symbols sorted by (column, time), then one slice per symbol
+        rows = frame.select("symbol", "available_ns", column).join(order, on="symbol", how="inner")
+        rows = rows.sort(["_column", "available_ns"])
+        available = rows["available_ns"].to_numpy().astype(np.int64)
+        values = rows[column].to_numpy().astype(np.float64)
+        ends = np.cumsum(np.bincount(rows["_column"].to_numpy().astype(np.int64), minlength=len(symbols)))
+        out = np.empty((len(grid), len(symbols)))
+        for j, s in enumerate(symbols):
+            first, last = (int(ends[j - 1]) if j else 0), int(ends[j])
+            at = np.searchsorted(available[first:last], grid, side="right") - 1
+            if first == last or int(at.min(initial=0)) < 0:
+                raise ValueError(f"no {what} available at the first decisions of {s}")
+            out[:, j] = values[first:last][at]
+        return out
+
+    return PlantInputs(
+        premium=seen(premium, "close", "premium"), funding=seen(funding, "last_funding_rate", "funding rate")
+    )
+
+
+def null_plant_inputs(symbols: int, rows: int, *, seed: int, timeframe_ns: int, prefix_stable: bool) -> PlantInputs:
+    """The input matrices of the market `synthetic_panel(..., seed=seed, inputs=True)` builds for `symbols` symbols
+    and `rows` decisions on bars of `timeframe_ns`: the same random stream `[seed, 1]` and the same draws (the
+    values of `null_inputs` depend on the number and order of the symbols, not on their names or the grid's
+    start)."""
+    names = [f"s{j:06d}" for j in range(symbols)]
+    grid = np.arange(rows, dtype=np.int64) * timeframe_ns
+    premium, funding = null_inputs(
+        names, grid, timeframe_ns, np.random.default_rng([seed, 1]), prefix_stable=prefix_stable
+    )
+    return plant_inputs(premium, funding, names, grid)
+
+
 def median_quote_volume(base: Panel) -> dict[str, float]:
     """ADR-061 addendum: every symbol's median quote volume per bar of a real panel, for `synthetic_panel`'s
     `quote_volume`. A symbol without a positive median is an error here, before anything is fixed in a setup."""
@@ -543,9 +1181,17 @@ def synthetic_panel(
     if spec.hours is not None:  # a longer (or shorter) market on the base's hourly grid
         grid = int(grid[0]) + np.arange(spec.hours, dtype=np.int64) * base.config.timeframe_ns
     rng = np.random.default_rng(seed)
-    rets = synthetic_returns(closes, spec, rng)
-    prices = start_price * np.exp(np.vstack([np.zeros((1, len(symbols))), np.cumsum(rets, axis=0)]))
     tf = base.config.timeframe_ns
+    # Only a market with an input-bound plant draws its inputs BEFORE the prices, which then follow them. The
+    # inputs' stream [seed, 1] and their draws are those of every other market of the seed: the same values.
+    early: tuple[pl.DataFrame, pl.DataFrame] | None = None
+    if any(p.shape in INPUT_SHAPES for p in spec.plants):
+        if not inputs:
+            raise ValueError("a funding_tilt / premium_tilt plant needs inputs=True (the panel must carry them)")
+        early = null_inputs(symbols, grid, tf, np.random.default_rng([seed, 1]), prefix_stable=spec.prefix_stable)
+    given = None if early is None else plant_inputs(early[0], early[1], symbols, grid)
+    rets = synthetic_returns(closes, spec, rng, inputs=given)
+    prices = start_price * np.exp(np.vstack([np.zeros((1, len(symbols))), np.cumsum(rets, axis=0)]))
     frames: list[pl.DataFrame] = []
     for j, s in enumerate(symbols):
         p = prices[:, j]
@@ -571,11 +1217,14 @@ def synthetic_panel(
     lat = base.config.latency_ns if latency_ns is None else latency_ns
     cfg = PanelConfig(tf, decision_delay_ns=0, latency_ns=lat)
     decisions = decision_grid(int(grid[0]), int(grid[-1]), cfg)
-    premium, funding = (
-        null_inputs(symbols, grid, tf, np.random.default_rng([seed, 1]), prefix_stable=spec.prefix_stable)
-        if inputs
-        else (None, None)
-    )
+    if early is not None:
+        premium, funding = early
+    else:
+        premium, funding = (
+            null_inputs(symbols, grid, tf, np.random.default_rng([seed, 1]), prefix_stable=spec.prefix_stable)
+            if inputs
+            else (None, None)
+        )
     frame = assemble(decisions, symbols, minutes, cfg, premium=premium, funding=funding).with_columns(
         # one synthetic bar per hour by construction: every execution interval is complete
         pl.lit(True).alias("complete"),
@@ -583,6 +1232,9 @@ def synthetic_panel(
     )
     # the synthetic spec is part of the data identity (a reused S1 result must come from the same market)
     tag = f"synthetic:{spec.alpha}:{spec.strength}:{spec.block_len}:{spec.null}:{spec.hours}"
+    if spec.plants:  # every plant, sorted by shape (the listing order is not a difference), and the mixing
+        listed = ",".join(f"{p.shape}={float(p.strength)!r}" for p in sorted(spec.plants, key=lambda p: p.shape))
+        tag += f":plants[{listed}]:corr{float(spec.plant_corr)!r}"
     if spec.prefix_stable:  # another market for the same seed: never the cached result of the default one
         tag += ":prefix-stable"
     if quote_volume is not None:  # another market for the cost model: never the cached result of the old one
