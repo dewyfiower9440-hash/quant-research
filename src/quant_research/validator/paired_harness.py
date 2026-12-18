@@ -46,10 +46,12 @@ from quant_research.data.access import PointInTime
 from quant_research.research.ledger import TrialLedger
 from quant_research.research.store import ResearchStore
 from quant_research.search.bandit import BanditPrior, FamilyBandit
-from quant_research.search.campaign import CampaignState, Cell
+from quant_research.search.campaign import CampaignState, Cell, choice_count
 from quant_research.search.campaign_runner import (
     CampaignConfig,
+    CrossPanels,
     CrossSpan,
+    ModelChoiceN,
     SelectionRule,
     SelectionSR,
     batch_seed,
@@ -57,7 +59,9 @@ from quant_research.search.campaign_runner import (
     run_campaign,
     stage_config,
 )
+from quant_research.search.model_cells import RIDGE_ALPHAS
 from quant_research.search.pipeline import point_from_json
+from quant_research.search.prefixed import PrefixedBundle
 from quant_research.strategy.ops import KLINES, MARK
 from quant_research.strategy.space import signal_grid, space_of
 from quant_research.strategy.spec import StrategySpec, parse_spec
@@ -65,6 +69,7 @@ from quant_research.validator.funnel_power import in_sample_sr_of, oracle_tail, 
 from quant_research.validator.null_pipeline import (
     DAY_NS,
     NullKind,
+    Plant,
     SyntheticSpec,
     holdout_evaluation,
     hourly_closes,
@@ -76,6 +81,11 @@ from quant_research.validator.verdict import DecisionRule
 
 F64 = np.ndarray[Any, np.dtype[np.float64]]
 ArmCost = Literal["calibrated", "prior"]
+# powerplan P5c (E7): the leakage defect an arm can carry to test that ADR-085 C1's checks catch it. "own_span": the
+# cross S3 runs on the OWN window's whole evaluation span (selection + confirmation: data the selection saw)
+CrossDefect = Literal["own_span"]
+# the arm fields of P5c that reach the campaign (`campaign_config`); left out of the settings at their defaults
+CAMPAIGN_FIELDS = ("ridge_alphas", "model_terms", "model_choice_n", "prefixed")
 
 SETUP_NAME = "funnel-power-m4v21.setup.json"  # the harness v2.1 setup (symbols, volumes, strengths, start N); read only
 EXIT_REFUSED = 3
@@ -216,6 +226,10 @@ class Markets:
     # ADR-085 C1 (powerplan P4a): each window's whole evaluation span (selection + confirmation days, the same
     # warm-up), what an arm with `cross_span` "evaluation" runs its cross S3 on; a default arm never reads it
     spans: dict[str, Panel] = field(default_factory=dict[str, Panel])
+    # powerplan P5c (E7): the signals planted in every window's market instead of `alpha` (`SyntheticSpec.plants`,
+    # `plant_corr`); empty = today's single-alpha markets
+    plants: tuple[Plant, ...] = ()
+    plant_corr: float = 0.0
 
 
 def _grid(panel: Panel) -> list[int]:
@@ -248,7 +262,11 @@ class Harness:
         self.ledger_tag = ledger_tag
         self._n = 0
 
-    def spec(self, alpha: str, strength: float, days: int) -> SyntheticSpec:
+    def spec(
+        self, alpha: str, strength: float, days: int, *, plants: tuple[Plant, ...] = (), plant_corr: float = 0.0
+    ) -> SyntheticSpec:
+        """The market recipe: today's single alpha, or (powerplan P5c, E7) the `plants` with `plant_corr` in place
+        of it (`alpha` "none" or a strength of 0; SyntheticSpec refuses both together)."""
         kind = alpha if strength else "none"
         return SyntheticSpec(
             alpha=parse_alpha(kind),
@@ -257,6 +275,8 @@ class Harness:
             hours=days + 1,
             null=cast(NullKind, self.null),  # SyntheticSpec checks it
             prefix_stable=True,
+            plants=plants,
+            plant_corr=plant_corr,
         )
 
     def _split(self, panel: Panel, sel_days: int) -> tuple[Panel, Panel]:
@@ -274,14 +294,18 @@ class Harness:
         grid = _grid(panel)
         return slice_panel(panel, grid[0] + warm, grid[-1] - DAY_NS, warmup_ns=warm)
 
-    def markets(self, alpha: str, strength: float, seed: int) -> Markets:
+    def markets(
+        self, alpha: str, strength: float, seed: int, *, plants: tuple[Plant, ...] = (), plant_corr: float = 0.0
+    ) -> Markets:
+        """Every window's market of the pair (`seed + i` in the order of the shapes). `plants` / `plant_corr`
+        (powerplan P5c, E7): the planted signals of every window's market, kept on the result for the judgment."""
         panels: dict[str, tuple[Panel, Panel]] = {}
         closes: dict[str, F64] = {}
         spans: dict[str, Panel] = {}
         for i, (w, (sel, conf)) in enumerate(self.shapes.items()):
             full = synthetic_panel(
                 self.base,
-                self.spec(alpha, strength, WARMUP_DAYS + sel + conf),
+                self.spec(alpha, strength, WARMUP_DAYS + sel + conf, plants=plants, plant_corr=plant_corr),
                 seed=seed + i,
                 inputs=True,
                 quote_volume=self.volumes,
@@ -289,27 +313,48 @@ class Harness:
             panels[w] = self._split(full, sel)
             spans[w] = self._span(full)
             closes[w] = hourly_closes(full)[2]
-        return Markets(panels, closes, seed, alpha, strength, spans)
+        return Markets(panels, closes, seed, alpha, strength, spans, plants, plant_corr)
 
-    def _long(self, alpha: str, strength: float, seed: int, latency_ns: int | None) -> Panel:
+    def _long(
+        self,
+        alpha: str,
+        strength: float,
+        seed: int,
+        latency_ns: int | None,
+        *,
+        plants: tuple[Plant, ...] = (),
+        plant_corr: float = 0.0,
+    ) -> Panel:
         return synthetic_panel(
             self.base,
-            self.spec(alpha, strength, WARMUP_DAYS + self.holdout_days),
+            self.spec(alpha, strength, WARMUP_DAYS + self.holdout_days, plants=plants, plant_corr=plant_corr),
             seed=seed,
             inputs=True,
             latency_ns=latency_ns,
             quote_volume=self.volumes,
         )
 
-    def holdout(self, alpha: str, strength: float, seed: int, latency_ns: int | None = None) -> Panel:
-        panel = self._long(alpha, strength, seed, latency_ns)
+    def holdout(
+        self,
+        alpha: str,
+        strength: float,
+        seed: int,
+        latency_ns: int | None = None,
+        *,
+        plants: tuple[Plant, ...] = (),
+        plant_corr: float = 0.0,
+    ) -> Panel:
+        panel = self._long(alpha, strength, seed, latency_ns, plants=plants, plant_corr=plant_corr)
         warm = WARMUP_DAYS * DAY_NS
         grid = _grid(panel)
         return slice_panel(panel, grid[0] + warm, grid[-1] - DAY_NS, warmup_ns=warm)
 
     def oracle_confirmation(self, m: Markets) -> F64:
         """The oracle's daily pnl on the two confirmation splits joined (own window first), as
-        tools/measure_funnel_power.py's `joined`."""
+        tools/measure_funnel_power.py's `joined`. A planted market has no single-alpha oracle: refused (its plants'
+        oracles are `null_pipeline.plant_oracle_pnls`)."""
+        if m.plants:
+            raise ValueError("a planted market has no single-alpha oracle (use the plants' oracles)")
         alpha = parse_alpha(m.alpha)
         return np.concatenate([oracle_tail(alpha, m.closes[w], conf) for w, (_sel, conf) in self.shapes.items()])
 
@@ -415,13 +460,23 @@ class Session:
 class ArmSpec:
     """One arm of a pair: how its campaign batch selects, what its stages cost and (ADR-085 C1) what its cross S3
     runs on. The default cross span is left out of `settings()`, so the digests that hash an arm's settings (E3,
-    E2) are what they were."""
+    E2) are what they were.
+    Powerplan P5c (E7), each left out of `settings()` and of the arm's row at its default: the ridge cell's
+    `ridge_alphas`, `model_terms` and `model_choice_n` and the pre-fixed bundles `prefixed` (ADR-085 A3 / A2),
+    passed to the campaign and checked by it as `CampaignConfig` checks them (the alphas are kept in its one form,
+    a tuple of floats), and `cross_defect`, the leakage defect of a C1 arm (it needs `cross_span` "evaluation"),
+    which stays in the harness: the campaign runs whatever cross panel it is handed."""
 
     name: str
     selection_rule: SelectionRule
     selection_sr: SelectionSR
     cost: ArmCost
     cross_span: CrossSpan = "confirmation"
+    ridge_alphas: tuple[float, ...] = RIDGE_ALPHAS
+    model_terms: tuple[str, ...] | None = None
+    model_choice_n: ModelChoiceN = "s3"
+    prefixed: tuple[str, ...] = ()
+    cross_defect: CrossDefect | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -436,12 +491,37 @@ class ArmSpec:
             raise ValueError(f"cost must be 'calibrated' or 'prior', got {self.cost!r}")
         if self.selection_rule == "f1b" and self.selection_sr != "raw":
             raise ValueError("an f1b arm ranks and judges by the raw SR (ADR-079): selection_sr 'raw'")
+        if self.cross_defect not in (None, "own_span"):
+            raise ValueError(f"cross_defect must be None or 'own_span', got {self.cross_defect!r}")
+        if self.cross_defect is not None and self.cross_span != "evaluation":
+            raise ValueError(
+                "cross_defect 'own_span' is a C1 arm's defect: it needs cross_span 'evaluation' (the runner asks for a"
+                " cross panel only then)"
+            )
+        try:  # the campaign's own checks of the fields it receives, and its one form of the alphas
+            config = campaign_config(self, 0)
+        except ValueError as e:
+            raise ValueError(f"arm {self.name}: {e}") from e
+        object.__setattr__(self, "ridge_alphas", config.ridge_alphas)
 
-    def settings(self) -> dict[str, str]:
-        out = {"selection_rule": self.selection_rule, "selection_sr": self.selection_sr, "cost": self.cost}
+    def extra_settings(self) -> dict[str, object]:
+        """The P5c fields that are not at their defaults, as the campaign's identity names them (the bundle ids and
+        the terms as sets), and the defect."""
+        identity = campaign_config(self, 0).identity()
+        out: dict[str, object] = {key: identity[key] for key in CAMPAIGN_FIELDS if key in identity}
+        if self.cross_defect is not None:
+            out["cross_defect"] = self.cross_defect
+        return out
+
+    def settings(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "selection_rule": self.selection_rule,
+            "selection_sr": self.selection_sr,
+            "cost": self.cost,
+        }
         if self.cross_span != "confirmation":
             out["cross_span"] = self.cross_span
-        return out
+        return out | self.extra_settings()
 
     def table(self, h: Harness) -> CostCalibration | None:
         """The table the campaign's stages cost with: the harness's for a calibrated arm, none for a prior one."""
@@ -460,6 +540,11 @@ class ArmRead:
     fold: str  # the fold of the batch's S1 / S2 / S3 trials
     batch_seed: int  # the seed the batch's stages ran with
     recorded: dict[str, object] = field(default_factory=dict[str, object])  # what the record hook returned
+    # powerplan P5c: the arm's `extra_settings()` (empty for every arm of before) and the recipe of the markets the
+    # batch ran on (`Markets.plants`, `plant_corr`), which its judgment must use too
+    settings: dict[str, object] = field(default_factory=dict[str, object])
+    plants: tuple[Plant, ...] = ()
+    plant_corr: float = 0.0
 
 
 RecordHook = Callable[[Session, ArmRead], Mapping[str, object]]
@@ -481,7 +566,26 @@ def campaign_config(arm: ArmSpec, seed: int) -> CampaignConfig:
         min_s1_exposure=0.0,
         selection_rule=arm.selection_rule,
         cross_span=arm.cross_span,
+        ridge_alphas=arm.ridge_alphas,
+        model_terms=arm.model_terms,
+        model_choice_n=arm.model_choice_n,
+        prefixed=arm.prefixed,
     )
+
+
+def cross_panels_of(arm: ArmSpec, m: Markets, cell: Cell) -> CrossPanels:
+    """The cross-panel provider of `arm`'s batch of `cell` (the runner asks it only under `cross_span`
+    "evaluation", with the OTHER window's cell): that window's evaluation span; under the leakage defect
+    (`cross_defect` "own_span") the evaluation span of the batch's OWN window `cell.window`, whatever it is asked
+    for. ValueError when the markets hold no such span."""
+    if arm.cross_defect == "own_span":
+        if cell.window not in m.spans:
+            raise ValueError(f"arm {arm.name}: the markets hold no evaluation span of the own window")
+        own = m.spans[cell.window]
+        return lambda _other: own
+    if arm.cross_span == "evaluation" and any(w not in m.spans for w in m.panels if w != cell.window):
+        raise ValueError(f"arm {arm.name}: the markets hold no evaluation span of the other window")
+    return lambda c: m.spans[c.window]
 
 
 def run_arm(
@@ -493,15 +597,17 @@ def run_arm(
     record: RecordHook | None = None,
     *,
     run_id: str | None = None,
+    bundles: Sequence[PrefixedBundle] | None = None,
 ) -> ArmRead:
     """ONE campaign batch of `arm` on the cell `<family>@1d|top100|w2` of the markets `m`. `record` is called while
     the batch's session is open (its trials can be read) and what it returns is kept on the read; it evaluates in
     another session, and a hook that left a trial in this one is refused. An arm with `cross_span` "evaluation"
-    (ADR-085 C1) runs its cross S3 on `m.spans` of the other window; markets without them are refused."""
+    (ADR-085 C1) runs its cross S3 on `m.spans` of the other window, a defect arm on the own window's
+    (`cross_panels_of`); markets without them are refused. `bundles` (powerplan P5c): the registry of pre-fixed
+    bundles a `prefixed` arm's cell `a2.<id>` is looked up in (None: `search.prefixed.REGISTERED_BUNDLES`)."""
     config = campaign_config(arm, seed)
     cell = Cell(family, "1d", 100, OWN_WINDOW)
-    if arm.cross_span == "evaluation" and any(w not in m.spans for w in m.panels if w != OWN_WINDOW):
-        raise ValueError(f"arm {arm.name}: the markets hold no evaluation span of the other window")
+    cross = cross_panels_of(arm, m, cell)
     name = run_id if run_id is not None else f"{arm.name}-{family}-{seed}"
     with h.session() as ses:
         state = CampaignState.new(name, [cell], max_pulls=1)
@@ -511,7 +617,7 @@ def run_arm(
             ledger=ses.ledger,
             catalog=ses.cat,
             panels=lambda c: m.panels[c.window],
-            cross_panels=lambda c: m.spans[c.window],  # asked only by an evaluation-span arm
+            cross_panels=cross,  # asked only by an evaluation-span arm
             config=config,
             gate=lambda: (True, ""),
             stop=lambda: False,
@@ -519,6 +625,7 @@ def run_arm(
             prior_s3=h.prior,
             calibration=arm.table(h),
             s1_calibrated=arm.cost == "calibrated",
+            bundles=bundles,
         )
         if not state.history:
             raise RuntimeError(f"{name}: the batch did not run")
@@ -541,6 +648,9 @@ def run_arm(
             members,
             fold=f"{name}:{cell.key}:0",
             batch_seed=batch_seed(config.seed, cell, 0),
+            settings=arm.extra_settings(),
+            plants=m.plants,
+            plant_corr=m.plant_corr,
         )
         if record is not None:
             before = ses.trial_count()
@@ -569,14 +679,34 @@ def judge_at(flags: Mapping[str, bool], names: Sequence[str]) -> bool:
     return any(flags.get(name) is True for name in names)
 
 
-def judge(h: Harness, read: ArmRead, alpha: str, strength: float, seed: int) -> dict[str, object]:
+def judge(
+    h: Harness,
+    read: ArmRead,
+    alpha: str,
+    strength: float,
+    seed: int,
+    *,
+    plants: tuple[Plant, ...] = (),
+    plant_corr: float = 0.0,
+) -> dict[str, object]:
     """The validator's C4 verdict on the batch's S3 spec, on the pair's own synthetic holdout, at max(calibrated,
-    prior) costs whatever the arm's own cost."""
+    prior) costs whatever the arm's own cost. `plants` / `plant_corr` (powerplan P5c): the recipe of the planted
+    markets the batch ran on; the holdout (seed + 7, as for a single alpha) is planted with the same, and a recipe
+    that is not the read's own is refused."""
     if read.spec is None:
         raise ValueError("a judged batch without an S3 spec")
+    if (plants, plant_corr) != (read.plants, read.plant_corr):
+        raise ValueError(
+            f"the judgment's plants {plants} / {plant_corr} are not those of the batch's markets"
+            f" {read.plants} / {read.plant_corr}"
+        )
     spec = read.spec
+
+    def holdout_at(latency_ns: int | None) -> Panel:
+        return h.holdout(alpha, strength, seed + 7, latency_ns, plants=plants, plant_corr=plant_corr)
+
     with h.session() as ses:
-        hold = h.holdout(alpha, strength, seed + 7)
+        hold = holdout_at(None)
         v = holdout_evaluation(
             spec,
             hold,
@@ -585,7 +715,7 @@ def judge(h: Harness, read: ArmRead, alpha: str, strength: float, seed: int) -> 
             h.rule,
             in_sample_sr=in_sample_sr_of(read.summary),
             seed=seed,
-            panel_at_latency=lambda lat: h.holdout(alpha, strength, seed + 7, lat),
+            panel_at_latency=holdout_at,
             calibration=h.table,
         )
     return {"passed": bool(v.passed), "reasons": list(v.reasons), "insufficient": bool(v.insufficient)}
@@ -594,7 +724,10 @@ def judge(h: Harness, read: ArmRead, alpha: str, strength: float, seed: int) -> 
 def arm_row(
     h: Harness, read: ArmRead, alpha: str, strength: float, seed: int, *, judge_on: Sequence[str] = ("r1",)
 ) -> dict[str, object]:
-    """The arm's part of a row: the decision fields, and the verdict when a flag of `judge_on` is set."""
+    """The arm's part of a row: the decision fields, and the verdict when a flag of `judge_on` is set (on the
+    holdout planted like the batch's markets). Powerplan P5c: an arm's settings that are not at their defaults
+    (`ArmSpec.extra_settings`) and, under `model_choice_n` "candidates", the points the batch added to its N
+    (`choice_n`, 0 when it compared fewer than two); an arm of before gets none of these fields."""
     s = read.summary
     out: dict[str, object] = {
         "cause": read.cause,
@@ -608,8 +741,14 @@ def arm_row(
     }
     if s.get("f1b_members") is not None:
         out |= {"members": list(read.members), "combo_off_share": s.get("combo_off_share"), "diluted": s.get("diluted")}
+    out |= read.settings
+    if read.settings.get("model_choice_n") == "candidates":
+        out["choice_n"] = choice_count(s)
     if judge_at(read.flags, judge_on):
-        out["verdict"] = judge(h, read, alpha, strength, seed)
+        if read.plants or read.plant_corr:
+            out["verdict"] = judge(h, read, alpha, strength, seed, plants=read.plants, plant_corr=read.plant_corr)
+        else:  # the call of before (tools' tests replace `judge` with a function of these five arguments)
+            out["verdict"] = judge(h, read, alpha, strength, seed)
     return out
 
 

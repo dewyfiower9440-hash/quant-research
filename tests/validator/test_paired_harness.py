@@ -19,7 +19,12 @@ from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.costs import CostModel
 from quant_research.backtest.panel import Panel, PanelConfig, assemble, decision_grid, settlements
 from quant_research.backtest.run import RunConfig
+from quant_research.search.campaign_runner import CampaignConfig
+from quant_research.search.prefixed import PrefixedBundle
+from quant_research.strategy.space import build_point, signal_grid, space_of
+from quant_research.strategy.spec import Combiner, StrategySpec
 from quant_research.validator import paired_harness as ph
+from quant_research.validator.null_pipeline import Plant
 from quant_research.validator.paired_harness import (
     SMALL_HOLDOUT,
     SMALL_SHAPES,
@@ -356,6 +361,250 @@ def test_an_evaluation_span_arm_crosses_on_the_other_window_s_whole_span(tmp_pat
     assert run_arm(h, bare, "low_vol", ARM_A, seed + 3).summary == narrow_read.summary
     with pytest.raises(ValueError, match="evaluation span"):
         run_arm(h, bare, "low_vol", wide, seed + 3)
+
+
+# ---- powerplan P5c step 3: the arms of E7 (ridge settings, a pre-fixed bundle, the leakage defect) and planted
+# markets
+
+NEW_FIELDS = ("ridge_alphas", "model_terms", "model_choice_n", "prefixed", "cross_defect", "choice_n")
+RIDGE_TERMS = ("xs_reversal", "momentum", "low_vol")  # three registered ridge terms (in their order), all from prices
+PLANTS = (Plant("xs_momentum", 0.01), Plant("cross", 0.02))  # listed against the planting order on purpose
+
+
+def test_the_new_arm_fields_at_their_defaults_leave_settings_and_campaign_as_they_were() -> None:
+    for arm in (ARM_A, ARM_C, ARM_P):
+        assert (arm.ridge_alphas, arm.model_terms, arm.model_choice_n, arm.prefixed, arm.cross_defect) == (
+            (1.0, 10.0, 100.0),
+            None,
+            "s3",
+            (),
+            None,
+        )
+        assert set(arm.settings()) == {"selection_rule", "selection_sr", "cost"}
+        identity = ph.campaign_config(arm, 7).identity()
+        assert not set(identity) & set(NEW_FIELDS)
+        assert ph.campaign_config(arm, 7) == CampaignConfig(
+            seed=7,
+            s1_count=ph.S1_COUNT,
+            top_k=ph.TOP_K,
+            promote_rate=ph.PROMOTE_RATE,
+            s3_top=1,
+            s3_random_rate=0.0,
+            space_version=5,
+            n_rule="raw",
+            max_batches=1,
+            selection_sr=arm.selection_sr,
+            min_s1_exposure=0.0,
+            selection_rule=arm.selection_rule,
+        )
+
+
+def test_each_new_arm_field_is_named_in_the_settings_and_the_campaign_when_set() -> None:
+    """Named as the campaign's identity names them: the alphas as floats in their order, the terms and the bundle
+    ids as sets (the registered order, sorted), and the defect, which the campaign never sees."""
+    ridge = ArmSpec(
+        "r",
+        "funnel",
+        "raw",
+        "calibrated",
+        ridge_alphas=cast(Any, (1, 10)),  # a caller's ints become the campaign's floats
+        model_terms=("low_vol", "momentum"),
+        model_choice_n="candidates",
+    )
+    assert ridge.ridge_alphas == (1.0, 10.0)
+    extra = {"ridge_alphas": [1.0, 10.0], "model_terms": ["momentum", "low_vol"], "model_choice_n": "candidates"}
+    assert ridge.settings() == ARM_A.settings() | extra
+    config = ph.campaign_config(ridge, 7)
+    assert (config.ridge_alphas, config.model_terms) == ((1.0, 10.0), ridge.model_terms)
+    assert config.model_choice_n == "candidates"
+    assert config.identity() == ph.campaign_config(ARM_A, 7).identity() | extra
+    bundle = ArmSpec("b", "funnel", "raw", "calibrated", prefixed=("pz", "pa"))
+    assert bundle.settings() == ARM_A.settings() | {"prefixed": ["pa", "pz"]}
+    assert ph.campaign_config(bundle, 7).prefixed == ("pz", "pa")
+    defect = ArmSpec("d", "funnel", "raw", "calibrated", cross_span="evaluation", cross_defect="own_span")
+    assert defect.settings() == ARM_A.settings() | {"cross_span": "evaluation", "cross_defect": "own_span"}
+    wide = ArmSpec("w", "funnel", "raw", "calibrated", cross_span="evaluation")
+    assert ph.campaign_config(defect, 7) == ph.campaign_config(wide, 7)  # the runner gets the C1 arm's campaign
+
+
+def test_invalid_new_arm_fields_are_refused() -> None:
+    def arm(**kw: Any) -> ArmSpec:
+        return ArmSpec("x", "funnel", "raw", "calibrated", **kw)
+
+    for bad, match in (
+        ({"ridge_alphas": ()}, "ridge_alphas"),
+        ({"ridge_alphas": (0.0, 1.0)}, "ridge_alphas"),
+        ({"ridge_alphas": (math.inf,)}, "ridge_alphas"),
+        ({"ridge_alphas": (1.0, 1.0)}, "ridge_alphas"),
+        ({"ridge_alphas": ("1",)}, "ridge_alphas"),
+        ({"ridge_alphas": (True,)}, "ridge_alphas"),
+        ({"ridge_alphas": 10.0}, "ridge_alphas"),
+        ({"model_choice_n": "all"}, "model_choice_n"),
+        ({"model_terms": ()}, "model_terms"),
+        ({"model_terms": ("momentum", "momentum")}, "model_terms"),
+        ({"model_terms": ("sentiment",)}, "model_terms"),
+        ({"prefixed": ("Not An Id",)}, "prefixed"),
+        ({"prefixed": ("pa", "pa")}, "prefixed"),
+        ({"prefixed": ("pa", "pb", "pc")}, "prefixed"),
+        ({"cross_defect": "other_span"}, "cross_defect"),
+        ({"cross_defect": "own_span"}, "cross_defect"),  # the defect is a C1 arm's: it needs the evaluation span
+    ):
+        with pytest.raises(ValueError, match=match):
+            arm(**bad)
+
+
+def _first_point(space: str) -> StrategySpec:
+    s = space_of(space)
+    return build_point(s, signal_grid(s)[0])
+
+
+def test_a_ridge_arm_under_the_candidates_rule_carries_the_choice_n_in_its_row(tmp_path: Path) -> None:
+    h = _harness(tmp_path / "w")
+    seed = seed_of(9, "signal", "cross", 0)
+    strength = h.strengths["cross:4"]
+    m = h.markets("cross", strength, seed)
+    counted = ArmSpec("rc", "funnel", "raw", "calibrated", model_terms=RIDGE_TERMS, model_choice_n="candidates")
+    plain = ArmSpec("rs", "funnel", "raw", "calibrated", model_terms=RIDGE_TERMS)
+    rc = run_arm(h, m, "ridge", counted, seed + 3)
+    rs = run_arm(h, m, "ridge", plain, seed + 3)
+    assert rc.summary["s2_done"] == rs.summary["s2_done"] == 3  # precondition: the three alphas' points compared
+    assert rc.summary["choice_n"] == 3 and "choice_n" not in rs.summary
+    row = arm_row(h, rc, "cross", strength, seed, judge_on=())
+    assert row["choice_n"] == 3 and row["model_choice_n"] == "candidates"
+    assert row["model_terms"] == list(RIDGE_TERMS) and "ridge_alphas" not in row  # the default alphas: not named
+    plain_row = arm_row(h, rs, "cross", strength, seed, judge_on=())
+    assert plain_row["model_terms"] == list(RIDGE_TERMS)
+    assert not {"choice_n", "model_choice_n", "ridge_alphas", "prefixed", "cross_defect"} & set(plain_row)
+    # a default arm's row names none of the new settings
+    default_row = arm_row(h, run_arm(h, m, "low_vol", ARM_A, seed + 3), "cross", strength, seed, judge_on=())
+    assert not set(default_row) & set(NEW_FIELDS)
+
+
+def _test_bundle() -> PrefixedBundle:
+    return PrefixedBundle(
+        id="pz",
+        components=(_first_point("low_vol@1d/v5"), _first_point("premium_basis@1d/v5")),
+        sources=("price", "derivatives"),
+        combiner=Combiner(kind="fixed", weights=(0.8, 0.2)),
+        timeframe="1d",
+        top_m=100,
+        window=ph.OWN_WINDOW,
+        source_doc="docs/plans/2026-12-18-powerplan-p5c.md:1 (a test's stand-in line)",
+    )
+
+
+def _s3_trials(ses: Session, _read: ArmRead) -> Mapping[str, object]:
+    """Every S3 trial of the arm's session: (fold, rows the run saw, its tags' rule)."""
+    rows = ses.store.conn.execute("select stage, fold, metrics_json from trial order by trial_id").fetchall()
+    out: list[dict[str, object]] = []
+    for stage, fold, metrics in rows:
+        tags = cast(dict[str, object], json.loads(str(metrics))) if metrics is not None else {}
+        rule = tags.get("selection_rule")
+        out.append({"stage": str(stage), "fold": str(fold), "rows": tags.get("rows"), "rule": rule})
+    return {"trials": out}
+
+
+def test_a_prefixed_arm_runs_its_injected_bundle_as_one_cell_with_two_trials(tmp_path: Path) -> None:
+    h = _harness(tmp_path / "w")
+    seed = seed_of(9, "signal", "cross", 0)
+    strength = h.strengths["cross:4"]
+    m = h.markets("cross", strength, seed)
+    bundle = _test_bundle()
+    arm = ArmSpec("a2", "funnel", "raw", "calibrated", prefixed=("pz",))
+    read = run_arm(h, m, "a2.pz", arm, seed + 3, _s3_trials, bundles=[bundle])
+    trials = cast(list[dict[str, object]], read.recorded["trials"])
+    assert [t["stage"] for t in trials] == ["S3", "S3"]  # own + cross, nothing searched
+    assert [t["fold"] for t in trials] == [read.fold, f"{read.fold}:x"]
+    assert {t["rule"] for t in trials} == {"prefixed"}
+    assert read.summary["prefixed"] is True and read.summary["cross_trial_id"] is not None
+    assert read.spec is not None and read.spec.family == "t5" and len(read.spec.components) == 2
+    row = arm_row(h, read, "cross", strength, seed, judge_on=())
+    assert row["prefixed"] == ["pz"] and row["spec_family"] == "t5"
+    with pytest.raises(ValueError, match="not registered"):  # without the registry: REGISTERED_BUNDLES is empty
+        run_arm(h, m, "a2.pz", arm, seed + 3)
+
+
+def test_the_defect_arm_crosses_on_its_own_window_s_evaluation_span(tmp_path: Path) -> None:
+    """The leakage defect of ADR-085 C1's checks: the cross S3 runs on the own window's selection + confirmation
+    (what the selection already saw), not on the other window's span. The windows have different lengths here, so
+    the two spans differ in rows and days."""
+    shapes = {"w2": (150, 60), "w1": (120, 40)}
+    h = Harness(_inputs(), tmp_path / "w", shapes=shapes, holdout_days=SMALL_HOLDOUT)
+    seed = seed_of(9, "signal", "cross", 0)
+    m = h.markets("cross", h.strengths["cross:4"], seed)
+    own, other = m.spans["w2"].frame.height, m.spans["w1"].frame.height
+    assert own != other
+    wide = ArmSpec("w", "funnel", "raw", "calibrated", cross_span="evaluation")
+    defect = ArmSpec("d", "funnel", "raw", "calibrated", cross_span="evaluation", cross_defect="own_span")
+    wide_read = run_arm(h, m, "low_vol", wide, seed + 3, _s3_trials)
+    defect_read = run_arm(h, m, "low_vol", defect, seed + 3, _s3_trials)
+    assert wide_read.summary["cross_trial_id"] is not None  # precondition: the batch reaches the cross step
+    for key in ("s3_sr", "s3_trial_id", "best_sr_net", "s3_threshold"):  # the same batch up to the cross step
+        assert defect_read.summary[key] == wide_read.summary[key], key
+
+    def cross_rows(read: ArmRead) -> object:
+        trials = cast(list[dict[str, object]], read.recorded["trials"])
+        return next(t["rows"] for t in trials if t["fold"] == f"{read.fold}:x")
+
+    assert cross_rows(wide_read) == other
+    assert cross_rows(defect_read) == own
+    sel_w2, conf_w2 = shapes["w2"]
+    sel_w1, conf_w1 = shapes["w1"]
+    assert wide_read.summary["pooled_days"] == conf_w2 + sel_w1 + conf_w1
+    assert defect_read.summary["pooled_days"] == conf_w2 + sel_w2 + conf_w2  # the own confirmation days twice
+    row = arm_row(h, defect_read, "cross", h.strengths["cross:4"], seed, judge_on=())
+    assert row["cross_defect"] == "own_span"
+    bare = ph.Markets(m.panels, m.closes, m.seed, m.alpha, m.strength)  # markets without spans: refused
+    with pytest.raises(ValueError, match="evaluation span"):
+        run_arm(h, bare, "low_vol", defect, seed + 3)
+
+
+def _tags(panel: Panel) -> list[str]:
+    return [name for name, _seed in panel.files]
+
+
+def test_a_planted_market_s_panels_holdout_and_judgment_use_the_same_plants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _harness(tmp_path / "w")
+    seed = 4242
+    listed = "plants[cross=0.02,xs_momentum=0.01]:corr0.5"
+    m = h.markets("none", 0.0, seed, plants=PLANTS, plant_corr=0.5)
+    assert (m.plants, m.plant_corr) == (PLANTS, 0.5)
+    for w in SMALL_SHAPES:
+        for panel in (*m.panels[w], m.spans[w]):
+            assert all(listed in tag for tag in _tags(panel)), _tags(panel)
+    hold = h.holdout("none", 0.0, seed + 7, plants=PLANTS, plant_corr=0.5)
+    assert all(listed in tag for tag in _tags(hold))
+    assert not any("plants[" in tag for tag in _tags(h.holdout("cross", 0.02, seed + 7)))  # today's holdout
+    with pytest.raises(ValueError, match="plants"):
+        h.markets("cross", 0.02, seed, plants=PLANTS)  # a single alpha and plants are never both
+    with pytest.raises(ValueError, match="oracle"):
+        h.oracle_confirmation(m)  # a planted market has no single-alpha oracle
+    seen: list[list[str]] = []
+    holdout_evaluation = ph.holdout_evaluation
+
+    def spy(spec: StrategySpec, panel: Panel, *args: Any, **kwargs: Any) -> Any:
+        seen.append(_tags(panel))
+        seen.append(_tags(kwargs["panel_at_latency"](3_600 * 10**9)))
+        return holdout_evaluation(spec, panel, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "holdout_evaluation", spy)
+    spec = _first_point("low_vol@1d/v5")
+    read = ArmRead(
+        "candidate", {"pooled_sr": 0.1}, {"r0": True}, spec, (), fold="f", batch_seed=1, plants=PLANTS, plant_corr=0.5
+    )
+    verdict = judge(h, read, "none", 0.0, seed, plants=PLANTS, plant_corr=0.5)
+    assert set(verdict) == {"passed", "reasons", "insufficient"}
+    assert seen and all(listed in tag for tags in seen for tag in tags)
+    assert _tags(hold) == seen[0]  # the holdout of seed + 7
+    with pytest.raises(ValueError, match="plants"):  # a judgment on another market than the batch's
+        judge(h, read, "none", 0.0, seed)
+    row = arm_row(h, read, "none", 0.0, seed, judge_on=("r0",))  # the row judges on the read's own recipe
+    assert row["verdict"] == verdict and len(seen) == 4 and seen[2:] == seen[:2]
+    # a run on the planted market keeps the recipe on its read, for its judgment
+    planted = run_arm(h, m, "low_vol", ARM_A, seed + 3)
+    assert (planted.plants, planted.plant_corr) == (PLANTS, 0.5)
 
 
 def test_judge_at_reads_the_named_flags_only() -> None:
