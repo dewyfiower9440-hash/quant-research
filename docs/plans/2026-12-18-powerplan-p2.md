@@ -1,5 +1,6 @@
 ---
-status: in-progress
+status: blocked
+blocked_reason: 측정을 구현 뒤로 미룸(사용자 결정 2026-12-18); 8단계부터 다시 승인받는다
 task: powerplan
 ---
 

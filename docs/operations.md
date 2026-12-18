@@ -759,3 +759,27 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 시험(`--trial --experiment e1`): 씨앗 9, `qr-data/run/e1-f1b-r0-trial/`, 판정하지 않는다.
 - 예상 시간: 약 95~100시간(2026-12-17~18 시험 속도). F1b 때의 속도가 나오면 약 41시간이다. 시험 때 CPU가 최대 주파수의 약 53 %로 돌았다(전원 구성표 "균형 조정"). 시작 전에 전원 모드와 열 상태를 본다.
 - 판정 뒤: `report.md`의 판정은 E3가 끝날 때까지 잠정이다(ADR-083 보강 2). 판정 문서에는 행의 등록 sha가 등록 문서의 sha256과 같은지, 설정 파일 sha256이 측정 뒤에도 같은지를 함께 적는다.
+
+## 29. E3·E2 측정 도구 (2026-12-18, ADR-083 구현 메모, task `powerplan` P3c) — 등록 전, 절차의 뼈대
+- **아직 등록되지 않았다.** 두 도구의 `REGISTRATION_SHA256`·`SETUP_SHA256`이 비어 있고 E3의 후보_v1(`e3_decompose.CANDIDATES_V1`), E2의 ρ̄(`e2_effective_n.RHO_BAR`)가 미정이다. 시험이 아닌 호출은 모두 exit 3이다. 아래 순서는 등록 커밋과 고정 작업 트리가 생긴 뒤의 것이고, 그때 이 절을 등록 문서에 맞춰 고친다.
+- E3 (`tools/measure_e3.py`, 상태 `qr-data/run/e3-cost-prior`):
+  ```
+  uv run python tools/measure_e3.py --check-only
+  uv run python tools/measure_e3.py signal --alpha slow_reversion
+  uv run python tools/measure_e3.py signal --alpha cross
+  uv run python tools/measure_e3.py null
+  uv run python tools/measure_e3.py --report
+  ```
+- E2 (`tools/measure_e2.py`, 상태 `qr-data/run/e2-effective-n`):
+  ```
+  uv run python tools/measure_e2.py --check-only
+  uv run python tools/measure_e2.py signal --alpha slow_reversion
+  uv run python tools/measure_e2.py signal --alpha cross
+  uv run python tools/measure_e2.py null --kind neutral
+  uv run python tools/measure_e2.py null --kind bootstrap
+  uv run python tools/measure_e2.py --report
+  ```
+- 공통: 끊기면 같은 명령을 다시 부른다(끝난 키는 건너뛴다). 여유 메모리 3,000 MB 미만이면 exit 3. 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다. `--report`는 등록된 키 집합이 모두 있을 때만 읽는다.
+- 측정 중 정보 차단: E3 도구의 진행 출력은 E1처럼 파일로 보내고 `--report` 전에 읽지 않는다. E2 도구는 키와 시간만 찍는다.
+- 시험: `--trial`(씨앗 9, 상태 폴더 `...-trial`, 판정하지 않는다). E2의 시험은 `--rho-bar R`을 준다. 등록·예약 씨앗 56..90은 거부된다.
+- ρ̄ 계산(E2 등록 때, 사용자 승인 아래 한 번): `uv run python tools/compute_rho_bar.py --research-db <research.db> --state <campaign-c1.json> --state <campaign-c2.json>`. 기본 경로가 없다. `mode=ro`로 열고 잠금을 잡지 않으며 결과는 표준 출력의 JSON 하나다. c3 상태 파일은 넣지 않는다. WAL 보조 파일(`-wal` / `-shm`)이 없으면 SQLite가 빈 파일을 만든다(데이터베이스 파일은 그대로).

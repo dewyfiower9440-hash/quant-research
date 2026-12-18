@@ -165,6 +165,16 @@ Stack: Python (uv)
   against 4 / 258, no overlap = "판정 보류"), the harness setup file pinned by `SETUP_SHA256`; its verdict is
   provisional until E3. F1b's digest `bde76410…` and report text are pinned by tests and must not move. During the
   run the tool's stdout (it prints each arm's cause) goes to a file nobody reads before `--report`
+- E3 / E2 tools (powerplan P3c, 2026-12-18, "ADR-083 구현 메모: E3·E2 도구" in `docs/decisions.md`, runbook frame
+  `docs/operations.md` §29; NOT registered, nothing measured): `validator/paired_harness.py` (the shared paired
+  harness: `ArmSpec`, `run_arm(..., record=)`; the registered `tools/measure_f1b_confirm.py` is untouched and a test
+  holds both to the same arm-A row), `validator/e3_decompose.py` + `tools/measure_e3.py` (arms C / P = calibrated /
+  prior cost under the residual selection, seeds 75 / 76, the keep record t_O / t_G* / t_N(p*) / t_S(raw) / t_S,
+  cost share S, `funnel_power.oracle_stage`), `validator/e2_effective_n.py` + `tools/measure_e2.py` (the M-rho bar
+  `expected_max_sr(N, 1/days, rho=rho_bar)`, seeds 73 / 73 / 74, verdicts up to rho_bar + 0.1),
+  `tools/compute_rho_bar.py` (read-only, `--research-db` and `--state` always named; run once at E2's registration).
+  Every non-trial call exits 3 until the registration commit sets `REGISTRATION_SHA256`, `SETUP_SHA256` and
+  `CANDIDATES_V1` / `RHO_BAR`
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
