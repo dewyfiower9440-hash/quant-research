@@ -389,3 +389,92 @@ def test_a_resume_with_another_recovery_is_refused() -> None:
     with pytest.raises(ValueError, match="harness-recovery"):
         campaign_config(_args(*C3_FLAGS, "--harness-recovery", "61/60"))
     assert campaign_config(_args(*C3_FLAGS, "--harness-recovery", "2/60")).harness_recovery == (2, 60)
+
+
+# powerplan P4a (2026-12-18), ADR-085 C1: `--cross-span` (the cross S3 on the other window's evaluation span)
+
+
+def test_the_cross_span_reaches_the_config_and_a_default_run_keeps_its_identity() -> None:
+    assert campaign_config(_args(*C3_FLAGS)).cross_span == "confirmation"
+    assert campaign_config(_args(*C3_FLAGS)).identity() == C3_SAVED_CONFIG  # c3's saved shape, unchanged
+    wide = campaign_config(_args(*C3_FLAGS, "--cross-span", "evaluation"))
+    assert wide.cross_span == "evaluation"
+    assert wide.identity() == C3_SAVED_CONFIG | {"cross_span": "evaluation"}
+    with pytest.raises(SystemExit) as stop:
+        _args("--cross-span", "selection")
+    assert stop.value.code == 2
+
+
+def test_a_resume_with_another_cross_span_is_refused() -> None:
+    """The span the cross S3 runs on defines the judgment (ADR-085 C1: a new registration): a run started on the
+    confirmation split (c1 / c2 / c3, no key) never resumes on the evaluation span, nor the reverse."""
+    narrow = _settings(campaign_config(_args(*C3_FLAGS)).identity())
+    wide = _settings(campaign_config(_args(*C3_FLAGS, "--cross-span", "evaluation")).identity())
+    assert resumable(narrow, narrow, []) and resumable(wide, wide, [])
+    assert not resumable(narrow, wide, [])
+    assert not resumable(wide, narrow, [])
+    config_n, config_w = (cast(Mapping[str, object], s["config"]) for s in (narrow, wide))
+    hint = resume_hint(config_n, config_w)
+    assert hint is not None and "--cross-span confirmation" in hint and "new run id" in hint
+    back = resume_hint(config_w, config_n)
+    assert back is not None and "--cross-span evaluation" in back
+    assert resume_hint(config_w, config_w) is None
+
+
+def test_the_reported_pooled_days_are_per_cell_window_under_the_evaluation_span() -> None:
+    """The report's pooled days: under the default both windows' cells pool the two confirmation splits (306 + 150
+    days on the v3 split); under the evaluation span a cell pools its own confirmation split with the OTHER window's
+    whole evaluation span (w2 cell: 150 + 1,005; w1 cell: 306 + 487)."""
+    days = cast(Callable[[str, int], dict[str, int]], TOOL["pooled_days_by_window"])
+    assert days("confirmation", 3) == {"w1": 456, "w2": 456}
+    assert days("evaluation", 3) == {"w1": 793, "w2": 1155}
+    assert days("evaluation", 5) == days("evaluation", 3)  # v5 keeps the v3 split rule
+    v2 = days("confirmation", 2)
+    assert v2["w1"] == v2["w2"] and days("evaluation", 2)["w2"] > v2["w2"]
+
+
+def test_the_power_report_is_one_table_by_default_and_one_per_cell_window_on_the_evaluation_span() -> None:
+    from quant_research.search.campaign_runner import pooled_power
+
+    bar_report = cast(Callable[..., dict[str, Any]], TOOL["bar_report"])
+    power_lines = cast(Callable[..., list[str]], TOOL["power_lines"])
+    prior = {"w1": 200, "w2": 266}
+    n, bar, power = pooled_power([], prior, 456)
+    one = {"w1": 456, "w2": 456}
+    assert bar_report([], prior, one, "r0") == {
+        "pooled_n": n,
+        "pooled_days": 456,
+        "bar_sr_ann": round(bar, 3),
+        "power": power,
+    }
+    assert "bar_note" in bar_report([], prior, one, "r1")
+    assert power_lines([], prior, one) == [  # the report section of every campaign before, line for line
+        "## 다음 배치의 결합 기준과 검정력 (보고용, 기준선은 바꾸지 않는다)",
+        "",
+        f"- 누적 N(두 확인 구간, 다음 배치의 2건 포함): {n}",
+        f"- 결합 확인 구간: 456일, 기준: 연 SR {bar:.2f}",
+        "",
+        "| 참 연 SR | 통과 확률(iid 근사) |",
+        "|---|---|",
+        *(f"| {level:g} | {p:.2f} |" for level, p in power),
+    ]
+    two = {"w1": 793, "w2": 1155}
+    wide = bar_report([], prior, two, "r0")
+    assert wide["pooled_n"] == n and "pooled_days" not in wide
+    assert set(wide["by_cell_window"]) == {"w1", "w2"}
+    for w, d in two.items():
+        _n, bar_w, power_w = pooled_power([], prior, d)
+        assert wide["by_cell_window"][w] == {"pooled_days": d, "bar_sr_ann": round(bar_w, 3), "power": power_w}
+    assert wide["by_cell_window"]["w2"]["bar_sr_ann"] < wide["by_cell_window"]["w1"]["bar_sr_ann"] < round(bar, 3)
+    text = "\n".join(power_lines([], prior, two))
+    assert "793일" in text and "1155일" in text and "w1" in text and "w2" in text
+    assert text.count("| 참 연 SR | 통과 확률(iid 근사) |") == 2
+
+
+def test_the_tool_hands_the_campaign_a_cross_provider() -> None:
+    """`run_campaign` gets `cross_panels` from the tool (unused on the default span, required on the evaluation
+    one), and the span comes from the runner's `evaluation_span`, not from a cut of the tool's own."""
+    tree = ast.parse((Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py").read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "run_campaign"]
+    assert len(calls) == 1 and any(k.arg == "cross_panels" for k in calls[0].keywords)
+    assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "evaluation_span" for n in ast.walk(tree))

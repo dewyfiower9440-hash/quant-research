@@ -13,6 +13,9 @@ grid (still reopening). `--space-version 2` (default, campaign c1): the v2 space
 `--space-version 5` (c3, ADR-061) keeps the v3 rules and round order. c3prep (2026-12-10): `--selection-sr`
 (default residual, ADR-078; c1 / c2 resume with `--selection-sr raw`), `--stage1-rule r0|r1|r2` (default r0) and
 `--selection-rule funnel|f1b` (default funnel; f1b needs v5 and `--selection-sr raw`, ADR-079).
+`--cross-span confirmation|evaluation` (ADR-085 C1, default confirmation; not registered for any run): the cross S3
+on the other window's confirmation split or on its whole evaluation span; the report's pooled days are then per
+cell window. A state file never resumes under the other span.
 Panels come from the panel store (B3), built on first use and reused (one panel
 in memory at a time). State + bandit are saved after every batch and round to qr-data/run/campaign-<run>.json, so
 a rerun with the same --run-id resumes where it stopped (the replayed batch reuses its trials). The S3 null N
@@ -127,7 +130,92 @@ def resume_hint(saved: Mapping[str, object], given: Mapping[str, object]) -> str
             "--harness-recovery: a run that needs the recovery gets a new run id (if this is c3: c3 is closed, "
             "ADR-082 addendum 4)"
         )
+    if saved.get("cross_span") != given.get("cross_span"):  # ADR-085 C1: absent = the confirmation split
+        was = saved.get("cross_span", "confirmation")
+        return (
+            f"this campaign's cross S3 runs on the other window's {was} span: resume it with --cross-span {was} "
+            "(ADR-085 C1: the other span is another judgment and gets a new run id)"
+        )
     return None
+
+
+def pooled_days_by_window(cross_span: str, space_version: int) -> dict[str, int]:
+    """The days a cell of each research window pools (report only): its own confirmation split, joined with the
+    OTHER window's confirmation split ("confirmation": the same sum for both windows, what every campaign before
+    reported) or the other window's whole evaluation span ("evaluation", ADR-085 C1: selection start to end)."""
+    from quant_research.backtest.panel_store import Window
+    from quant_research.search.campaign_runner import SplitRule, split_bounds
+
+    day = 86_400 * 10**9
+    rule = SplitRule.of(space_version)
+    confirmation: dict[str, int] = {}
+    evaluation: dict[str, int] = {}
+    for w, (lo, hi) in WINDOWS.items():
+        sel_from, conf_from, end = split_bounds(Window(month_ns(*lo), month_ns(*hi)), rule=rule)
+        confirmation[w] = (end - conf_from) // day
+        evaluation[w] = (end - sel_from) // day
+    cross = evaluation if cross_span == "evaluation" else confirmation
+    return {w: confirmation[w] + sum(d for other, d in cross.items() if other != w) for w in sorted(WINDOWS)}
+
+
+def bar_report(
+    history: Sequence[Mapping[str, object]], prior_s3: Mapping[str, int], days_by: Mapping[str, int], stage1_rule: str
+) -> dict[str, object]:
+    """design v2.3 section 3: the pooled bar and its power at this tick's N (a report; the bar is unchanged). One
+    bar when every cell pools the same days (the default span); otherwise one per cell window (ADR-085 C1)."""
+    from quant_research.search.campaign_runner import pooled_power
+
+    out: dict[str, object] = {}
+    if len(set(days_by.values())) == 1:
+        days = next(iter(days_by.values()))
+        n, bar, power = pooled_power(history, prior_s3, days)
+        out = {"pooled_n": n, "pooled_days": days, "bar_sr_ann": round(bar, 3)}
+        tail: dict[str, object] = {"power": power}
+    else:
+        by: dict[str, object] = {}
+        for w, days in days_by.items():
+            n, bar, power = pooled_power(history, prior_s3, days)
+            out["pooled_n"] = n  # the same N for every window: only the days differ
+            by[w] = {"pooled_days": days, "bar_sr_ann": round(bar, 3), "power": power}
+        tail = {"by_cell_window": by}
+    if stage1_rule != "r0":  # the report's bar is R0's raw-N bar, not the stage-1 rule's (no verdict)
+        out["bar_note"] = f"R0 raw-N bar; the stage-1 rule {stage1_rule} uses its own bar"
+    return out | tail
+
+
+def power_lines(
+    history: Sequence[Mapping[str, object]], prior_s3: Mapping[str, int], days_by: Mapping[str, int]
+) -> list[str]:
+    """The report's section on the next batch's pooled bar and power: one table when every cell pools the same
+    days, one per cell window when they differ (ADR-085 C1: the cross S3 on the other window's evaluation span)."""
+    from quant_research.search.campaign_runner import pooled_power
+
+    head = ["## 다음 배치의 결합 기준과 검정력 (보고용, 기준선은 바꾸지 않는다)", ""]
+    table = ["| 참 연 SR | 통과 확률(iid 근사) |", "|---|---|"]
+    if len(set(days_by.values())) == 1:
+        days = next(iter(days_by.values()))
+        n, bar, power = pooled_power(history, prior_s3, days)
+        return [
+            *head,
+            f"- 누적 N(두 확인 구간, 다음 배치의 2건 포함): {n}",
+            f"- 결합 확인 구간: {days}일, 기준: 연 SR {bar:.2f}",
+            "",
+            *table,
+            *(f"| {level:g} | {p:.2f} |" for level, p in power),
+        ]
+    lines = [*head]
+    for i, (w, days) in enumerate(days_by.items()):
+        n, bar, power = pooled_power(history, prior_s3, days)
+        if i == 0:
+            lines += [f"- 누적 N(자기 확인 구간과 교차 구간, 다음 배치의 2건 포함): {n}", ""]
+        lines += [
+            f"- {w} 셀(자기 확인 구간 + 다른 창의 평가 구간 전체): {days}일, 기준: 연 SR {bar:.2f}",
+            "",
+            *table,
+            *(f"| {level:g} | {p:.2f} |" for level, p in power),
+            "",
+        ]
+    return lines[:-1]
 
 
 def cause_cell(entry: Mapping[str, object]) -> str:
@@ -174,6 +262,7 @@ def campaign_config(a: argparse.Namespace) -> Any:
         selection_rule=a.selection_rule,
         universe=a.universe,
         harness_recovery=parse_recovery(a.harness_recovery),
+        cross_span=a.cross_span,
     )
 
 
@@ -292,6 +381,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="ADR-072 decision 3: found/planted at z 4 of the harness at this N (e.g. 30/258); with it, an area "
         "whose budget is spent is written to the absence ledger as exhausted",
     )
+    # ADR-085 C1 (powerplan P4a): off by default, so every earlier campaign resumes; not registered for any run yet
+    ap.add_argument(
+        "--cross-span",
+        choices=("confirmation", "evaluation"),
+        default="confirmation",
+        help="ADR-085 C1: the cross S3 on the other window's confirmation split (default) or its whole evaluation "
+        "span (selection start to window end; a new run id)",
+    )
     return ap
 
 
@@ -347,10 +444,9 @@ def main() -> int:
         SplitRule,
         area_use,
         earlier_histories,
+        evaluation_span,
         judged_s3_counts,
-        pooled_power,
         run_campaign,
-        split_bounds,
         split_window,
     )
     from quant_research.search.pipeline import panel_datasets
@@ -442,6 +538,12 @@ def main() -> int:
     stop_file = root / "run" / "STOP-campaign"
     deadline = None if a.max_hours is None else time.monotonic() + a.max_hours * 3_600
     loaded: dict[tuple[str, str, int, tuple[str, ...]], tuple[Panel, Panel]] = {}
+    spans: dict[tuple[str, str, int, tuple[str, ...]], Panel] = {}  # ADR-085 C1: the cross S3's evaluation span
+
+    def drop_panels() -> None:
+        loaded.clear()
+        spans.clear()
+
     # v2.3 step 11: tiers still downloading are not used. The state is read at the start (an unreadable file refuses
     # the tick) and again for every panel and round, because a tier's download may start during a long tick; a read
     # that fails then stops the campaign as a transient failure (inside a batch a plain error would be recorded as
@@ -480,40 +582,59 @@ def main() -> int:
         ledger.close_abandoned()
         pit = PointInTime(catalog)
 
-        def panels(cell: Cell) -> tuple[Panel, Panel]:
+        def panel_key(cell: Cell) -> tuple[str, str, int, tuple[str, ...]]:
             # v2.3 step 7: metrics / spot only for the families that read them; step 11: only finished tiers
             datasets = usable_datasets(panel_datasets(base_family(cell.family)), unready_now(), keep=DEFAULT_DATASETS)
-            key = (cell.window, cell.timeframe, cell.top_m, datasets)
+            return cell.window, cell.timeframe, cell.top_m, datasets
+
+        def window_panel(
+            cell: Cell, key: tuple[str, str, int, tuple[str, ...]], span: str | None
+        ) -> tuple[Panel, Window]:
+            """The universe panel of the cell's whole research window (the caller cuts it and keeps only the cut)."""
+            (y0, m0), (y1, m1) = WINDOWS[cell.window]
+            window = Window(month_ns(y0, m0), month_ns(y1, m1))
+            t0 = time.monotonic()
+            universe = load_universe_panel(
+                pit,
+                root,
+                store,
+                window,
+                PanelConfig(TIMEFRAME_S[cell.timeframe] * 10**9),
+                top_m=cell.top_m,
+                rule=UNIVERSE_RULES[config.universe],
+                datasets=key[3],
+            )
+            line: dict[str, object] = {
+                "panel": list(key),
+                "built": universe.built,
+                "reused": universe.reused,
+                "missing": list(universe.missing),
+                "rows": universe.panel.frame.height,
+                "s": round(time.monotonic() - t0, 1),
+            }
+            print(json.dumps(line if span is None else line | {"span": span}))
+            sys.stdout.flush()
+            return universe.panel, window
+
+        def panels(cell: Cell) -> tuple[Panel, Panel]:
+            key = panel_key(cell)
             if key not in loaded:
                 loaded.clear()  # one panel in memory at a time
-                (y0, m0), (y1, m1) = WINDOWS[cell.window]
-                window = Window(month_ns(y0, m0), month_ns(y1, m1))
-                t0 = time.monotonic()
-                universe = load_universe_panel(
-                    pit,
-                    root,
-                    store,
-                    window,
-                    PanelConfig(TIMEFRAME_S[cell.timeframe] * 10**9),
-                    top_m=cell.top_m,
-                    rule=UNIVERSE_RULES[config.universe],
-                    datasets=datasets,
-                )
-                loaded[key] = split_window(universe.panel, window, rule=split_rule)
-                print(
-                    json.dumps(
-                        {
-                            "panel": list(key),
-                            "built": universe.built,
-                            "reused": universe.reused,
-                            "missing": list(universe.missing),
-                            "rows": universe.panel.frame.height,
-                            "s": round(time.monotonic() - t0, 1),
-                        }
-                    )
-                )
-                sys.stdout.flush()
+                spans.clear()
+                panel, window = window_panel(cell, key, None)
+                loaded[key] = split_window(panel, window, rule=split_rule)
             return loaded[key]
+
+        def cross_panels(cell: Cell) -> Panel:
+            """ADR-085 C1 (`--cross-span evaluation`): the whole evaluation span of the cell's window, selection
+            start to window end with the window's own first months as warm-up. Called for the OTHER window's cell."""
+            key = panel_key(cell)
+            if key not in spans:
+                loaded.clear()  # one panel in memory at a time, the span included
+                spans.clear()
+                panel, window = window_panel(cell, key, "evaluation")
+                spans[key] = evaluation_span(panel, window, rule=split_rule)
+            return spans[key]
 
         def out_of_time() -> bool:
             return deadline is not None and time.monotonic() > deadline
@@ -532,7 +653,7 @@ def main() -> int:
         rounds = Rounds(
             groups,
             lambda: visible_coverage(research_coverage(catalog, windows_ns), unready_now()),
-            on_start=loaded.clear,
+            on_start=drop_panels,
         )
         # ADR-049 decision 2: the S3 null N of earlier campaigns on the same splits, one history per run id (a copy
         # such as campaign-c1-old.json must not count c1 twice; this run's own file is never counted)
@@ -552,16 +673,10 @@ def main() -> int:
         if prechecked:
             prior_s3 = {**prior_s3, PRECHECK_PRIOR: prechecked}
         print(json.dumps({"prior_s3": prior_s3, "round": state.round}))
-        # design v2.3 section 3: the pooled bar and its power at this tick's N (a report; the bar is unchanged)
-        pooled_days = 0
-        for lo, hi in WINDOWS.values():
-            _sel, conf_from, end = split_bounds(Window(month_ns(*lo), month_ns(*hi)), rule=split_rule)
-            pooled_days += (end - conf_from) // (86_400 * 10**9)
-        n0, bar0, power0 = pooled_power(state.history, prior_s3, pooled_days)
-        bar_of: dict[str, object] = {"pooled_n": n0, "pooled_days": pooled_days, "bar_sr_ann": round(bar0, 3)}
-        if config.stage1_rule != "r0":  # the report's bar is R0's raw-N bar, not the stage-1 rule's (no verdict)
-            bar_of["bar_note"] = f"R0 raw-N bar; the stage-1 rule {config.stage1_rule} uses its own bar"
-        print(json.dumps(bar_of | {"power": power0}))
+        # design v2.3 section 3: the pooled bar and its power at this tick's N (a report; the bar is unchanged).
+        # ADR-085 C1: on the evaluation span a cell's pooled days depend on its window, so the report is per window
+        days_by = pooled_days_by_window(config.cross_span, a.space_version)
+        print(json.dumps(bar_report(state.history, prior_s3, days_by, config.stage1_rule)))
 
         outcome = run_campaign(
             state,
@@ -569,6 +684,7 @@ def main() -> int:
             ledger=ledger,
             catalog=catalog,
             panels=panels,
+            cross_panels=cross_panels,  # asked only under --cross-span evaluation
             config=config,
             gate=gate0,
             stop=stop_file.exists,
@@ -654,7 +770,6 @@ def main() -> int:
         catalog.close()
         lock.__exit__(None, None, None)
     report = negative_report(state) | {"status": outcome.status, "reason": outcome.reason, "ran": outcome.batches}
-    n1, bar1, power1 = pooled_power(state.history, prior_s3, pooled_days)
     write_json(root / "run" / "data-queue.json", {"run_id": a.run_id, "next_data": report["next_data"]})
     out = a.report or repo_root() / "docs" / "measurements" / f"campaign-{a.run_id}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -667,14 +782,7 @@ def main() -> int:
         "|---|---|",
         *(f"| {k} | {md(json.dumps(v, ensure_ascii=False))} |" for k, v in report.items()),
         "",
-        "## 다음 배치의 결합 기준과 검정력 (보고용, 기준선은 바꾸지 않는다)",
-        "",
-        f"- 누적 N(두 확인 구간, 다음 배치의 2건 포함): {n1}",
-        f"- 결합 확인 구간: {pooled_days}일, 기준: 연 SR {bar1:.2f}",
-        "",
-        "| 참 연 SR | 통과 확률(iid 근사) |",
-        "|---|---|",
-        *(f"| {level:g} | {power:.2f} |" for level, power in power1),
+        *power_lines(state.history, prior_s3, days_by),
         "",
         "## 배치",
         "",

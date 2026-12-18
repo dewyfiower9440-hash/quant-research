@@ -11,7 +11,9 @@ must beat the expected maximum SR under the null of every S3 judged on the two s
 (Bailey-LdP, variance 1 / pooled days), so a campaign that tries many cells does not turn noise into validator
 queries. The own-window bar (`s3_threshold`) is still computed and stored with the batch, for reports only. The
 bandit's reward is the batch's validation-split SR (A4) floored at 0, not per second (a replayed batch costs almost
-nothing).
+nothing). ADR-085 C1 (`CampaignConfig.cross_span = "evaluation"`, off by default, not registered): the cross S3 runs
+on the other window's whole evaluation span instead of its confirmation split (`evaluation_span`, a `cross_panels`
+provider); the rule, the pooling and the N are the same, and the bar's variance is 1 / the days that were pooled.
 
 Space version 3 (ADR-051..055, campaign c2): the capped spaces `family@tf/v3` with a three-month warm-up
 (`SplitRule.of(3)`), funding required on every panel a cell is judged on, model cells (`combo`, `ridge`: fixed
@@ -103,6 +105,10 @@ SR_METRIC: dict[str, str] = {"raw": "sr_daily", "residual": "sr_residual_daily"}
 # cells combine the top of their whole signal grid at the reference structure (`search.f1b`)
 SelectionRule = Literal["funnel", "f1b"]
 UniverseVersion = Literal["v1", "v2"]  # c3reg: rule pit_top100.v1 / .v2 (`catalog.universe_load.UNIVERSE_RULES`)
+# ADR-085 C1 (powerplan P4a): what the cross S3 runs on. "confirmation" = the other window's confirmation split
+# (ADR-049 decision 3, every campaign before); "evaluation" = the other window's whole evaluation span
+# (`evaluation_span`: selection start to window end). Selection, the own S3, the pooling and the N are the same
+CrossSpan = Literal["confirmation", "evaluation"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,8 +154,13 @@ class CampaignConfig:
     # 3). None is left out of `identity()` (c1 / c2 resume); a value is part of it, as a JSON list. c3 ran with
     # 2/60 outside the identity and is closed (ADR-082 addendum 4): its state file resumes only without a value
     harness_recovery: tuple[int, int] | None = None
+    # ADR-085 C1: the span of the cross S3; the default is left out of `identity()` (c1 / c2 / c3 resume), another
+    # value is part of it, so a run never resumes under the other span. "evaluation" needs a `cross_panels` provider
+    cross_span: CrossSpan = "confirmation"
 
     def __post_init__(self) -> None:
+        if self.cross_span not in ("confirmation", "evaluation"):
+            raise ValueError(f"cross_span must be 'confirmation' or 'evaluation', got {self.cross_span!r}")
         if self.harness_recovery is not None:
             found, planted = self.harness_recovery
             if not 0 < found <= planted:
@@ -210,6 +221,8 @@ class CampaignConfig:
             out.pop("harness_recovery")
         else:  # a list, as a saved identity read back from JSON has it
             out["harness_recovery"] = list(self.harness_recovery)
+        if self.cross_span == "confirmation":
+            out.pop("cross_span")
         return out
 
 
@@ -241,6 +254,20 @@ class CampaignOutcome:
 
 
 PanelProvider = Callable[[Cell], tuple[Panel, Panel]]
+# ADR-085 C1: the panel the cross S3 of a batch runs on when `cross_span` is "evaluation": called with the cell of
+# the OTHER window, it returns that window's evaluation span (`evaluation_span`)
+CrossPanels = Callable[[Cell], Panel]
+
+
+def cross_provider(config: CampaignConfig, cross_panels: CrossPanels | None) -> CrossPanels | None:
+    """The provider the cross step uses: None under the default span (the pair provider's confirmation split, also
+    when a cross provider was handed over), the cross provider under "evaluation". ValueError when that span has
+    none: the cross S3 would silently run on the confirmation split."""
+    if config.cross_span == "confirmation":
+        return None
+    if cross_panels is None:
+        raise ValueError("cross_span 'evaluation' needs cross_panels (the other window's evaluation span)")
+    return cross_panels
 
 
 FUNDING_DATASET = DATA_COLUMNS["funding"][1]
@@ -316,7 +343,8 @@ def summarize(
 
 def _judged(history: Sequence[Mapping[str, object]], window: str) -> int:
     """S3 runs judged on this window's confirmation split: a cell's own S3 in this window, plus the cross S3 of a
-    cell of the other window (ADR-049 decision 3 runs it on this split)."""
+    cell of the other window (ADR-049 decision 3 runs it on this split; under ADR-085 C1 on this window's whole
+    evaluation span, counted the same: one judged S3)."""
     n = 0
     for h in history:
         summary = h.get("summary")
@@ -470,7 +498,7 @@ def _other_window(window: str) -> str:
 
 def judged_pairs(history: Sequence[Mapping[str, object]], version: int) -> frozenset[str]:
     """The pairs with an S3 judgment in a history: a batch's own S3 on its window's confirmation split and its
-    cross S3 on the other window's."""
+    cross S3 on the other window's (its confirmation split, or its evaluation span under ADR-085 C1)."""
     out: set[str] = set()
     for h in history:
         summary = h.get("summary")
@@ -599,7 +627,8 @@ def cross_confirm(
     """Run (or reuse, on a replayed batch) the spec's S3 on the other window's confirmation split as one trial in fold
     `<fold>:x`, and pool its daily pnl with the own S3's. Each split is a separate backtest: no run crosses the sealed
     holdout between the research windows (v2.2 §2.1). None when the cross run was refused. `spec` (ADR-079): the
-    F1b batch's own S3 spec (a combination) in place of the point's."""
+    F1b batch's own S3 spec (a combination) in place of the point's. `other_confirmation` is whatever panel of the
+    other window the caller hands over: under ADR-085 C1 its whole evaluation span; the pooled days follow it."""
     if spec is None:
         if point is None:
             raise ValueError("cross_confirm needs a point or a spec")
@@ -655,6 +684,25 @@ def split_window(
     selection = slice_panel(panel, sel_from, conf_from - tf, warmup_ns=min(sel_from - first, cap))
     confirmation = slice_panel(panel, conf_from, window.end_ns - tf, warmup_ns=min(conf_from - first, cap))
     return selection, confirmation
+
+
+def evaluation_span(
+    panel: Panel,
+    window: Window,
+    *,
+    selection_share: float = 0.7,
+    max_warmup_bars: int = MAX_WARMUP_BARS,
+    rule: SplitRule | None = None,
+) -> Panel:
+    """ADR-085 C1: the whole evaluation span of a window panel, from the selection start to the window end
+    (`split_window`'s selection and confirmation in one panel, the bar between them included). The window's first
+    `warmup_months` stay warm-up only, and the span keeps up to `max_warmup_bars` of them as feature warm-up, marked
+    not tradable and out of the metrics. No purge at the window's edges (the two research windows lie 23 months
+    apart; fixed at the registration)."""
+    sel_from, _conf_from, end = split_bounds(window, selection_share=selection_share, rule=rule)
+    first = int(cast(int, panel.frame["decision_ns"].min()))
+    tf = panel.config.timeframe_ns
+    return slice_panel(panel, sel_from, end - tf, warmup_ns=min(sel_from - first, max_warmup_bars * tf))
 
 
 @dataclass(frozen=True, slots=True)
@@ -720,7 +768,9 @@ def run_batch(
     prior_pairs: frozenset[str] = frozenset(),
     calibration: CostCalibration | None = None,
     s1_calibrated: bool = False,
+    cross_panels: CrossPanels | None = None,
 ) -> tuple[CauseCode, BatchSummary, float]:
+    cross_from = cross_provider(config, cross_panels)  # ADR-085 C1: refused before anything is evaluated
     if infeasible(cell, config.space_version):  # before any panel is loaded: nothing is evaluated, no N
         return "infeasible", BatchSummary(0, 0, 0, 0, None, None, None, None, None, (), infeasible=True), 0.0
     selection, confirmation = panels(cell)
@@ -851,6 +901,7 @@ def run_batch(
                 prior_pairs=prior_pairs,
                 calibration=calibration,
                 f1b=pick,
+                cross_panels=cross_from,
             ),
             cell=cell,
         )
@@ -929,10 +980,14 @@ def with_cross(
     selection_sr: SelectionSR = "raw",
     calibration: CostCalibration | None = None,
     f1b: F1bPick | None = None,
+    cross_panels: CrossPanels | None = None,
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
     window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar.
-    `f1b` (ADR-079): the batch's S3 was the F1b combination, which is what runs on the other window."""
+    `f1b` (ADR-079): the batch's S3 was the F1b combination, which is what runs on the other window.
+    `cross_panels` (ADR-085 C1, `cross_span` "evaluation"): the cross S3 and its missing-data check run on the panel
+    this gives for the other window's cell (its whole evaluation span) and `panels` is not asked; the pooling, the
+    N of the bar and everything after are the same, on the days that were pooled."""
     point: Point | None = None
     if f1b is None:
         s3 = next((o for o in result.s3 if o.trial_id == summary.s3_trial_id), None)
@@ -944,8 +999,9 @@ def with_cross(
     elif f1b.spec is None:
         return summary
     other = Cell(cell.family, cell.timeframe, cell.top_m, next(w for w in WINDOWS if w != cell.window))
-    _selection, other_confirmation = panels(other)
-    lacking = missing_data(other, other_confirmation, require_funding=require_funding)
+    # the other window's confirmation split, or (ADR-085 C1) its whole evaluation span
+    other_panel = panels(other)[1] if cross_panels is None else cross_panels(other)
+    lacking = missing_data(other, other_panel, require_funding=require_funding)
     if lacking:
         # the other window lacks the family's data: no cross run, the cell is below_bar (no_cross); P1a: the
         # summary names the data (a structural no_cross), nothing else changes
@@ -956,7 +1012,7 @@ def with_cross(
         space_of(point.family if point is not None else result.family),  # the space the batch drew from
         point,
         summary.s3_trial_id or 0,
-        other_confirmation,
+        other_panel,
         fold=fold,
         seed=seed,
         calibration=calibration,
@@ -1020,12 +1076,15 @@ def run_campaign(
     prior_pairs: frozenset[str] = frozenset(),  # ADR-058 re-examination: earlier campaigns' pairs (cell rule)
     calibration: CostCalibration | None = None,  # ADR-077 decision 8: the stages' calibrated costs (None: priors)
     s1_calibrated: bool = False,  # ADR-077 decision 9: S1's per-symbol round trip from that table (off: the prior)
+    cross_panels: CrossPanels | None = None,  # ADR-085 C1: the other window's evaluation span (`cross_span`)
 ) -> CampaignOutcome:
     """Run batches until the batch or time budget is used, the stop check fires or the gate refuses. When nothing is
     eligible: without `rounds` the campaign is `exhausted`; with them the next ADR-049 round starts (persisted), and
     only a round with nothing to open ends the call as `waiting_data` (the next scheduled tick asks again). The
     state and the bandit are persisted after every batch. A batch that raises is recorded with cause `error` (its
-    cell retires, the trials it wrote stay in the ledger) so one bad cell cannot stall the campaign."""
+    cell retires, the trials it wrote stay in the ledger) so one bad cell cannot stall the campaign. ValueError
+    before any batch when `config.cross_span` is "evaluation" and no `cross_panels` was given."""
+    cross_provider(config, cross_panels)  # inside a batch the refusal would be recorded as the cell's error
     ran = 0
     while True:
         if config.max_batches is not None and ran >= config.max_batches:
@@ -1079,6 +1138,7 @@ def run_campaign(
                 prior_pairs=prior_pairs,
                 calibration=calibration,
                 s1_calibrated=s1_calibrated,
+                cross_panels=cross_panels,
             )
         except (MemoryError, PermissionError) as e:  # not a property of the cell: stop, nothing recorded, resumable
             log.warning("campaign.batch_transient", cell=cell.key, error=f"{type(e).__name__}: {e}")

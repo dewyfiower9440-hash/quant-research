@@ -49,6 +49,7 @@ from quant_research.search.bandit import BanditPrior, FamilyBandit
 from quant_research.search.campaign import CampaignState, Cell
 from quant_research.search.campaign_runner import (
     CampaignConfig,
+    CrossSpan,
     SelectionRule,
     SelectionSR,
     batch_seed,
@@ -212,6 +213,9 @@ class Markets:
     seed: int
     alpha: str
     strength: float
+    # ADR-085 C1 (powerplan P4a): each window's whole evaluation span (selection + confirmation days, the same
+    # warm-up), what an arm with `cross_span` "evaluation" runs its cross S3 on; a default arm never reads it
+    spans: dict[str, Panel] = field(default_factory=dict[str, Panel])
 
 
 def _grid(panel: Panel) -> list[int]:
@@ -264,9 +268,16 @@ class Harness:
             panel, s1, grid[-1] - DAY_NS, warmup_ns=warm
         )
 
+    def _span(self, panel: Panel) -> Panel:
+        """The evaluation span of a window's market: `_split`'s selection start to its confirmation end."""
+        warm = WARMUP_DAYS * DAY_NS
+        grid = _grid(panel)
+        return slice_panel(panel, grid[0] + warm, grid[-1] - DAY_NS, warmup_ns=warm)
+
     def markets(self, alpha: str, strength: float, seed: int) -> Markets:
         panels: dict[str, tuple[Panel, Panel]] = {}
         closes: dict[str, F64] = {}
+        spans: dict[str, Panel] = {}
         for i, (w, (sel, conf)) in enumerate(self.shapes.items()):
             full = synthetic_panel(
                 self.base,
@@ -276,8 +287,9 @@ class Harness:
                 quote_volume=self.volumes,
             )
             panels[w] = self._split(full, sel)
+            spans[w] = self._span(full)
             closes[w] = hourly_closes(full)[2]
-        return Markets(panels, closes, seed, alpha, strength)
+        return Markets(panels, closes, seed, alpha, strength, spans)
 
     def _long(self, alpha: str, strength: float, seed: int, latency_ns: int | None) -> Panel:
         return synthetic_panel(
@@ -401,16 +413,21 @@ class Session:
 
 @dataclass(frozen=True, slots=True)
 class ArmSpec:
-    """One arm of a pair: how its campaign batch selects and what its stages cost."""
+    """One arm of a pair: how its campaign batch selects, what its stages cost and (ADR-085 C1) what its cross S3
+    runs on. The default cross span is left out of `settings()`, so the digests that hash an arm's settings (E3,
+    E2) are what they were."""
 
     name: str
     selection_rule: SelectionRule
     selection_sr: SelectionSR
     cost: ArmCost
+    cross_span: CrossSpan = "confirmation"
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("an arm has a name")
+        if self.cross_span not in ("confirmation", "evaluation"):
+            raise ValueError(f"cross_span must be 'confirmation' or 'evaluation', got {self.cross_span!r}")
         if self.selection_rule not in ("funnel", "f1b"):
             raise ValueError(f"selection_rule must be 'funnel' or 'f1b', got {self.selection_rule!r}")
         if self.selection_sr not in ("raw", "residual"):
@@ -421,7 +438,10 @@ class ArmSpec:
             raise ValueError("an f1b arm ranks and judges by the raw SR (ADR-079): selection_sr 'raw'")
 
     def settings(self) -> dict[str, str]:
-        return {"selection_rule": self.selection_rule, "selection_sr": self.selection_sr, "cost": self.cost}
+        out = {"selection_rule": self.selection_rule, "selection_sr": self.selection_sr, "cost": self.cost}
+        if self.cross_span != "confirmation":
+            out["cross_span"] = self.cross_span
+        return out
 
     def table(self, h: Harness) -> CostCalibration | None:
         """The table the campaign's stages cost with: the harness's for a calibrated arm, none for a prior one."""
@@ -460,6 +480,7 @@ def campaign_config(arm: ArmSpec, seed: int) -> CampaignConfig:
         selection_sr=arm.selection_sr,
         min_s1_exposure=0.0,
         selection_rule=arm.selection_rule,
+        cross_span=arm.cross_span,
     )
 
 
@@ -475,9 +496,12 @@ def run_arm(
 ) -> ArmRead:
     """ONE campaign batch of `arm` on the cell `<family>@1d|top100|w2` of the markets `m`. `record` is called while
     the batch's session is open (its trials can be read) and what it returns is kept on the read; it evaluates in
-    another session, and a hook that left a trial in this one is refused."""
+    another session, and a hook that left a trial in this one is refused. An arm with `cross_span` "evaluation"
+    (ADR-085 C1) runs its cross S3 on `m.spans` of the other window; markets without them are refused."""
     config = campaign_config(arm, seed)
     cell = Cell(family, "1d", 100, OWN_WINDOW)
+    if arm.cross_span == "evaluation" and any(w not in m.spans for w in m.panels if w != OWN_WINDOW):
+        raise ValueError(f"arm {arm.name}: the markets hold no evaluation span of the other window")
     name = run_id if run_id is not None else f"{arm.name}-{family}-{seed}"
     with h.session() as ses:
         state = CampaignState.new(name, [cell], max_pulls=1)
@@ -487,6 +511,7 @@ def run_arm(
             ledger=ses.ledger,
             catalog=ses.cat,
             panels=lambda c: m.panels[c.window],
+            cross_panels=lambda c: m.spans[c.window],  # asked only by an evaluation-span arm
             config=config,
             gate=lambda: (True, ""),
             stop=lambda: False,

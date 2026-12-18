@@ -313,6 +313,51 @@ def test_an_arm_is_one_of_the_named_choices() -> None:
             bad()
 
 
+def test_the_default_cross_span_leaves_an_arm_s_settings_and_campaign_as_they_were() -> None:
+    """Powerplan P4a (ADR-085 C1): `ArmSpec.cross_span` defaults to the confirmation split and is named in an arm's
+    settings (what the E3 / E2 settings digests hash) and in its campaign identity only when it is not."""
+    assert ARM_C.cross_span == "confirmation"
+    assert ARM_C.settings() == {"selection_rule": "funnel", "selection_sr": "residual", "cost": "calibrated"}
+    assert "cross_span" not in ph.campaign_config(ARM_C, 7).identity()
+    wide = ArmSpec("w", "funnel", "residual", "calibrated", cross_span="evaluation")
+    assert wide.settings() == ARM_C.settings() | {"cross_span": "evaluation"}
+    assert ph.campaign_config(wide, 7).identity() == ph.campaign_config(ARM_C, 7).identity() | {
+        "cross_span": "evaluation"
+    }
+    with pytest.raises(ValueError, match="cross_span"):
+        ArmSpec("x", "funnel", "raw", "calibrated", cross_span=cast(Any, "selection"))
+
+
+def test_an_evaluation_span_arm_crosses_on_the_other_window_s_whole_span(tmp_path: Path) -> None:
+    """The same market, the same batch seed: the arm on the evaluation span keeps the default arm's selection and
+    own S3 and pools the other window's selection + confirmation days in place of its confirmation days."""
+    h = _harness(tmp_path / "w")
+    seed = seed_of(9, "signal", "cross", 0)
+    m = h.markets("cross", h.strengths["cross:4"], seed)
+    assert set(m.spans) == set(SMALL_SHAPES)
+    for w, (_sel, conf) in m.panels.items():  # a span ends where its window's confirmation split ends
+        assert m.spans[w].frame["decision_ns"].max() == conf.frame["decision_ns"].max()
+        assert m.spans[w].evaluate_from_ns == m.panels[w][0].evaluate_from_ns
+    wide = ArmSpec("w", "funnel", "raw", "calibrated", cross_span="evaluation")
+    narrow_read = run_arm(h, m, "low_vol", ARM_A, seed + 3)
+    wide_read = run_arm(h, m, "low_vol", wide, seed + 3)
+    assert narrow_read.summary["cross_trial_id"] is not None  # precondition: this market's batch reaches the cross
+    for own in ("s3_sr", "s3_trial_id", "best_sr_net", "s2_done", "s3_threshold"):
+        assert wide_read.summary[own] == narrow_read.summary[own], own
+    assert wide_read.spec == narrow_read.spec
+    sel_w1, conf_w1 = SMALL_SHAPES["w1"]
+    conf_w2 = SMALL_SHAPES["w2"][1]
+    assert narrow_read.summary["pooled_days"] == conf_w2 + conf_w1
+    assert wide_read.summary["pooled_days"] == conf_w2 + sel_w1 + conf_w1
+    assert cast(float, wide_read.summary["pooled_threshold"]) < cast(float, narrow_read.summary["pooled_threshold"])
+    assert arm_row(h, wide_read, "cross", h.strengths["cross:4"], seed)["pooled_days"] == conf_w2 + sel_w1 + conf_w1
+    # markets without a span (made before the field existed) run a default arm and refuse an evaluation one
+    bare = ph.Markets(m.panels, m.closes, m.seed, m.alpha, m.strength)
+    assert run_arm(h, bare, "low_vol", ARM_A, seed + 3).summary == narrow_read.summary
+    with pytest.raises(ValueError, match="evaluation span"):
+        run_arm(h, bare, "low_vol", wide, seed + 3)
+
+
 def test_judge_at_reads_the_named_flags_only() -> None:
     flags = {"r0": False, "r1": True, "r2": True}
     assert judge_at(flags, ("r1",)) is True

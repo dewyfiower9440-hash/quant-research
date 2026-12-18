@@ -109,7 +109,9 @@ class BatchSummary:
     s3_trial_id: int | None = None  # the candidate's S3 trial (what B8 submits)
     error: str = ""  # the exception of a failed batch
     # ADR-049 decision 3: the same spec's S3 on the other research window's confirmation split, the SR of both
-    # splits' daily pnl joined, and the best-of-N null bar of every S3 judged on the two splits
+    # splits' daily pnl joined, and the best-of-N null bar of every S3 judged on the two splits. ADR-085 C1
+    # (`CampaignConfig.cross_span = "evaluation"`): the cross S3 ran on the other window's whole evaluation span
+    # instead; the same fields, `pooled_days` says how many days were joined
     cross_sr: float | None = None
     pooled_sr: float | None = None
     pooled_threshold: float = 0.0
@@ -173,7 +175,7 @@ def classify(b: BatchSummary, *, min_exposure: float) -> CauseCode:  # min_expos
 def _combined_gap(b: BatchSummary) -> BelowBar | None:
     """Which part of ADR-049 decision 3 a positive own S3 misses (None: it is met)."""
     if b.cross_sr is None or b.pooled_sr is None:
-        return "no_cross"  # the same spec was not measured on the other window's confirmation split
+        return "no_cross"  # the same spec was not measured on the other window (its confirmation split or span)
     if b.cross_sr <= 0:
         return "sign_mismatch"
     if b.pooled_sr <= b.pooled_threshold:
