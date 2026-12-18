@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -143,9 +143,9 @@ task: powerplan
   - `test_sensitivity_is_reported_not_judged`.
   - ρ̄ 도구: 합성 research.db(임시)에서 일 단위 정렬, 겹침 59일 쌍 제외·60일 포함, 분할이 다른 쌍 제외, 교차 실행 포함, `mode=ro`로 열고 파일이 바뀌지 않음, 음수 평균은 0으로 자르고 그 사실을 출력.
   - `test_an_unregistered_e2_run_is_refused`(ρ̄ 미정), 시험 씨앗 거부, 부분 설계 보고 거부, 작은 종단 시험과 재개.
-- [ ] 5. 묶음마다 `code-reviewer` 리뷰와 반영. 게이트를 그대로 혼자 돌린다. 논리 단위 커밋(하네스 / E3 / E2 / 문서).
+- [x] 5. 묶음마다 `code-reviewer` 리뷰와 반영. 게이트를 그대로 혼자 돌린다. 논리 단위 커밋(하네스 / E3 / E2 / 문서).
 - [x] 6. 문서: decisions.md "ADR-083 구현 메모: E3·E2 도구"(해석한 것과 등록 때 정할 것 목록), operations.md(두 도구의 실행 절차 뼈대), CLAUDE.md 지도, progress.
-- [ ] 7. main ff 병합 → push → CI 확인. **마지막에** 계획을 닫는다.
+- [x] 7. main ff 병합 → push → CI 확인. **마지막에** 계획을 닫는다.
 
 ## 등록 때 정할 것 (이 계획 밖, 기록만 한다)
 - E3: 후보_v1의 값과 환산법(m1a 전 셀 r0 50/258인지, 표현 가능 셀만인지), S에 쓰는 "후보"의 규칙(R0), 자 시장(진짜 SR)을 넣을지, 시험 실행의 시간 증가가 +50 %를 넘으면 E5로 넘기는 판단.
