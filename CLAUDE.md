@@ -175,6 +175,16 @@ Stack: Python (uv)
   `tools/compute_rho_bar.py` (read-only, `--research-db` and `--state` always named; run once at E2's registration).
   Every non-trial call exits 3 until the registration commit sets `REGISTRATION_SHA256`, `SETUP_SHA256` and
   `CANDIDATES_V1` / `RHO_BAR`
+- v6 candidate switches (powerplan P4a, 2026-12-18, "ADR-085 구현 메모: C1·A2·A3" in `docs/decisions.md`, options in
+  `docs/operations.md` §30; NOT registered, nothing run on real data, every default leaves identity / hashes / N as
+  they were): C1 `CampaignConfig.cross_span` ("evaluation" = the cross S3 on the other window's whole evaluation
+  span, `campaign_runner.evaluation_span`, a `cross_panels` provider, `run_campaign.py --cross-span`,
+  `paired_harness.ArmSpec.cross_span`); A2 `Combiner(kind="fixed", weights)` and `search/prefixed.py`
+  (`PrefixedBundle` with one window, `REGISTERED_BUNDLES` empty, at most 2; cell family `a2.<id>` = one spec as own
+  and cross S3, no search, no transition, one batch; `CampaignConfig.prefixed`; not wired into the tool); A3
+  `CampaignConfig.ridge_alphas` / `model_terms` / `model_choice_n` ("candidates" adds the points a ridge batch
+  compared at S2 to N: `BatchSummary.choice_n`, counted by the `n_cap` stop too; `run_campaign.py --ridge-alphas
+  --model-terms --model-choice-n`)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

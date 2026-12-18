@@ -783,3 +783,10 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 측정 중 정보 차단: E3 도구의 진행 출력은 E1처럼 파일로 보내고 `--report` 전에 읽지 않는다. E2 도구는 키와 시간만 찍는다.
 - 시험: `--trial`(씨앗 9, 상태 폴더 `...-trial`, 판정하지 않는다). E2의 시험은 `--rho-bar R`을 준다. 등록·예약 씨앗 56..90은 거부된다.
 - ρ̄ 계산(E2 등록 때, 사용자 승인 아래 한 번): `uv run python tools/compute_rho_bar.py --research-db <research.db> --state <campaign-c1.json> --state <campaign-c2.json>`. 기본 경로가 없다. `mode=ro`로 열고 잠금을 잡지 않으며 결과는 표준 출력의 JSON 하나다. c3 상태 파일은 넣지 않는다. WAL 보조 파일(`-wal` / `-shm`)이 없으면 SQLite가 빈 파일을 만든다(데이터베이스 파일은 그대로).
+
+## 30. `run_campaign.py`의 v6 후보 옵션 (2026-12-18, ADR-085 구현 메모, task `powerplan` P4a) — 등록 전
+- **아직 등록되지 않았다.** 아래 옵션은 E7의 관문과 v6 등록 전에는 실제 캠페인에 쓰지 않는다. 도구가 막지 않으므로(r1 / r2, f1b 옵션과 같은 관례) 예약 작업을 다시 등록할 때는 `-WhatIf`로 명령줄을 먼저 본다. 기본값이면 정체성에 들어가지 않고, 값을 주면 정체성의 일부라서 다른 값으로의 재개는 거부된다.
+- `--cross-span confirmation|evaluation` (C1): `evaluation`이면 교차 S3가 다른 창의 평가 구간 전체에서 돈다. 보고서의 풀링 일수와 검정력 표는 셀의 창별로 나온다. 교차 배치마다 패널을 한 번 더 읽으므로, 등록 전에 가장 큰 패널에서 프로세스 메모리를 잰다(틱은 2,048 MB에서 끝난다).
+- `--ridge-alphas 1,10,100` (A3): ridge 셀에서 겨루는 α. `--model-terms a,b,...`: ridge 셀의 특징 부분집합(이름은 `strategy/templates.py`의 `CONSTITUENTS` / `AUX_TERMS`).
+- `--model-choice-n s3|candidates` (A3): `candidates`이면 ridge 배치가 S2에서 겨룬 점의 수(2개 이상일 때)를 누적 N에 더한다. 보고서의 N 줄 아래에 그 사실이 한 줄 나온다. `--n-cap`과 함께 쓰면 뽑힌 ridge 셀의 판정 N이 상한을 넘을 때 그 배치를 시작하지 않고 `n_cap`으로 끝난다(exit 3, 다른 셀이 남아 있어도 끝난다).
+- A2(사전 고정 묶음)는 도구 옵션이 없다. 묶음은 `search/prefixed.py`의 `REGISTERED_BUNDLES`(지금은 비어 있다)에 등록 커밋으로만 들어가고, 도구 연결은 v6 등록 단계의 일이다.

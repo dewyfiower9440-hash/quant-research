@@ -1310,3 +1310,13 @@
 - **등록 때 정할 것과 해석한 것**은 ADR-083 구현 메모에 있다.
 - **리뷰와 검증.** `code-reviewer` 두 건: 하네스 + E3는 차단 결함 없음(낮음 2건은 구현 메모에 기록), E2는 차단 1건(ρ̄ 도구가 `tools/run_campaign.py`의 상태 파일 형식을 읽지 못함)을 테스트 먼저 고치고 재리뷰 ship. 재리뷰의 낮음 1건은 고치지 않았다: `compute_rho_bar.E2_RHO_MAX`가 `e2_effective_n.RHO_MAX`의 복사본이고 둘을 묶는 테스트가 없다. 게이트 2,747 passed, 커버리지 95.43 %. 커밋 `5728d5d`(하네스), `5add062`(E3), `30c00e6`(E2), `ae76814`(문서). CI run 50200998974 success.
 - **후속.** E1 측정 뒤 등록 도구를 공용 하네스 위로 옮긴다. ADR-084 보강 2의 일정표를 다시 잡는다.
+
+## powerplan P4a (2026-12-18): v6 코드 — C1, A2, A3 (계획 `docs/plans/2026-12-18-powerplan-p4a.md`, ADR-085 구현 메모)
+- **범위.** 코드와 테스트만. 등록, 측정, 실제 데이터 실행은 하지 않았다. `qr-data`를 읽거나 쓴 것이 없다. 세 방법 모두 기본값에서는 정체성·spec 해시·N·문턱이 그대로다.
+- **C1** (`0c2966e`): `CampaignConfig.cross_span`, `evaluation_span`, `cross_panels` 공급자, `run_campaign.py --cross-span`, 공용 하네스의 `ArmSpec.cross_span`.
+- **A2** (`6261fb1`): `Combiner(kind="fixed", weights)`, `search/prefixed.py`(등록 묶음 없음), 셀 계열 `a2.<id>`(묶음 하나 = 한 창의 셀 하나 = 한 배치), `CampaignConfig.prefixed`. 도구에는 연결하지 않았다.
+- **A3** (`0376243`): `CampaignConfig.ridge_alphas` / `model_terms` / `model_choice_n`, `BatchSummary.choice_n`, N 상한이 ridge 배치 자신의 비교 점을 센다, `run_campaign.py --ridge-alphas --model-terms --model-choice-n`.
+- **리뷰.** 방법마다 `code-reviewer`가 커밋 전 diff를 보았다. C1: 차단 결함 없음. A2: "fix first"(묶음에 창이 없어 한 묶음이 두 창에서 두 번 시험될 수 있었다) → 창 필드와 전이 차단, N 문구, 빠진 테스트를 고치고 재리뷰 ship. A3: "fix first"(`n_cap`이 ridge 배치 자신의 비교 점을 보지 못했다) → 고치고 재리뷰 ship. 고치지 않은 낮음은 ADR-085 구현 메모에 있다.
+- **구현 중 있었던 일.** A2의 첫 테스트들은 구현 전에 실패를 확인하지 않았다. A3는 사용량 한도로 한 번 끊겼다가 이어서 끝냈다. A3 수정 지시에 범위 밖 파일(`tools/compute_rho_bar.py`의 주석)을 잘못 넣었다가 바로 취소했다(파일은 바뀌지 않았다).
+- **검증.** `code-p4`에서 게이트: C1 뒤 2,761 passed, A2 뒤 2,787 passed, A3 뒤 2,809 passed(커버리지 95.51 %). `uv run pyright tools/run_campaign.py` 오류 0.
+- **후속.** P5c(E7 도구: 팔별 관문, 결합 관문, C1의 누출 결함 팔), P4b(데이터 확장, 등록 전 점검 도구, P1b, 대시보드), 그 뒤 측정(E1 → E3 → E2 → E7). `tools/compute_rho_bar.py`의 낡은 주석 한 줄.
