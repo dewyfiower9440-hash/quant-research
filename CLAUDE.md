@@ -185,6 +185,22 @@ Stack: Python (uv)
   `CampaignConfig.ridge_alphas` / `model_terms` / `model_choice_n` ("candidates" adds the points a ridge batch
   compared at S2 to N: `BatchSummary.choice_n`, counted by the `n_cap` stop too; `run_campaign.py --ridge-alphas
   --model-terms --model-choice-n`)
+- E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
+  `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
+  `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
+  last; empty plants = the old markets byte for byte; `calibrate_plant`, `calibrate_plants_scale`, `plant_zero`,
+  `planted_check`, `plant_oracle_pnl`, `combined_oracle_pnl`), `paired_harness` arms (`ArmSpec.ridge_alphas` /
+  `model_terms` / `model_choice_n` / `prefixed` / `cross_defect` "own_span" = the leakage-defect arm, all left out of
+  `settings()` at their defaults; `run_arm(..., bundles=)`, `cross_panels_of`, `arm_family_problem`; plants markets),
+  `validator/e7_realistic.py` (`E7Spec`, `SPEC = None`, keys `signal|` / `null|` / `combined|`, `digest`, judgments
+  (a) `null_gate` (b) `gain` + `defect_rule` + `z4_control`, (c) `combined_gate` with drop order C1 -> A3 -> A2,
+  (d) `finding_floor`, (e) `pass_probability_table` / `power_table`; arm stage at R0, combined gate and (d) at the
+  adopted stage-1 rule `stage1` r0 / m_rho), `tools/measure_e7.py` (`--check-only`, `setup`, `signal --condition`,
+  `null --kind`, `combined --round n --arms`, `--report`, `--trial` seed 9 / 20 rows; state `run/e7-realistic`,
+  `run/e7-combined-<n>`, E7's own setup `run/e7-realistic.setup.json`; stdout keys and seconds only), seeds
+  `E7_ARM_SEEDS` 81..85 / `E7_COMBINED_SEEDS` 86..90; every call exits 3 while `SPEC` is None; a non-trial call
+  also until the registration commit sets the sha constants (the timing trial runs BEFORE registration, on a
+  `SPEC`-only commit: runbook order in §31)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

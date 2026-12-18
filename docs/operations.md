@@ -790,3 +790,32 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - `--ridge-alphas 1,10,100` (A3): ridge 셀에서 겨루는 α. `--model-terms a,b,...`: ridge 셀의 특징 부분집합(이름은 `strategy/templates.py`의 `CONSTITUENTS` / `AUX_TERMS`).
 - `--model-choice-n s3|candidates` (A3): `candidates`이면 ridge 배치가 S2에서 겨룬 점의 수(2개 이상일 때)를 누적 N에 더한다. 보고서의 N 줄 아래에 그 사실이 한 줄 나온다. `--n-cap`과 함께 쓰면 뽑힌 ridge 셀의 판정 N이 상한을 넘을 때 그 배치를 시작하지 않고 `n_cap`으로 끝난다(exit 3, 다른 셀이 남아 있어도 끝난다).
 - A2(사전 고정 묶음)는 도구 옵션이 없다. 묶음은 `search/prefixed.py`의 `REGISTERED_BUNDLES`(지금은 비어 있다)에 등록 커밋으로만 들어가고, 도구 연결은 v6 등록 단계의 일이다.
+
+## 31. E7 측정 절차의 뼈대 (등록 전) (2026-12-19, ADR-085 구현 메모: E7 도구, task `powerplan` P5c)
+- **아직 등록되지 않았다.** `validator/e7_realistic.py`의 `SPEC`이 None이고 `tools/measure_e7.py`의 `REGISTRATION_SHA256`·`SETUP_SHA256`·`HARNESS_SETUP_SHA256`이 비어 있다. `SPEC`이 None인 동안은 시험을 포함해 모든 호출이 exit 3이다. 시험이 아닌 호출은 sha 상수가 채워질 때까지도 exit 3이다(아래 5의 `setup`만 예외로 `HARNESS_SETUP_SHA256` 하나를 본다). **사용자가 E7의 `SPEC` 커밋을 승인하기 전에는 아래 어느 것도 `qr-data`에서 돌리지 않는다.** 1~5는 등록 전 단계이고 6부터가 등록 뒤 단계다. 등록 때 이 절을 등록 문서에 맞춰 고친다. 측정 순서는 E1 → E3 → E2 → E7이다(팔 구성은 E1·E3 결과 뒤에 확정).
+- **실행 시간 시험은 등록 전에 한다**(ADR-085 결정 3, `docs/decisions.md` ~2550-2551). 팔이나 조건을 줄이면 `SPEC`과 digest가 바뀌기 때문이다. 순서(한 번에 하나):
+  1. `SPEC`을 채우는 커밋(등록 sha 상수는 비워 둔다). 이 커밋, 또는 4에서 마지막으로 고친 `SPEC` 커밋이 `HARNESS_SETUP_SHA256`도 채운다. 5의 등록된 `setup`이 이 상수를 요구하기 때문이다(`measure_e7.harness_problems`). 시험은 이 상수를 보지 않는다.
+  2. 시험 setup: `uv run python tools/measure_e7.py setup --trial --draws N --iters N --zero-draws N`(세 값 모두 필수, 기본값 없음; 씨앗 9). `qr-data/run/e7-realistic-trial/setup.json`에 쓴다.
+  3. 실행 시간 시험: 예 `uv run python tools/measure_e7.py signal --condition weak-c0 --trial`(씨앗 9, 20행에서 멈춤, 상태 `qr-data/run/e7-realistic-trial/`). 조건 이름은 사양의 `corr_levels`를 따른다(`weak-c<수준>`, 예 `weak-c0`, `weak-c0.5`; z4 대조는 `z4`). 출력은 키와 초만 읽는다. 통과율·원인은 찍히지 않는다.
+  4. 팔·조건을 줄일지 정한다. 줄이면 새 `SPEC` 커밋을 만들고 2~3을 되풀이한다. 그 전에 `qr-data/run/e7-realistic-trial/`을 손으로 치운다. setup은 덮어쓰지 않고, 시험 상태에 남은 키는 건너뛰기 때문이다.
+  5. 등록용 setup: `uv run python tools/measure_e7.py setup --draws N --iters N --zero-draws N`. 비시험 setup이 보는 것은 `SPEC`과 `HARNESS_SETUP_SHA256`(하네스 setup `run/funnel-power-m4v21.setup.json`의 sha)뿐이다. 등록 문서 확인은 하지 않는다. 적합 씨앗은 첫 약한 조건의 씨앗에서 나온다. 결과는 E7 자신의 setup 파일 `qr-data/run/e7-realistic.setup.json`에 쓰고 덮어쓰지 않는다(하네스 setup은 읽기만). 이 적합은 고정 작업 트리가 아니라 `SPEC` 커밋의 트리에서 돌고 setup 파일에는 코드 sha가 남지 않으므로, 적합에 쓴 커밋 sha를 등록 문서에 적는다.
+  6. 등록 커밋 하나에서 등록 문서를 쓰고 `REGISTRATION_SHA256`(등록 문서)과 `SETUP_SHA256`(5의 파일)을 채운다. `HARNESS_SETUP_SHA256`은 1에서 이미 채웠다. 이 커밋은 등록 문서와 이 두 상수만 바꾼다: `SPEC`이나 digest에 들어가는 것(심기·하네스 상수 등)을 바꾸면 9에서 `read_strengths`가 다른 사양의 적합이라며 exit 3을 내고, 5의 파일은 덮어쓸 수 없어 손으로 지우고 다시 적합해야 한다. 이 커밋이 등록 문서를 마지막으로 고친 커밋이어야 한다(`paired_harness.start_problems`: HEAD = 문서를 마지막으로 바꾼 커밋, 깨끗한 작업 트리).
+  7. 그 커밋에서 `git worktree add --detach`로 고정 작업 트리를 만들고, 그 폴더에서 `uv sync --frozen`.
+  8. `uv run python tools/measure_e7.py --check-only`. 등록 문서 sha, HEAD, 깨끗한 트리, 두 setup sha를 본다.
+  9. 팔별 측정(1단계):
+     ```
+     uv run python tools/measure_e7.py signal --condition weak-c0
+     uv run python tools/measure_e7.py signal --condition weak-c0.5
+     uv run python tools/measure_e7.py signal --condition z4
+     uv run python tools/measure_e7.py null --kind neutral
+     uv run python tools/measure_e7.py null --kind bootstrap
+     ```
+  10. `uv run python tools/measure_e7.py --report`.
+  11. 합성 관문: `uv run python tools/measure_e7.py combined --round 1 --arms <채택 팔, 쉼표로>`(보고서의 "다음 n차, 팔 [...]" 순서 그대로, 예 `a2,a3,c1`; 순서가 다르면 거부되고 거부 메시지가 맞는 목록을 알려 준다). 실패하면 `--round 2` …. 라운드와 구성은 도구가 강제한다. 규칙이 주는 구성이 아니거나, 앞 라운드가 다 재어지지 않았거나 이미 통과했으면 거부한다. 라운드 n의 씨앗은 86..90의 n번째다.
+  12. 마지막 `--report`(팔 단계와 재어진 라운드를 함께 판정).
+- 공통: 끊기면 같은 명령을 다시 부른다(끝난 키는 건너뛴다). `--limit`(행 수)나 `--max-hours`로 나눠 돌려도 된다. 시장마다 여유 메모리 3,000 MB 미만이면 exit 3이다. 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다.
+- 임시 작업 폴더 `tmp/`(상태 폴더 안의 `tmp/<signal-…|null-…>`, 합성 라운드는 `e7-combined-<n>/tmp/`)는 **정상 종료 때만** 지운다. 여유 메모리 정지(exit 3)로 끝나면 남으므로 손으로 지운다.
+- **측정 중 정보 차단.** 진행 출력은 키와 초만 찍는다. `--report` 전에는 아무도 행의 후보·판정 필드와 통과율을 읽지 않는다. 진행은 줄 수와 `seconds`·`peak_mb`·`free_mb`로만 본다.
+- 쓰는 것: 팔별 측정 `qr-data/run/e7-realistic/{signal-<조건>,null-neutral,null-bootstrap}.jsonl`과 `report.md`, 합성 라운드 `qr-data/run/e7-combined-<n>/{z4,null-neutral,null-bootstrap}.jsonl`, 임시 데이터베이스 `tmp/`(정상 종료 때만 지운다, 위 참조). 시험은 `...-trial` 폴더다. `--report`는 등록 키 집합이 모두 있고 모든 행이 등록 sha 아래 쓰였을 때만 판정한다.
+- 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(등록 전, 시작 확인 실패, 여유 메모리 부족, 판정할 수 없는 행, 규칙에 없는 라운드), 2 인자 오류.
+- 예상 시간: 재지 않았다. 설계 노트의 약 178시간은 F1b 속도 기준이고 E1 시험 속도로는 약 430시간이다(추정). 3의 시험 뒤에 팔·조건 수를 줄일지 정한다(4).

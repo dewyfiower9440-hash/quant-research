@@ -2743,3 +2743,45 @@ ADR-085 결정 2의 세 방법을 **기본값에서는 아무것도 바뀌지 �
   - A3: 특징 목록, α(하나로 고정할지 여러 개를 두고 N을 낼지), 등록 설정 3개 이하의 구성(이 한도는 등록 문서와 등록 전 점검 도구가 본다. 코드는 한 캠페인 설정이 한 ridge 설정을 갖게 할 뿐이다).
   - 공통: E1 결과에 따라 비교 기준이 funnel인지 F1b인지. 실제 패널에서의 일수(도구 테스트의 계산으로는 793 / 1,155일 대 456일)와 실행 시간·메모리는 재지 않았다.
 - **구현 중 있었던 일.** A2의 첫 테스트들은 구현보다 먼저 쓰였지만 구현 전에 돌려 실패를 확인하지 않았다(그 뒤의 수정과 A3는 테스트마다 실패를 먼저 확인했다). A3 구현은 사용량 한도로 한 번 끊겼다가 같은 에이전트가 이어서 끝냈다.
+
+## ADR-085 구현 메모: E7 도구 (2026-12-19, task `powerplan` P5c)
+ADR-085 결정 3(E7)과 결정 4(씨앗 81~90)를 **등록만 하면 돌릴 수 있는 상태**로 만들었다. 신호 사양의 숫자 고정, 등록 문서, 강도 적합, 시험 실행, 본 측정은 하지 않았다. `qr-data`를 읽거나 쓴 것이 없다. `e7_realistic.SPEC`이 None이고 도구의 `REGISTRATION_SHA256`·`SETUP_SHA256`·`HARNESS_SETUP_SHA256`이 비어 있어 시험이 아닌 호출은 모두 exit 3이다(시험도 사양이 있어야 돈다). 이 메모의 설계 선택과 해석은 모두 c3 결과를 본 뒤에 한 것이다(ADR-085와 같다). 신호 크기(연 SR 0.5~1)도 c3 사후 관찰에서 잡은 값이다.
+
+- **여러 신호 심기 (`validator/null_pipeline.py`).**
+  - `Plant(shape, strength)`, `SyntheticSpec.plants`(기본 빈 튜플)와 `plant_corr`(기본 0). 비어 있으면 지금 경로 그대로다: 같은 씨앗의 수익률·패널·꼬리표가 바이트 단위로 같고, 설정 v2 해시와 F1b·E1·E3·E2 digest 고정 테스트가 손대지 않고 통과한다.
+  - 모양 6개(`PlantShape`): `slow_reversion`, `cross`, `xs_momentum`, `xs_short_reversal`, `funding_tilt`, `premium_tilt`. 횡단면 기울기(`TILT_SHAPES`)는 신호를 심기 전의 귀무 수익률(과 입력)에서 한 번에 계산해 더하고, 자기회귀형 `slow_reversion`을 마지막에 적용한다(`PLANT_ORDER`; 나열 순서와 무관, 테스트). 입력 모양(`INPUT_SHAPES`)이 있을 때만 입력을 가격보다 먼저 뽑는다. 입력의 난수 흐름은 그대로라 같은 씨앗의 입력 값은 변하지 않는다(테스트). 합성 시장은 펀딩 현금 흐름을 정산하지 않으므로 `funding_tilt`는 가격 기울기로만 돈이 된다.
+  - 오라클 `plant_oracle_pnl` / `plant_oracle_pnls`, `combined_oracle_pnl`(사전 고정 가중 합). 강도 적합 `calibrate_plant`(목표 연 SR을 700일 z로 환산하는 `annual_sr_to_z`, 이분법), `calibrate_plants_scale`(모두 심은 시장에서 공통 배수 하나), `plant_zero`(강도 0 확인), `planted_check`(신호별 z, 결합 z, 쌍별 상관). 적합 시장 수·반복·강도 0 시장 수는 인자이고 기본값이 없다. 한 평가 안에서 기울기는 한 번만 계산한다(`d54ac70`).
+- **공용 하네스의 팔 (`validator/paired_harness.py`).**
+  - `ArmSpec`에 `ridge_alphas`, `model_terms`, `model_choice_n`, `prefixed`, `cross_defect`를 더했다. 기본값이면 `settings()`에 들어가지 않는다(E3·E2 digest 그대로, 테스트).
+  - `run_arm(..., bundles=)`가 하네스 전용 묶음을 주입하고 `cross_panels_of`가 팔에 맞는 교차 공급자를 준다. `arm_family_problem`이 팔과 계열의 짝을 막는다(묶음 팔은 자기 `a2.<id>` 셀만, 기본이 아닌 ridge 설정 팔은 ridge 셀만, f1b 팔은 묶음 없음).
+  - `Harness.markets` / `holdout` / `judge`가 `plants`·`plant_corr`를 받는다. 기본 호출은 지금과 같은 시장이다.
+  - `search/`의 러너와 `CampaignConfig`, `search/prefixed.py`의 `REGISTERED_BUNDLES`(비어 있음)는 고치지 않았다.
+- **E7 모듈 (`validator/e7_realistic.py`).**
+  - 사양 틀 `E7Spec`(`PlantTarget`, `ArmPlan`, 시장 묶음별 씨앗, `corr_levels`, `pooled`, `bundles`, `gain_baseline`, `stage1` / `rho_bar`, 짝 수). `SPEC` 커밋(등록 전, `docs/operations.md` §31 1)이 채우기 전까지 `SPEC = None`.
+  - 설계 키: `signal|<조건>|<팔>|k`, `null|<귀무>|<팔>|<계열>|k`(`registered_keys`), `combined|<n>|<z4 또는 귀무>|<계열>|k`(`combined_keys`). `settings` / `digest`는 심기 상수(`plant_constants`)와 하네스 상수를 싣는다. `report_problems` / `combined_report_problems`.
+  - 판정(순수 함수): (a) `null_gate`, (b) `gain`(`mcnemar_exact`, `gain_ok`는 분수 비교), 결함 규칙 `defect_rule`, z4 대조 `z4_control`(기록만), `arm_stage`, (c) `round_arms` / `combined_gate` / `expected_round`(빼는 순서 `DROP_ORDER` = C1 → A3 → A2, 라운드 n의 씨앗 = `E7_COMBINED_SEEDS[n − 1]`), (d) `finding_floor`(`funnel_power.oracle_rates` 재사용), (e) `pass_probability_table`(진짜 거짓 후보율 0.002 / 0.0045 / 0.0099, 정확 이항)과 `power_table`(`brain.power_statement.switch_power`), 전체 `judgment`.
+- **도구 (`tools/measure_e7.py`).** `--check-only`, `setup --draws --iters --zero-draws`(기본값 없음; E7 자신의 setup 파일 `run/e7-realistic.setup.json`에 쓰고 덮어쓰지 않는다. 하네스 setup `run/funnel-power-m4v21.setup.json`은 읽기만), `signal --condition`, `null --kind`, `combined --round n --arms ...`(규칙이 주는 구성만; 앞 라운드가 다 재어지지 않았거나 이미 통과했으면 거부), `--report`(등록 키 집합 전체이고 모든 행이 등록 sha 아래 쓰였을 때만), `--trial`(씨앗 9 기본, 56..90 거부, 20행 한도, 상태 `...-trial`, 판정하지 않음). 시장마다 여유 메모리 3,000 MB를 보고 미만이면 exit 3. 진행 출력은 키와 초만 찍는다.
+- **씨앗 (`validator/funnel_power.py`).** `E7_ARM_SEEDS` = 81..85, `E7_COMBINED_SEEDS` = 86..90(라운드 n이 n번째). 거부 목록 56..90은 그대로다.
+- **계획·ADR이 정하지 않아 구현 세션이 해석한 것.** 모두 **등록 때 사용자 확정 필요**다. 바꾸면 digest가 바뀐다.
+  1. **합계 관문**(결정 3 (a), ~2553): 귀무 하나에서라도 후보 팔의 거짓 후보 합계가 3 + (m − 1)을 넘으면 후보 팔 **모두**가 (a)에서 떨어진다. m은 후보 팔 수이고 기준 팔(baseline, E1 채택 시 f1b도)과 결함 팔 `c1_defect`는 세지 않는다.
+  2. **약한 신호 수준의 판정**(결정 3 (b), ~2554): 기본은 상관 두 수준을 합쳐 한 번이다(`pooled` True; Bonferroni의 m이 늘지 않는 쪽). 따로 할 때(`pooled` False)는 수준마다 α = 0.05 / (m × 수준 수)이고 모든 수준이 넘어야 한다. ADR에 없는 규칙이다.
+  3. **합성 라운드**(결정 3 (c)·(d), ~2555-2558): 라운드의 통과·실패는 귀무 관문만으로 정한다. (d) 찾는 눈은 같은 라운드에서 재어 기록하고, 미달이면 E7이 구성을 바꾸지 않고 ADR-084 결정 5의 실패 경로(~2311)로 간다. 팔 단계에서 채택이 없으면 합성 실행이 없고 (d)는 E7에서 재지 않는다(ADR-084의 능력 하한 경로). 뺄 수 있는 팔이 셋(C1, A3, A2)이라 라운드는 많아야 4번이고 씨앗은 5개(86..90)다. 지금 구성에서는 씨앗이 바닥나는 일이 없다(코드는 그 경우도 다룬다: `round_arms`가 None).
+  4. **시장 배정**(결정 4, ~2562-2566): 모든 팔이 같은 시장을 쓴다. 씨앗 81..85는 팔이 아니라 **시장 묶음**(약한 조건 둘, z4, 귀무 둘 = 5개)마다 하나다(`E7Spec.seeds`). 배치 k는 `families[k % F]`를 돌고 신호는 그 조건의 시장 k, 귀무는 시장 k // F다(`FAMILY_RULE`). 그래서 계열이 둘인 팔은 귀무 시장 0..443을 두 번씩, 계열이 하나인 팔(a3, 묶음 하나인 a2)은 0..887을 한 번씩 쓴다. 귀무 시장 444..887은 계열이 하나인 팔만 돈다.
+  5. **A2·A3 이득의 뜻**(결정 3 (b)): a2 / a3의 이득은 같은 시장에서 규칙 셀 배치 **대신** 묶음 / ridge 배치를 돌린 비교(대체)다. v6 캠페인에 셀을 **더하는** 효과가 아니다.
+  6. **E1 채택 시의 팔**(결정 3 팔 구성 규칙, ~2546): `gain_baseline` "f1b"이면 a2 / a3는 funnel 선택에 F1b 기준의 선택 SR(raw)과 비용으로 돈다. F1b 선택은 묶음·ridge 셀을 돌리지 못하기 때문이다(`search/campaign_runner.py:978` `f1b_applies(..., model=)`, `paired_harness.arm_family_problem`). c1 / c1_defect는 이득 기준 팔의 설정 + 평가 구간(+ 결함)이다. 합성 구성에서는 f1b 팔이 규칙 셀을 맡는다(`combined_arm`).
+  7. **1단 규칙**(결정 3 (a) ~2553, (c) ~2555): 팔 단계의 (a)·(b)는 E2가 채택되어도 R0로 판정한다((a)가 R0를 명시하고, E2 채택분은 (c)에만 들어간다). 합성 관문과 찾는 눈은 채택된 1단 규칙(`E7Spec.stage1` "r0", 또는 "m_rho"와 E2의 ρ̄)을 쓴다. M-ρ는 E2처럼 기록된 행에서 적용한다(`e2_effective_n.m_rho_candidate`, 러너 변경 없음; 도구가 러너의 R0 문턱이 그 N·일수의 문턱과 같은지 확인한다).
+  8. **오라클 문턱의 일수**((d), ~2558): 같은 문턱 오라클의 문턱은 그 팔이 풀링하는 일수로 잡는다(`measure_e7.bar_days`: 자기 확인 분할 + 다른 창의 확인 분할, C1이면 다른 창의 평가 구간 전체). 잘린 오라클 손익의 길이(`oracle_tail`이 죽은 끝 봉을 뺀 길이)가 아니다. 행에 `oracle_days`와 `bar_days`를 함께 남긴다.
+  9. **누출 결함 팔**(결정 2 C1, ~2532): `cross_defect = "own_span"` = 교차 S3를 다른 창이 아니라 **자기 창의 평가 구간**(선택 구간 포함)에서 돌린다(`paired_harness.cross_panels_of`). "전부 잡는다" = 그 팔의 최종 통과가 두 귀무에서 0이다. 후보 수는 보고만 한다. 결함 팔이 없는 사양에서는 C1을 판정하지 않는다(통과가 아니다).
+  10. **씨앗**(결정 4, ~2567): setup의 적합 씨앗은 첫 약한 조건의 씨앗에서 파생한다(`seed_of(base, "calibration" / "scale" / "check" / "zero", ...)`). 시험 씨앗은 9 또는 56..90 밖이다.
+  11. **신호 사이 상관과 강도 배수**: `plant_corr`는 횡단면 기울기에 공통 성분을 섞어 **오라클 손익의 상관**을 올린다. 계열이 읽는 특징의 상관을 올리는 것이 아니다. `plant_corr` 0에서도 가격 기반 신호끼리 상관한다(작은 시장 측정: 모멘텀 대 단기 반전 −0.37, 단기 반전 대 slow_reversion +0.58). 혼자 적합한 강도를 한 시장에 모두 심으면 신호별 z가 2~3배로 부풀어서 `calibrate_plants_scale`(공통 배수 하나)을 두었다. 신호별 비율은 여전히 다르다(작은 시장에서 예 1.16 / 0.95). 창 길이(`XS_MOMENTUM_BARS` 20, `XS_REVERSAL_BARS` 3, `FUNDING_TILT_BARS` 3, `PREMIUM_TILT_BARS` 1)는 등록용 제안이다.
+- **등록 전에 남은 것 (리뷰 low, 고치지 않음).**
+  - `stage1` "m_rho"에 넣을 ρ̄를 등록된 `e2_effective_n.RHO_BAR`와 대조하지 않는다(사양의 값을 그대로 쓴다).
+  - C1 + M-ρ: ρ̄는 확인 구간 S3에서 잰 값인데 C1에서는 평가 구간 일수에 쓰인다. ADR-085 구현 메모 C1·A2·A3의 "등록 때 정할 것"(~2741, "E2의 M-ρ가 창별 일수 두 가지를 다루는 법")에 이미 있는 미결 항목이다.
+  - `bar_days`와 팔의 `pooled_days`의 일치는 `combined_report_problems`가 z4 행마다 검사한다(어긋나면 판정 거부). 실제 배치로 확인한 것은 C1(evaluation 구간)뿐이다.
+  - 고침: 이어서 도는 합성 라운드는 앞 라운드뿐 아니라 라운드 n 자신의 행의 등록 sha도 본다(`measure_e7.combined_problem`).
+  - 적합 메모리는 캐시한 기울기만큼 커진다(기울기 모양마다 시장 수 × 일수 × 종목 수 × 8 B). 등록 시장 수에서 잰다.
+  - 하네스 setup sha 상수 `HARNESS_SETUP_SHA256`은 이 도구가 새로 둔 것이다. 등록된 `setup`이 이 상수를 요구하므로(`measure_e7.harness_problems`) 등록 커밋보다 **먼저**, 마지막 `SPEC` 커밋에서 채운다(`docs/operations.md` §31).
+  - 실행 시간: 설계 노트의 약 178시간은 F1b 속도 기준이고, E1 시험 속도로는 약 430시간이다(재지 않은 추정). 사양 고정 뒤 씨앗 9로 20배치 한 번을 재고, 팔·조건 수를 줄일지는 그 뒤에 정한다.
+  - 측정 순서는 E1 → E3 → E2 → E7이고, 팔 구성은 E1·E3 결과 뒤에 확정한다(ADR-085 결정 3, ADR-083 보강 2).
+- **인접 발견 (고치지 않음).** `tools/measure_e3.py`(~197-201)는 잘린 오라클 손익의 길이(`joined.shape[0]`)를 문턱 일수로 쓴다(작은 시장에서 116일 대 120일). E3의 등록 설계에 주는 영향은 확인하지 않았다(미확인). 이 계획의 범위 밖이라 바꾸지 않았다.
+- **등록 때 정할 것.** 신호 사양(개수, 모양별 창, 연 SR 0.5 / 0.75 / 1.0의 배분, 상관 두 수준의 실측값과 허용 폭, 적합 시장 수와 강도 0 한도, 신호별 순 SR 공개), 팔 구성과 시장 묶음별 씨앗 배정, 하네스 전용 묶음과 ridge 설정(합성 시장용 대역; v6의 실제 묶음·특징과 맞는지는 등록 문서가 본다), 위 해석 1~11의 확정, (e)의 두 표(없으면 등록하지 않는다), 등록 문서와 `REGISTRATION_SHA256`·`SETUP_SHA256`(`HARNESS_SETUP_SHA256`은 그 전 `SPEC` 커밋), 고정 작업 트리.

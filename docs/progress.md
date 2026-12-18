@@ -1321,3 +1321,13 @@
 - **검증.** `code-p4`에서 게이트: C1 뒤 2,761 passed, A2 뒤 2,787 passed, A3 뒤 2,809 passed(커버리지 95.51 %). `uv run pyright tools/run_campaign.py` 오류 0. main 트리 게이트 2,809 passed.
 - **CI.** 첫 push(`e36f0d6`)는 run 50239743862에서 실패했다(2 failed): `test_ridge_settings.py`의 두 테스트가 백테스트의 풀링 SR을 16자리까지 `==`로 고정했고 Linux에서 끝자리가 달랐다(상대 차이 약 1.8e-13). SR 고정을 `pytest.approx(rel=1e-12)`로 바꾸고(`1e40691`, 리뷰 ship, 닫힌 식 문턱은 정확 비교 그대로) 다시 push해 run 50244225577 success. Gotcha 한 줄 추가.
 - **후속.** P5c(E7 도구: 팔별 관문, 결합 관문, C1의 누출 결함 팔), P4b(데이터 확장, 등록 전 점검 도구, P1b, 대시보드), 그 뒤 측정(E1 → E3 → E2 → E7). `tools/compute_rho_bar.py`의 낡은 주석 한 줄.
+
+## powerplan P5c (2026-12-19): E7 도구 — 현실 크기 신호 하네스 (계획 `docs/plans/2026-12-18-powerplan-p5c.md`, ADR-085 구현 메모: E7 도구)
+- **범위.** 코드와 테스트, 문서만. 등록, 신호 사양의 숫자 고정, 강도 적합, 시험 실행, 본 측정은 하지 않았다. `qr-data`를 읽거나 쓴 것이 없다. `plants`가 비면 기존 시장이 바이트 단위로 같고 설정 v2 해시와 F1b·E1·E3·E2 digest가 그대로다. 시험이 아닌 호출은 모두 exit 3이다.
+- **신호 심기** (`74c9c0f`, `d54ac70`): `null_pipeline`의 `Plant`, `SyntheticSpec.plants` / `plant_corr`, 모양 6개, 심는 순서, 신호별·결합 오라클, `calibrate_plant` / `calibrate_plants_scale` / `plant_zero` / `planted_check`. `d54ac70`은 한 평가 안에서 기울기를 한 번만 계산한다.
+- **하네스 팔** (`42dbc00`): `ArmSpec`의 ridge 설정·`prefixed`·`cross_defect`, `run_arm(..., bundles=)`, `cross_panels_of`, `arm_family_problem`, plants 시장의 `holdout` / `judge`.
+- **E7 모듈과 도구** (`e9ae93c`): `validator/e7_realistic.py`(사양 틀, 설계 키, digest, 판정 (a)~(e), 결함 규칙, z4 대조, 합성 관문), `tools/measure_e7.py`, `funnel_power.E7_ARM_SEEDS` / `E7_COMBINED_SEEDS`.
+- **리뷰.** 덩어리마다 `code-reviewer`가 커밋 전 diff를 보았다. 단계 2(심기): fix first → 고치고 재리뷰 ship. 단계 3(하네스): ship, should-fix 1건은 단계 4에 넣었다. 단계 4(E7): fix first(차단 1건: 합성 관문에 E2 채택분(M-ρ)이 빠져 있었다; should-fix 3건) → 고치고 재리뷰 ship. 단계 4 재리뷰의 low 4건(테스트 전제 assert, 낡은 f1b 경우, z4 행의 bar_days 대조, 라운드 n 자신의 행 sha 검사) 수정, 문서 리뷰 fix first → 런북 순서 수정.
+- **고치지 않은 낮음.** ADR-085 구현 메모(E7 도구)의 "등록 전에 남은 것"과 "인접 발견"(`tools/measure_e3.py`의 오라클 문턱 일수)에 있다. 해석 11건은 등록 때 사용자 확정이 필요하다.
+- **검증.** `code-p5`에서 게이트: `74c9c0f` 내용 2,852 passed(커버리지 95.55 %), `d54ac70` + `42dbc00` 내용 2,864 passed(95.58 %), `e9ae93c` 내용 2,915 passed(95.55 %), 재리뷰 low 4건 수정 뒤 2,917 passed(95.54 %).
+- **남은 단계.** main 병합, push, CI.
