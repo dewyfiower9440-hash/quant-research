@@ -1337,4 +1337,5 @@
 - **범위.** 코드와 테스트, 문서만. 도구를 `qr-data`에 돌리지 않았고 등록·측정은 없다. 캠페인 identity, 설정 해시, `validator/`, `campaign_runner.py`, 측정 도구는 바뀌지 않았다.
 - **코드.** `brain/sources.py`(새), `brain/decisions.py`(닫힘 네 상태, `review`), `tools/run_campaign.py`(틱 끝 방향 전환), `search/preregistration.py`(새) + `tools/preregistration_check.py`(새), `tools/brain_weekly_report.py`(사용률, 정보원 닫힘, 원인 대조), 예시 `docs/examples/preregistration.example.json`. 기록: decisions.md "ADR-072 보강"과 "ADR-084 구현 메모: 등록 전 점검 도구와 정보원 상수", operations.md §32.
 - **리뷰.** `code-reviewer` fix first(should-fix 2: C3가 `cross_span="evaluation"`을 무시, A3가 캠페인 ridge 설정을 대조하지 않음; low 3) → 고침(N 상한 지적 1건은 리뷰어가 철회: `pooled_n`에 +2가 이미 있음) → 재리뷰 fix first(새 회귀: 닫힌 시각 질의가 교차 fold `:x`를 버림) → 고침(실패 먼저 확인) → ship. 문서 리뷰 ship(문구 3건 반영: 등록 점검 출력 범위, 주간 복기 출력, 종료 코드 1).
-- **검증.** `code-p4b` 게이트: 리뷰 수정 전 내용 exit 0(수 미기록), 최종 내용은 커밋 전에 다시 돌린다.
+- **검증.** `code-p4b` 게이트: 리뷰 수정 전 내용 exit 0(수 미기록), 최종 내용 2,995 passed(커버리지 95.59 %).
+- **병합.** main ff `d3a055c`, main 트리 게이트 2,995 passed(95.59 %), CI run 50428857347 success. 계획 닫음.

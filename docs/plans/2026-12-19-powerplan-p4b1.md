@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -106,7 +106,7 @@ P5c(E7 도구)가 끝났다(main `a4c7c1c`, CI run 50408700317). 남은 구현 �
 - [x] 5. 주간 복기 지표(테스트 먼저). `uv run pyright tools/brain_weekly_report.py tools/run_campaign.py`.
 - [x] 6. 덩어리마다 리뷰·반영, 게이트(그대로, 혼자), 논리 단위 커밋.
 - [x] 7. 문서: decisions.md(ADR-082 보강 1 채택으로 ADR-072 4(b) 대체 기록 — 2026-12-19 사용자 결정, c3 결과를 본 뒤; ADR-084 결정 6 구현 메모와 해석), operations.md(도구 사용법, 방향 전환 신호를 받았을 때의 절차), CLAUDE.md 지도, progress.
-- [ ] 8. main ff 병합 → main 게이트 → push → CI. 계획은 마지막에 닫는다.
+- [x] 8. main ff 병합 → main 게이트 → push → CI. 계획은 마지막에 닫는다.
 
 ## 해석이 들어간 곳 (구현 메모에 적는다)
 - "끝남"을 `AreaState`가 아닌 정보원 단계의 상태로 둔다(부재 장부의 상태 집합은 그대로).
