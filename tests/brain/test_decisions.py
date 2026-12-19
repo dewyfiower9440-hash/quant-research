@@ -2,25 +2,31 @@ import pytest
 
 from quant_research.brain.decisions import (
     AI_ALLOWED,
+    CLOSED,
     HUMAN_ONLY,
     NOBODY,
     AbsenceEvidence,
     AreaEvidence,
-    AreaState,
     CloseRule,
+    DirectionDecision,
     ExhaustRule,
     RegistrationLimits,
     RegistrationState,
+    SourceState,
     SubmitInput,
     SubmitRule,
     area_state,
+    budget_usage,
     closing,
+    closing_order,
     direction_change,
     kinds_overview,
     may_register,
+    source_states,
     submission,
     time_box,
 )
+from quant_research.brain.sources import InfoSourceSet
 from quant_research.brain.utility import Action, Prices, break_even_p, utility
 
 RULE = SubmitRule(min_p_pass=0.3, reserve_share=0.5, reserve_p_pass=0.6)
@@ -90,23 +96,94 @@ def test_an_unconfirmed_rho_bound_never_gives_an_absence_with_power() -> None:
     assert area_state(area(27, rho=0.054), UNCONFIRMED)[0] == "exhausted"
 
 
-def test_the_direction_changes_at_the_cap_or_after_three_closed_sources_in_a_row() -> None:
-    """ADR-072 decision 4: (a) N cap, (b) three information sources in a row exhausted / absent with power, (c) half
-    the budget with no R0 candidate: an interim report only."""
+def _decide(
+    closed_at: dict[str, int],
+    *,
+    cap: bool = False,
+    used: float = 0.2,
+    candidates: int = 0,
+    last_candidate_ns: int | None = None,
+) -> DirectionDecision:
+    return direction_change(
+        closed_at,
+        last_candidate_ns=last_candidate_ns,
+        n_cap_reached=cap,
+        budget_used=used,
+        candidates=candidates,
+        run_of_closed=3,
+        interim_share=0.5,
+    )[0]
 
-    def decide(sources: list[AreaState], *, cap: bool = False, used: float = 0.2, candidates: int = 1) -> str:
-        return direction_change(
-            sources, n_cap_reached=cap, budget_used=used, candidates=candidates, run_of_closed=3, interim_share=0.5
-        )[0]
 
-    assert decide(["open"], cap=True) == "stop"
-    closed: list[AreaState] = ["exhausted", "absent_with_power", "exhausted"]
-    assert decide(closed) == "stop"
-    assert decide(["exhausted", "undetermined", "exhausted", "exhausted"]) == "continue"
-    assert decide(closed[:2]) == "continue"
-    assert decide([], used=0.5, candidates=0) == "interim_report"
-    assert decide([], used=0.49, candidates=0) == "continue"
-    assert decide(closed, used=0.9, candidates=0) == "stop"  # a stop wins over the interim report
+def test_only_the_n_cap_stops_the_run() -> None:
+    """ADR-072 decision 4(a), kept by ADR-082 addendum 1: the N cap is the one automatic stop."""
+    assert _decide({}, cap=True) == "stop"
+    assert _decide({"a": 1, "b": 2, "c": 3}, cap=True, used=0.9) == "stop"  # a stop wins over review and report
+
+
+def test_three_sources_closed_in_a_row_ask_for_a_human_review_and_never_stop() -> None:
+    """ADR-082 addendum 1 decision 4 replaces ADR-072 4(b)'s stop (user decision 2026-12-19): a review signal; the
+    campaign tick goes on."""
+    decision, why = direction_change(
+        {"price_volume": 30, "perp_spot_gap": 10, "positioning": 20},
+        last_candidate_ns=None,
+        n_cap_reached=False,
+        budget_used=0.2,
+        candidates=0,
+        run_of_closed=3,
+        interim_share=0.5,
+    )
+    assert decision == "review"
+    assert why.index("perp_spot_gap") < why.index("positioning") < why.index("price_volume")  # closing order
+    assert _decide({"a": 1, "b": 2}) == "continue"
+    assert _decide({"a": 1, "b": 2, "c": 3}, used=0.9) == "review"  # a review wins over the interim report
+
+
+def test_only_sources_closed_after_the_last_r0_candidate_count() -> None:
+    """ADR-082 addendum 1 decision 4: an R0 candidate anywhere resets the run to 0."""
+    closed = {"a": 10, "b": 20, "c": 30}
+    assert _decide(closed, candidates=1, last_candidate_ns=15) == "continue"  # b, c after it: 2
+    assert _decide({**closed, "d": 40}, candidates=1, last_candidate_ns=15) == "review"  # b, c, d
+    assert _decide(closed, candidates=1, last_candidate_ns=30) == "continue"  # closed at the same time: not after
+    assert _decide(closed, candidates=1, last_candidate_ns=5) == "review"
+
+
+def test_half_the_campaign_s_usage_with_no_candidate_gives_an_interim_report_only() -> None:
+    """ADR-072 decision 4(c) with ADR-082 addendum 3's usage: (N - start N) / (cap - start N), 0.5 included."""
+    assert budget_usage(750, start_n=500, n_cap=1000) == pytest.approx(0.5, rel=1e-12)
+    assert _decide({}, used=budget_usage(750, start_n=500, n_cap=1000)) == "interim_report"
+    assert _decide({}, used=budget_usage(749, start_n=500, n_cap=1000)) == "continue"
+    assert _decide({}, used=0.9, candidates=1, last_candidate_ns=1) == "continue"  # a candidate: no report
+    assert budget_usage(726, start_n=494, n_cap=957) >= 0.5 > budget_usage(725, start_n=494, n_cap=957)  # c3's 726
+    with pytest.raises(ValueError, match="cap"):
+        budget_usage(500, start_n=500, n_cap=500)
+
+
+@pytest.mark.parametrize("state", ["exhausted", "undetermined", "absent_with_power", "ended"])
+def test_each_of_the_four_closed_family_states_closes_a_source(state: SourceState) -> None:
+    """ADR-082 addendum 1 decision 3: exhausted, undetermined, absent_with_power and ended (budget left) are closed."""
+    assert state in CLOSED
+    sources = InfoSourceSet(groups={"s": ("a", "b")}, incomplete={}, partial={}, source_doc="t")
+    assert source_states({"a": state, "b": "exhausted"}, sources) == {"s": "closed"}
+    assert source_states({"a": state, "b": "open"}, sources) == {"s": "open"}
+    assert source_states({"a": state}, sources) == {"s": "open"}  # a family the campaign never ran is not closed
+
+
+def test_incomplete_families_are_left_out_of_their_source_and_a_source_of_only_them_is_excluded() -> None:
+    """ADR-082 addendum 2 decision 3."""
+    sources = InfoSourceSet(
+        groups={"gap": ("funding_basis", "spot_basis"), "flow": ("taker_flow",)},
+        incomplete={"spot_basis": "no spot", "taker_flow": "no taker"},
+        partial={},
+        source_doc="t",
+    )
+    states: dict[str, SourceState] = {"funding_basis": "exhausted", "spot_basis": "open", "taker_flow": "exhausted"}
+    assert source_states(states, sources) == {"gap": "closed", "flow": "excluded"}
+    assert "open" not in CLOSED
+
+
+def test_closing_order_is_by_closing_time_then_name() -> None:
+    assert closing_order({"c": 5, "a": 7, "b": 5}) == ["b", "c", "a"]
 
 
 def test_time_box() -> None:

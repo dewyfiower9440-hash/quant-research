@@ -403,6 +403,210 @@ def versions_by_area(
     }
 
 
+RUN_OF_CLOSED = 3  # ADR-072 decision 4(b): sources closed in a row (a human review since ADR-082 addendum 1)
+INTERIM_SHARE = 0.5  # ADR-072 decision 4(c), the usage of ADR-082 addendum 3
+
+
+def closed_at_ns(conn: sqlite3.Connection, run: str, cells: Sequence[str]) -> int | None:
+    """When the last trial of these cells finished (folds `<run id>:<cell key>:<pull>`), read from research.db
+    (ADR-082 addendum 1 decision 4); None when they have no finished trial."""
+    wanted = set(cells)
+    times = [t for key, t in finished_by_cell(conn, run).items() if key in wanted]
+    return max(times) if times else None
+
+
+def finished_by_cell(conn: sqlite3.Connection, run: str) -> dict[str, int]:
+    """The last finish time per cell key of one run, in one range query over the run's folds: `<run>:` up to
+    `<run>;` (';' follows ':'; a run id has no ':' and a cell key neither). Own folds are `<run>:<cell>:<pull>`, cross
+    folds `<run>:<cell>:<pull>:x` (`campaign_runner` `fold_x`); both count, like the candidate's own and cross."""
+    out: dict[str, int] = {}
+    rows = conn.execute(
+        "select fold, max(finished_ns) from trial where fold >= ? and fold < ? and finished_ns is not null "
+        "group by fold",
+        (f"{run}:", f"{run};"),
+    ).fetchall()
+    for fold, finished in rows:
+        parts = str(fold).split(":")
+        if len(parts) >= 3 and parts[0] == run and parts[3:] in ([], ["x"]):
+            out[parts[1]] = max(out.get(parts[1], int(finished)), int(finished))
+    return out
+
+
+def last_candidate_ns(conn: sqlite3.Connection, history: Sequence[Mapping[str, object]]) -> int | None:
+    """When the last R0 candidate's S3 trials (own and cross) finished: the run of closed sources counts from it."""
+    ids: list[int] = []
+    for h in history:
+        summary = h.get("summary")
+        if h.get("cause") != "candidate" or not isinstance(summary, Mapping):
+            continue
+        s = cast(Mapping[str, object], summary)
+        ids += [v for v in (s.get("s3_trial_id"), s.get("cross_trial_id")) if isinstance(v, int)]
+    if not ids:
+        return None
+    row = conn.execute(
+        f"select max(finished_ns) from trial where trial_id in ({','.join('?' * len(ids))})",  # noqa: S608 - only ?s
+        ids,
+    ).fetchone()
+    return None if row is None or row[0] is None else int(row[0])
+
+
+def family_states(
+    state: Any,
+    prior_s3: Mapping[str, int],
+    config: Any,
+    *,
+    groups: Sequence[Sequence[Any]],
+    recovery: tuple[int, int] | None,
+) -> dict[str, tuple[str, list[str]]]:
+    """Each closing area's state (ADR-082 addendum 1 decision 3) and its cell keys: `area_state` (ADR-072 decision
+    3, as the absence ledger judges it), or `ended` when the area has no R0 candidate, every preregistered group
+    opened and every cell of the area retired with budget left."""
+    from quant_research.brain.decisions import AreaEvidence, ExhaustRule, area_state
+    from quant_research.brain.power_statement import wilson_interval
+    from quant_research.search.campaign import Cell
+    from quant_research.search.campaign_runner import area_of, area_use
+    from quant_research.validator.funnel_power import RHO_UPPER_COVERAGE_OK
+
+    lower = None if recovery is None else wilson_interval(*recovery)
+    rule = ExhaustRule(MAX_UNDETERMINED_SHARE, MIN_ABSENCE_POWER, RHO_UPPER_COVERAGE_OK)
+    # the cells the campaign ever made eligible (grid groups and transition targets), not `all_cells()`: that
+    # closure also names targets no batch ever queued, which could never retire
+    cells = [Cell.parse(k) for k in state.cells]
+    all_open = {c.key for g in groups for c in g} <= set(state.cells)
+    retired = set(state.retired)
+    out: dict[str, tuple[str, list[str]]] = {}
+    for u in area_use(state, prior_s3, config):
+        evidence = AreaEvidence(
+            u.batches,
+            u.budget if u.budget is not None else math.inf,
+            u.r0_candidates,
+            u.undetermined_share,
+            None if lower is None else lower[0],
+            None,
+        )
+        st: str = area_state(evidence, rule)[0]
+        mine = [c.key for c in cells if area_of(c) == u.area]
+        if st == "open" and u.r0_candidates == 0 and all_open and mine and all(k in retired for k in mine):
+            st = "ended"
+        out[u.area] = (st, mine)
+    return out
+
+
+def direction_report(
+    state: Any,
+    prior_s3: Mapping[str, int],
+    config: Any,
+    *,
+    groups: Sequence[Sequence[Any]],
+    recovery: tuple[int, int] | None,
+    conn: sqlite3.Connection,
+    n_cap_reached: bool,
+) -> dict[str, object]:
+    """ADR-072 decision 4 with ADR-082 addendum 1 (user decision 2026-12-19): the direction of this tick. The source
+    set is the space version's (`brain.sources.SOURCES_BY_SPACE`, never in the campaign identity); none -> not
+    judged. Information barrier (ADR-082): with an R0 candidate only counts are given, no family or source table."""
+    from quant_research.brain.decisions import SourceState, budget_usage, closing_order, direction_change, source_states
+    from quant_research.brain.sources import SOURCES_BY_SPACE
+    from quant_research.search.campaign_runner import pooled_n
+
+    sources = SOURCES_BY_SPACE.get(config.space_version)
+    if sources is None:
+        return {"direction": "no_source_set", "space_version": config.space_version}
+    families = family_states(state, prior_s3, config, groups=groups, recovery=recovery)
+    states: dict[str, SourceState] = {f: cast(SourceState, st) for f, (st, _cells) in families.items()}
+    verdicts = source_states(states, sources)
+    finished = finished_by_cell(conn, state.run_id)  # one query for the run
+    closed_at: dict[str, int] = {}
+    for source, verdict in verdicts.items():
+        if verdict != "closed":
+            continue
+        testable = [f for f in sources.groups[source] if f not in sources.incomplete]
+        times = [finished[k] for f in testable for k in families[f][1] if k in finished]
+        closed_at[source] = max(times, default=0)  # no trial at all: the oldest
+    candidates = len(state.candidates)
+    last = last_candidate_ns(conn, state.history) if candidates else None
+    if candidates and last is None:  # a candidate whose trials have no finish time: the run still resets to 0
+        last = max(closed_at.values(), default=0)
+    start, now = pooled_n([], prior_s3), pooled_n(state.history, prior_s3)
+    cap: int | None = config.n_cap
+    usage = None if cap is None or cap <= start else budget_usage(now, start_n=start, n_cap=cap)
+    decision, why = direction_change(
+        closed_at,
+        last_candidate_ns=last,
+        n_cap_reached=n_cap_reached,
+        budget_used=0.0 if usage is None else usage,
+        candidates=candidates,
+        run_of_closed=RUN_OF_CLOSED,
+        interim_share=INTERIM_SHARE,
+    )
+    run = [s for s in closing_order(closed_at) if last is None or closed_at[s] > last]
+    out: dict[str, object] = {
+        "direction": decision,
+        "run_of_closed": len(run),
+        "candidates": candidates,
+        "pooled_n": now,
+        "start_n": start,
+        "n_cap": cap,
+        "usage": usage,
+    }
+    if candidates:
+        return out | {"barrier": "an R0 candidate exists: no family or source table (ADR-082)"}
+    return out | {
+        "reason": why,
+        "closed_sources": run,
+        "sources": verdicts,
+        "families": {f: st for f, (st, _cells) in sorted(families.items())},
+        "incomplete": sorted(sources.incomplete),
+    }
+
+
+def direction_tick(
+    state: Any,
+    prior_s3: Mapping[str, int],
+    config: Any,
+    *,
+    groups: Sequence[Sequence[Any]],
+    recovery: tuple[int, int] | None,
+    conn: sqlite3.Connection,
+    n_cap_reached: bool,
+) -> dict[str, object]:
+    """`direction_report`, never fatal (like the absence ledger block): a database or state problem is reported in
+    the line and the tick still writes its report."""
+    try:
+        return direction_report(
+            state, prior_s3, config, groups=groups, recovery=recovery, conn=conn, n_cap_reached=n_cap_reached
+        )
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as e:
+        return {"direction": "error", "direction_error": f"{type(e).__name__}: {e}"}
+
+
+def direction_lines(direction: Mapping[str, object]) -> list[str]:
+    """The report's section on the direction change; under the information barrier only the counts."""
+    lines = [
+        "## 방향 전환 (ADR-072 결정 4, ADR-082 보강 1)",
+        "",
+        f"- 판정: {direction.get('direction')} (stop은 N 상한만, review는 사람 재검토 신호이고 틱은 계속한다)",
+    ]
+    if "direction_error" in direction:
+        return [*lines, f"- 오류: {md(direction['direction_error'])}"]
+    if direction.get("direction") == "no_source_set":
+        return [*lines, f"- 공간 v{direction.get('space_version')}의 정보원 집합이 없어 판정하지 않았다"]
+    usage = direction.get("usage")
+    lines += [
+        f"- 사용률 (N - 시작 N) / (상한 - 시작 N): {'-' if not isinstance(usage, float) else f'{usage:.3f}'} "
+        f"(N {direction.get('pooled_n')}, 시작 {direction.get('start_n')}, 상한 {direction.get('n_cap')})",
+        f"- R0 후보 {direction.get('candidates')}, 연속 닫힘 {direction.get('run_of_closed')} "
+        f"(재검토 기준 {RUN_OF_CLOSED})",
+    ]
+    if "barrier" in direction:
+        return [*lines, "- 정보 차단: R0 후보가 있어 계열·정보원 표를 내지 않는다 (ADR-082)"]
+    lines += [f"- 이유: {md(direction.get('reason'))}", "", "| 정보원 | 상태 |", "|---|---|"]
+    lines += [f"| {s} | {v} |" for s, v in cast(Mapping[str, object], direction.get("sources", {})).items()]
+    lines += ["", "| 계열(영역) | 상태 |", "|---|---|"]
+    lines += [f"| {f} | {v} |" for f, v in cast(Mapping[str, object], direction.get("families", {})).items()]
+    return lines
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=True, type=run_id)
@@ -854,6 +1058,18 @@ def main() -> int:
             # sqlite3.Error (a locked database): never fatal, the tick's report still gets written
             except (ValueError, OSError, sqlite3.Error) as e:
                 print(json.dumps({"exhausted_error": f"{type(e).__name__}: {e}"}))
+        # ADR-072 decision 4 / ADR-082 addendum 1: the direction of this tick (review signal, never a stop of its
+        # own; research.db only read through the open connection), never fatal
+        direction = direction_tick(
+            state,
+            prior_s3,
+            config,
+            groups=groups,
+            recovery=recovery,
+            conn=research.conn,
+            n_cap_reached=outcome.status == "n_cap",
+        )
+        print(json.dumps(direction, ensure_ascii=False))
     finally:
         research.close()
         catalog.close()
@@ -872,6 +1088,8 @@ def main() -> int:
         *(f"| {k} | {md(json.dumps(v, ensure_ascii=False))} |" for k, v in report.items()),
         "",
         *power_lines(state.history, prior_s3, days_by, ridge_choice=ridge_choice(config)),
+        "",
+        *direction_lines(direction),
         "",
         "## 배치",
         "",

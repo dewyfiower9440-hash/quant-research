@@ -9,11 +9,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from quant_research.brain.power_statement import aggregate_power
+from quant_research.brain.sources import InfoSourceSet
 
 SubmitDecision = Literal["submit", "hold", "reject"]
 CloseDecision = Literal["close", "keep", "undetermined"]
@@ -155,30 +156,66 @@ def area_state(e: AreaEvidence, rule: ExhaustRule) -> tuple[AreaState, str]:
     return "exhausted", f"budget spent, no R0 candidate; {interval} (not an absence)"
 
 
-DirectionDecision = Literal["continue", "interim_report", "stop"]
-CLOSED: frozenset[AreaState] = frozenset({"exhausted", "absent_with_power"})
+# ADR-082 addendum 1 decision 3: a family (closing area) is closed when exhausted, undetermined or absent with power,
+# or "ended": every preregistered group opened, every cell of the family retired, budget left. "ended" lives at the
+# source level only (the absence ledger's states stay AreaState)
+SourceState = Literal[AreaState, "ended"]
+CLOSED: frozenset[SourceState] = frozenset({"exhausted", "undetermined", "absent_with_power", "ended"})
+SourceVerdict = Literal["open", "closed", "excluded"]
+DirectionDecision = Literal["continue", "interim_report", "review", "stop"]
+
+
+def source_states(family_states: Mapping[str, SourceState], sources: InfoSourceSet) -> dict[str, SourceVerdict]:
+    """ADR-082 addendum 1 decision 3 and addendum 2 decision 3: a source is closed when every testable family of it
+    is closed; incomplete families are left out, and a source with no testable family is `excluded` (outside the
+    run). A testable family the campaign has no state for is not closed."""
+    out: dict[str, SourceVerdict] = {}
+    for source, families in sources.groups.items():
+        testable = [f for f in families if f not in sources.incomplete]
+        if not testable:
+            out[source] = "excluded"
+        elif all(family_states.get(f, "open") in CLOSED for f in testable):
+            out[source] = "closed"
+        else:
+            out[source] = "open"
+    return out
+
+
+def closing_order(closed_at: Mapping[str, int]) -> list[str]:
+    """Closed sources in closing order (ADR-082 addendum 1 decision 4); a tie by name."""
+    return [s for s, _t in sorted(closed_at.items(), key=lambda kv: (kv[1], kv[0]))]
+
+
+def budget_usage(n_now: int, *, start_n: int, n_cap: int) -> float:
+    """ADR-082 addendum 3: the campaign's own share of its N, (N - start N) / (cap - start N); start N = the pooled
+    N before the campaign's first batch (its prior plus the 2 of a batch, c3: 494)."""
+    if n_cap <= start_n:
+        raise ValueError(f"the N cap {n_cap} must lie above the start N {start_n}")
+    return (n_now - start_n) / (n_cap - start_n)
 
 
 def direction_change(
-    sources: Sequence[AreaState],
+    closed_at: Mapping[str, int],
     *,
+    last_candidate_ns: int | None,
     n_cap_reached: bool,
     budget_used: float,
     candidates: int,
     run_of_closed: int,
     interim_share: float,
 ) -> tuple[DirectionDecision, str]:
-    """ADR-072 decision 4: stop the automatic run for a human review when the N cap is reached or the last
-    `run_of_closed` information sources (in closing order) are all exhausted / absent with power; with no R0
-    candidate at all after `interim_share` of the budget, an interim report only (no stop)."""
+    """ADR-072 decision 4 as ADR-082 addendum 1 decision 4 replaced its (b) (user decision 2026-12-19): `stop` only
+    at the N cap; `review` (a human looks; the run goes on, no automatic stop) when `run_of_closed` sources closed
+    after the last R0 candidate (`closed_at`: closed source -> closing time; a candidate resets the run to 0); with
+    no R0 candidate at `interim_share` of the campaign's usage, an interim report only."""
     if n_cap_reached:
         return "stop", "the N cap is reached"
-    tail = list(sources[-run_of_closed:]) if run_of_closed > 0 else []
-    if run_of_closed > 0 and len(tail) == run_of_closed and all(s in CLOSED for s in tail):
-        return "stop", f"{run_of_closed} information sources in a row closed: {', '.join(tail)}"
+    run = [s for s in closing_order(closed_at) if last_candidate_ns is None or closed_at[s] > last_candidate_ns]
+    if run_of_closed > 0 and len(run) >= run_of_closed:
+        return "review", f"{len(run)} information sources closed in a row: {', '.join(run)} (human review, no stop)"
     if candidates == 0 and budget_used >= interim_share:
-        return "interim_report", f"{budget_used:.0%} of the budget spent with no R0 candidate"
-    return "continue", "within the budget"
+        return "interim_report", f"{budget_used:.0%} of the campaign's N used with no R0 candidate"
+    return "continue", f"{len(run)} sources closed in a row (review at {run_of_closed})"
 
 
 def time_box(elapsed_days: float, limit_days: float) -> Literal["ok", "decide"]:
