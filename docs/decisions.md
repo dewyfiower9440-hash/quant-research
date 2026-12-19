@@ -2785,3 +2785,26 @@ ADR-085 결정 3(E7)과 결정 4(씨앗 81~90)를 **등록만 하면 돌릴 수 
   - 측정 순서는 E1 → E3 → E2 → E7이고, 팔 구성은 E1·E3 결과 뒤에 확정한다(ADR-085 결정 3, ADR-083 보강 2).
 - **인접 발견 (고치지 않음).** `tools/measure_e3.py`(~197-201)는 잘린 오라클 손익의 길이(`joined.shape[0]`)를 문턱 일수로 쓴다(작은 시장에서 116일 대 120일). E3의 등록 설계에 주는 영향은 확인하지 않았다(미확인). 이 계획의 범위 밖이라 바꾸지 않았다.
 - **등록 때 정할 것.** 신호 사양(개수, 모양별 창, 연 SR 0.5 / 0.75 / 1.0의 배분, 상관 두 수준의 실측값과 허용 폭, 적합 시장 수와 강도 0 한도, 신호별 순 SR 공개), 팔 구성과 시장 묶음별 씨앗 배정, 하네스 전용 묶음과 ridge 설정(합성 시장용 대역; v6의 실제 묶음·특징과 맞는지는 등록 문서가 본다), 위 해석 1~11의 확정, (e)의 두 표(없으면 등록하지 않는다), 등록 문서와 `REGISTRATION_SHA256`·`SETUP_SHA256`(`HARNESS_SETUP_SHA256`은 그 전 `SPEC` 커밋), 고정 작업 트리.
+
+## ADR-072 보강 (2026-12-19, task `powerplan` P4b-1): 결정 4(b)를 ADR-082 보강 1이 대체한다
+- **사용자 결정(2026-12-19, c3 결과를 본 뒤).** 두 ADR이 어긋났다. ADR-072 결정 4(b)는 닫힘 = exhausted · absent_with_power, 정보원 3개 연속 닫힘이면 자동 진행 정지였다. ADR-082 보강 1 결정 3·4는 닫힘에 undetermined와 "끝남"(사전 등록 그룹이 모두 열렸고 그 계열 셀이 모두 은퇴했고 예산이 남음)을 더하고, 3개 연속이면 사람 재검토만(자동 정지 없음), R0 후보가 나오면 연속 집계를 0으로 되돌린다. 사용자는 ADR-082 보강 1을 골랐다. 4(a) N 상한 정지와 4(c) 중간 보고(정지 아님)는 그대로다.
+- **코드.** `brain/decisions.py`: `SourceState`(= `AreaState` + `"ended"`), `CLOSED` = exhausted, undetermined, absent_with_power, ended; `source_states`(시험 불완전 계열은 빼고 판정, 시험 가능한 계열이 없는 정보원은 `excluded`), `closing_order`, `budget_usage`; `direction_change(closed_at, *, last_candidate_ns, ...)` → `continue | interim_report | review | stop`. `stop`은 N 상한뿐이고, 마지막 R0 후보보다 **뒤에** 닫힌 정보원이 3개 이상이면 `review`다.
+- **배선.** `tools/run_campaign.py` 틱 끝(부재 장부 블록 뒤, 틱을 죽이지 않음): `direction_tick`이 JSON 한 줄(`direction`, 연속 수, 사용률)과 보고서 절 "방향 전환"을 낸다. 닫힌 시각 = 그 정보원의 시험 가능 계열 셀들의 trial 완료 시각 최댓값(research.db, 자기 S3 fold `<run>:<cell>:<pull>`와 교차 fold `...:x`, run당 범위 질의 한 번, 읽기만). 후보 시각 = 후보 배치의 자기·교차 S3 trial 완료 시각. 후보가 있는데 그 시각을 읽을 수 없으면 연속을 0으로 둔다(보수적). **정보 차단(ADR-082)**: R0 후보가 하나라도 있으면 계열·정보원 이름과 이유를 내지 않고 연속 수와 판정만 낸다. 캠페인 identity·상태·N은 바뀌지 않는다(테스트).
+- **해석(이 보강에서 정함).**
+  1. "끝남"은 정보원 단계의 상태다. 부재 장부의 상태 집합(`AreaState`)은 그대로다.
+  2. 끝남 판정의 셀 목록은 큐에 들어간 셀(`state.cells`)이다. 전이 폐포(`all_cells()`)에는 한 번도 큐에 들어가지 않은 셀이 있어 영원히 은퇴하지 않는다. R0 후보가 있는 계열은 끝남이 되지 않는다.
+  3. 모델 영역(combo / ridge)과 A2 묶음은 어느 정보원에도 속하지 않는다(c3watch 원형과 같다).
+  4. 사용률 = (N − 시작 N) / (상한 − 시작 N), 시작 N = `pooled_n([], prior)`(c3의 494와 같은 정의). 상한이 없으면 중간 보고는 없다. 기준은 도구 상수 `RUN_OF_CLOSED = 3`, `INTERIM_SHARE = 0.5`.
+  5. 정보원 집합은 캠페인 identity 밖의 코드 상수 `brain/sources.py` `SOURCES_BY_SPACE`다(v5 → `C3_SOURCES`, v6 → `V6_SOURCES`). c3의 재개 거부를 만들지 않기 위해서다. 등록 점검 C4가 등록 문서의 digest와 대조한다. 집합이 없는 공간은 `"direction": "no_source_set"`.
+
+## ADR-084 구현 메모: 등록 전 점검 도구와 정보원 상수 (2026-12-19, task `powerplan` P4b-1)
+- **정보원 상수** `brain/sources.py`: `InfoSourceSet`(groups / incomplete / partial / source_doc; 한 계열이 두 정보원에 있거나 정보원 밖 계열을 표시하면 거부), `source_of`, `coverage_problems`, `digest()`(groups·incomplete·partial의 정렬 JSON sha256, 문구와 그룹 순서는 빠짐). `C3_SOURCES` = ADR-082 보강 1·2의 값(digest `7bdb52fb…` 테스트 고정). `V6_SOURCES = None`: ⑤ 측정(씨앗 79 / 80)과 v6 등록 문서가 채운다(ADR-084 C4 "①~③ + ⑤", 보강 1의 spot_basis·taker_flow 제외는 그때 반영). ADR-073 `Source`(T5·A2 재료)와는 다른 분류다.
+- **등록 전 점검** `search/preregistration.py`(순수) + `tools/preregistration_check.py --registration <json>`(예시 `docs/examples/preregistration.example.json`). 사용자 결정(2026-12-19): 커버리지는 이미 있는 패널 캐시 shard만 읽고, 없으면 그 칸은 보류다. 결과는 모두 통과 exit 0, 보류나 실패가 하나라도 있으면 exit 3. catalog는 `mode=ro`, research.db와 research.lock은 쓰지 않고, 패널을 빌드하지 않으며 데이터를 쓰지 않는다(SQLite가 `mode=ro`로 WAL db를 열 때 만드는 빈 `-wal` / `-shm`은 예외; `immutable=1`은 동시 writer가 있을 때 찢어진 읽기를 허용해 쓰지 않는다).
+  - C1 `input_coverage`: 러너와 같은 `split_window`(워밍업 포함)·`missing_inputs` 정의, 문턱 0.8, 두 연구 창 모두. `CacheOnlyStore`가 `PanelStore.key()`를 그대로 쓰고 shard가 없으면 그 패널을 보류한다. `cross_span = "evaluation"`이면 다른 창의 평가 구간 전체(`evaluation_span`) 행을 더 만든다.
+  - C3 `untestable`: 자기 창 selection / confirmation 미달은 data_missing, 교차(`cross_split`: 기본 confirmation, C1이면 evaluation) 미달은 no_cross, partial 표시. 시험 불가 셀이 모두 `excluded_cells`에 있어야 통과.
+  - C2 `check_previous`: 직전 캠페인의 data_missing / no_cross / infeasible만 출력(성과형 원인은 내지 않음, 테스트 고정). 그 셀이 새 격자에서 지금 시험 가능하거나 제외됐으면 "설명됨", 아니면 실패. infeasible은 제외 목록에 있어야 한다.
+  - C4 정보원 digest = `SOURCES_BY_SPACE[공간]`의 digest(집합이 None이면 보류). C5 검정력 진술 다섯 필드가 모두 있어야 통과(값의 옳음은 측정 결과와 등록 리뷰가 본다). C6 identity sha 대조, identity가 `n_cap` / `family_budget` / `harness_recovery`를 담음, 캠페인 seed와 `reserved_seeds`가 등록 씨앗 56..90과 겹치지 않고 서로 다름. A2 묶음 ≤ 2, 등록 목록 = 캠페인 `prefixed`, `bundle_digest`(id, 재료 spec hash, 정보원, combiner, tf, top, window) 대조. A3 등록 설정 ≤ 3, 캠페인의 (ridge_alphas, model_terms, model_choice_n)이 그중 하나(ridge 셀이 있는데 등록 설정이 0개면 실패).
+  - C7 출력 키 화이트리스트(`OUTPUT_KEYS`). 위반이면 항목별 상태만 다시 출력하고 exit 3. 직전 후보 셀이 새 격자에서 시험 불가가 되면 C3가 그 셀을 출력하려다 C7에 걸려 보류가 된다(이유는 출력되지 않는다: 사람이 등록 문서에서 확인).
+- **주간 복기 지표**(ADR-084 자기복기) `tools/brain_weekly_report.py`: `campaign_review`(사용률, `--research-db`가 있으면 정보원 닫힘 절 — run_campaign의 `direction_tick`을 그대로 써서 같은 정보 차단, 시험 불완전 계열), `cause_comparison`(세 원인 표). N 상한 판정은 러너와 같은 `pooled_n(...) > n_cap`(`pooled_n`에 다음 배치의 +2가 들어 있다).
+- **실데이터 실행 없음.** 도구는 `qr-data`에 한 번도 돌리지 않았다. 캐시 shard 키에 패널 코드의 source hash가 들어가므로 c3 고정 트리가 만든 shard는 이 트리에서 키가 어긋나 전부 보류일 가능성이 크다(미확인). 그 경우 v6 등록 전에 사용자 승인으로 캐시를 만든다. 1h 패널의 메모리는 재지 않았다(미확인).
+- **고치지 않은 것.** `run_campaign` 보고서의 배치 표는 후보 여부와 무관하게 셀별 S3 SR을 출력한다(기존 동작). 정보 차단은 새 방향 절에만 적용된다.

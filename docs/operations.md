@@ -819,3 +819,10 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 쓰는 것: 팔별 측정 `qr-data/run/e7-realistic/{signal-<조건>,null-neutral,null-bootstrap}.jsonl`과 `report.md`, 합성 라운드 `qr-data/run/e7-combined-<n>/{z4,null-neutral,null-bootstrap}.jsonl`, 임시 데이터베이스 `tmp/`(정상 종료 때만 지운다, 위 참조). 시험은 `...-trial` 폴더다. `--report`는 등록 키 집합이 모두 있고 모든 행이 등록 sha 아래 쓰였을 때만 판정한다.
 - 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(등록 전, 시작 확인 실패, 여유 메모리 부족, 판정할 수 없는 행, 규칙에 없는 라운드), 2 인자 오류.
 - 예상 시간: 재지 않았다. 설계 노트의 약 178시간은 F1b 속도 기준이고 E1 시험 속도로는 약 430시간이다(추정). 3의 시험 뒤에 팔·조건 수를 줄일지 정한다(4).
+
+## 32. 등록 전 점검과 방향 전환 신호 (2026-12-19, ADR-084 구현 메모, ADR-072 보강, task `powerplan` P4b-1)
+- **등록 전 점검.** v6 공간 등록 문서를 쓰기 전에 그 사양을 JSON으로 적고(틀: `docs/examples/preregistration.example.json`) `uv run python tools/preregistration_check.py --registration <file>`. 읽기만 한다(catalog `mode=ro`, research.lock 없음, 빌드 없음, 데이터 쓰기 없음). 출력은 항목별 pass / hold / fail과 문제 문장, C1 커버리지 행, C3 제외·부분 시험 셀, C2의 세 원인(data_missing / no_cross / infeasible) 표다. SR, 성과형 원인, 직전 캠페인의 후보 셀은 나오지 않는다(C7). 종료 코드: 0 모두 통과, 3 보류나 실패가 하나라도 있음(사양 오류 포함), 그 밖의 예상하지 못한 예외는 traceback과 함께 1.
+  - 보류가 나오는 흔한 이유: 패널 캐시 shard가 없음(C1; 이 도구는 빌드하지 않는다. 캐시는 사용자 승인으로 따로 만든다), `V6_SOURCES`가 아직 None(C4; ⑤ 측정 뒤), 검정력 진술 필드가 비어 있음(C5; E1·E3·E2·E7 결과 뒤).
+  - 등록 문서에는 도구 출력 전체와 그 커밋 sha를 붙인다.
+- **방향 전환 신호(캠페인 틱).** 틱 끝에 `{"direction": ...}` 한 줄이 나온다. `review` = 마지막 R0 후보 뒤에 정보원 3개가 연속으로 닫혔다: 캠페인은 계속 돈다. 사람이 그 주 안에 보고서의 "방향 전환" 절과 주간 복기를 읽고 계속 / 공간 변경 / 종료를 정해 `docs/decisions.md`에 적는다. `stop` = 다음 배치가 N 상한을 넘는다(러너도 멈춘다). `interim_report` = R0 후보 없이 사용률이 50 %(`INTERIM_SHARE`, ADR-072 4(c))에 닿았다: 중간 보고만 쓴다. `no_source_set` = 그 공간의 정보원 집합이 코드에 없다(v6 등록 전 `V6_SOURCES`를 채워야 한다). R0 후보가 있는 동안에는 틱 출력과 방향 절에 정보원 이름이 나오지 않는다(ADR-082 정보 차단).
+- **주간 복기.** `tools/brain_weekly_report.py`에 `--research-db <research.db>`를 주면 정보원 닫힘 절이 붙는다(읽기만, `mode=ro`, 같은 정보 차단). 없으면 사용률, 원인 대조, 시험 불완전 계열 목록만 낸다. 시험 불완전 계열 목록은 코드 상수라 후보가 있어도 나온다.

@@ -201,6 +201,16 @@ Stack: Python (uv)
   `E7_ARM_SEEDS` 81..85 / `E7_COMBINED_SEEDS` 86..90; every call exits 3 while `SPEC` is None; a non-trial call
   also until the registration commit sets the sha constants (the timing trial runs BEFORE registration, on a
   `SPEC`-only commit: runbook order in §31)
+- Pre-registration check, source constants, direction change (powerplan P4b-1, 2026-12-19; "ADR-072 보강" and
+  "ADR-084 구현 메모: 등록 전 점검 도구와 정보원 상수" in `docs/decisions.md`, runbook `docs/operations.md` §32):
+  `brain/sources.py` (`InfoSourceSet`, `C3_SOURCES` digest `7bdb52fb…`, `V6_SOURCES = None` until the stablecoin
+  source is measured, `SOURCES_BY_SPACE` outside the campaign identity); `brain/decisions.py` follows ADR-082
+  addendum 1 (closed = exhausted / undetermined / absent_with_power / ended, `direction_change` -> `review` after
+  three sources closed since the last R0 candidate, `stop` only at the N cap), wired at the end of a
+  `tools/run_campaign.py` tick (`direction_tick`, closing times from research.db own and `:x` cross folds, names
+  hidden while an R0 candidate exists); `search/preregistration.py` + `tools/preregistration_check.py
+  --registration <json>` (ADR-084 C1..C7 plus A2 / A3 checks; read only, cache shards only, exit 0 all pass / 3 any
+  hold or fail; example `docs/examples/preregistration.example.json`); `tools/brain_weekly_report.py --research-db`
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
