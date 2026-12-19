@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -232,7 +232,7 @@ main 경로는 ff 병합으로 들어오는 자리다. 다음은 범위 밖이�
   - `uv run pyright tools/measure_source5.py`
 - [x] 6. 덩어리마다 리뷰·반영, 게이트(그대로, 혼자), 논리 단위 커밋.
 - [x] 7. 문서: decisions 구현 메모, operations §33, CLAUDE.md 지도, progress. 문서 리뷰.
-- [ ] 8. main ff 병합 → main 게이트 → push → CI. 계획은 마지막에 닫는다.
+- [x] 8. main ff 병합 → main 게이트 → push → CI. 계획은 마지막에 닫는다.
 
 ## 해석이 들어간 곳 (구현 메모에 적는다)
 - 순발행은 `pegged_usd`의 k일 차분으로 정의한다. `total_usd`는 쓰지 않는다. USD 페그가 자본 유입의 뜻에 맞기 때문이다.
