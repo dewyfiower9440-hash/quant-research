@@ -38,6 +38,7 @@ from quant_research.research.ledger import TrialLedger
 from quant_research.search.optimizers import RandomSearcher, Searcher, TpeSearcher
 from quant_research.search.pipeline import SearchBudget, run_family_search
 from quant_research.search.s1 import S1Config
+from quant_research.strategy.ops import STABLECOINS
 from quant_research.strategy.space import build_point, space_of
 from quant_research.strategy.spec import StrategySpec
 from quant_research.validator.store import ValidatorStore
@@ -72,15 +73,43 @@ STRENGTH_ZERO_Q = 2.5758293035489004  # ADR-071 addendum 4: the 99 % interval of
 #   xs_short_reversal  xs_reversal      the losers of the last XS_REVERSAL_BARS bars earn, the winners pay
 #   funding_tilt       funding_carry    the lowest mean funding rate of the last FUNDING_TILT_BARS decisions earns
 #   premium_tilt       premium_basis    the cheapest mean premium of the last PREMIUM_TILT_BARS decisions earns
+#   stable_beta        stable_beta      (powerplan P4b-2, ADR-084 decision 3) when the stablecoin supply's change over
+#                                       STABLE_DELTA_BARS is above its mean of the last STABLE_Z_BARS changes, the
+#                                       symbols with the highest beta to the equal-weight market over STABLE_BETA_BARS
+#                                       earn; below it, the lowest beta earns
 # The window lengths are constants a registration fixes; they are not part of a panel's data identity.
-PlantShape = Literal["slow_reversion", "cross", "xs_momentum", "xs_short_reversal", "funding_tilt", "premium_tilt"]
+PlantShape = Literal[
+    "slow_reversion", "cross", "xs_momentum", "xs_short_reversal", "funding_tilt", "premium_tilt", "stable_beta"
+]
 XS_MOMENTUM_BARS = 20
 XS_REVERSAL_BARS = 3
 FUNDING_TILT_BARS = 3  # the synthetic funding rate forgets fast (AR(1) 0.8 a settlement): a short mean
 PREMIUM_TILT_BARS = 1  # the synthetic premium level is slow (AR(1) 0.97 a bar): the last level is the signal
-# the cross-sectional tilts, in the order their additions are summed (the listing order of a spec never matters)
-TILT_SHAPES: tuple[PlantShape, ...] = ("cross", "xs_momentum", "xs_short_reversal", "funding_tilt", "premium_tilt")
-INPUT_SHAPES: frozenset[PlantShape] = frozenset({"funding_tilt", "premium_tilt"})  # read `PlantInputs`, not prices
+# powerplan P4b-2: the windows of the stable_beta plant (the smaller delta, the z window and the larger beta window of
+# the family's grid `stable_beta@1d/v5`)
+STABLE_DELTA_BARS = 7
+STABLE_Z_BARS = 55
+STABLE_BETA_BARS = 60
+# the synthetic supply (ADR-084 decision 3: regimes of 20 to 60 days, each with one sign of net issuance): the log
+# level moves by sign x STABLE_DRIFT a day plus STABLE_NOISE x a normal draw, from STABLE_START
+STABLE_REGIME_DAYS = (20, 60)
+STABLE_DRIFT = 0.001
+STABLE_NOISE = 0.0005
+STABLE_START = 1.0e11
+# the cross-sectional tilts, in the order their additions are summed (the listing order of a spec never matters;
+# stable_beta is last, so the sums of the older shapes keep their order)
+TILT_SHAPES: tuple[PlantShape, ...] = (
+    "cross",
+    "xs_momentum",
+    "xs_short_reversal",
+    "funding_tilt",
+    "premium_tilt",
+    "stable_beta",
+)
+# read `PlantInputs`; the market shapes read the market-level series (`PlantInputs.stable`) AND the returns, and need a
+# panel with `market_inputs`
+INPUT_SHAPES: frozenset[PlantShape] = frozenset({"funding_tilt", "premium_tilt", "stable_beta"})
+MARKET_SHAPES: frozenset[PlantShape] = frozenset({"stable_beta"})
 PLANT_ORDER: tuple[PlantShape, ...] = (*TILT_SHAPES, "slow_reversion")  # the autoregression is applied last
 # the bars a shape needs as history: its tilt is 0 before, and its oracle's pnl starts after them
 PLANT_WARMUP: dict[PlantShape, int] = {
@@ -90,6 +119,7 @@ PLANT_WARMUP: dict[PlantShape, int] = {
     "xs_short_reversal": XS_REVERSAL_BARS,
     "funding_tilt": FUNDING_TILT_BARS,
     "premium_tilt": PREMIUM_TILT_BARS,
+    "stable_beta": max(STABLE_DELTA_BARS + STABLE_Z_BARS, STABLE_BETA_BARS),
 }
 
 
@@ -121,10 +151,13 @@ class PlantInputs:
     """What the input-bound shapes read: per grid point (row; a market of T bars has T + 1) and symbol (column)
     the premium level and the funding rate available at it. The tilt of bar k (return row k) reads rows < k only,
     as it reads the returns: the panel's decision that is filled at the start of bar k sees exactly the return
-    rows < k and the input rows < k (`synthetic_panel` shows grid row j + 1 at its j-th decision)."""
+    rows < k and the input rows < k (`synthetic_panel` shows grid row j + 1 at its j-th decision).
+    `stable` (powerplan P4b-2): the market-level stablecoin supply per grid point (one value a row, T + 1 rows),
+    what a market shape reads; None where no market shape is planted."""
 
     premium: F64
     funding: F64
+    stable: F64 | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +195,10 @@ class SyntheticSpec:
     what the other plants pay. A strength fitted alone therefore gives a higher z in the mixed market
     (`calibrate_plants_scale` brings the plants back to their targets with one common multiplier).
     `slow_reversion` is not mixed. The correlation that results is measured (`planted_check`), not promised: it
-    is c only as far as the unmixed tilts are uncorrelated with each other and the symbols' volatilities alike."""
+    is c only as far as the unmixed tilts are uncorrelated with each other and the symbols' volatilities alike.
+    `market_inputs` (powerplan P4b-2): the panel also carries the market-level stablecoin supply `stable_usd`
+    (`null_stable_supply`, its own random stream [seed, 2]); off, the market is the one it always was. A market shape
+    (`MARKET_SHAPES`) can be planted in a panel only with it."""
 
     alpha: Alpha = "none"
     strength: float = 0.0  # per-hour drift (random) or mean-reversion coefficient (mechanism)
@@ -174,6 +210,7 @@ class SyntheticSpec:
     prefix_stable: bool = False
     plants: tuple[Plant, ...] = ()
     plant_corr: float = 0.0
+    market_inputs: bool = False
 
     def __post_init__(self) -> None:
         shapes = [p.shape for p in self.plants]
@@ -303,6 +340,31 @@ def _past_sum(values: F64, bars: int) -> F64:
     return out
 
 
+def _stable_beta_tilt(rets: F64, stable: F64) -> F64:
+    """Row k: g x beta ranked (the highest gets +0.5), g = the sign of the supply's last STABLE_DELTA_BARS change
+    (rows k - 1 and k - 1 - STABLE_DELTA_BARS) against the mean of its last STABLE_Z_BARS changes (the sign of their
+    z score), beta = each symbol's beta to the equal-weight mean of the returns rows k - STABLE_BETA_BARS .. k - 1.
+    `stable` holds the supply rows < T (row k reads rows < k). g = 0 gives a row of ties: no tilt."""
+    t = rets.shape[0]
+    gate = np.zeros(t)
+    k_delta, k_z = STABLE_DELTA_BARS, STABLE_Z_BARS
+    if t > k_delta:
+        delta = np.zeros(t)
+        delta[k_delta:] = stable[k_delta:] - stable[:-k_delta]  # the change ending at each row
+        total = np.concatenate([[0.0], np.cumsum(delta)])  # total[j] = changes of rows < j
+        for k in range(k_delta + k_z, t):  # the changes of rows k - k_z .. k - 1, all complete
+            mean = (total[k] - total[k - k_z]) / k_z
+            gate[k] = float(np.sign(delta[k - 1] - mean))
+    market = rets.mean(axis=1, keepdims=True)
+    bars = STABLE_BETA_BARS
+    s_r, s_m = _past_sum(rets, bars), _past_sum(market, bars)
+    s_rm, s_mm = _past_sum(rets * market, bars), _past_sum(market * market, bars)
+    cov = s_rm - s_r * s_m / bars
+    var = s_mm - s_m * s_m / bars
+    beta = np.divide(cov, var, out=np.zeros(cov.shape), where=var > 0)
+    return 0.0 - _rank_tilt(np.asarray(gate[:, None] * beta, dtype=np.float64))
+
+
 def _raw_tilt(shape: PlantShape, rets: F64, inputs: PlantInputs | None) -> F64:
     """One shape's tilt per bar and symbol (values in [-0.5, 0.5], a row sums to zero), read from the bars before
     the bar: returns rows < k, input rows < k (the decision that earns bar k is decision k - 1)."""
@@ -314,6 +376,16 @@ def _raw_tilt(shape: PlantShape, rets: F64, inputs: PlantInputs | None) -> F64:
         tilt = 0.0 - _rank_tilt(_past_sum(rets, bars))
     elif shape == "xs_short_reversal":  # the lowest past return gets +0.5
         tilt = _rank_tilt(_past_sum(rets, bars))
+    elif shape in MARKET_SHAPES:  # the side the supply's trend names, by beta to the equal-weight market
+        stable = None if inputs is None else inputs.stable
+        if stable is None:
+            raise ValueError(f"plant {shape!r} needs the market's stablecoin supply (PlantInputs.stable)")
+        if stable.ndim != 1 or stable.shape[0] != t + 1:
+            raise ValueError(
+                f"plant {shape!r}: a supply of shape {stable.shape} is not that of a market of {t} bars ({t + 1} grid"
+                " points)"
+            )
+        tilt = _stable_beta_tilt(rets, np.asarray(stable[:t], dtype=np.float64))
     elif shape in INPUT_SHAPES:  # the lowest funding / the cheapest premium gets +0.5
         if inputs is None:
             raise ValueError(f"plant {shape!r} needs the market's inputs (premium, funding)")
@@ -506,7 +578,8 @@ def _oracle_pnls(
     kept: Mapping[PlantShape, F64],
 ) -> dict[PlantShape, F64]:
     """`plant_oracle_pnls`; `kept`: raw tilts of input shapes already read from these `inputs` (an input shape's
-    tilt reads the inputs only, never the returns, so the tilt a fit read from the null market is the oracle's)."""
+    tilt reads the inputs only, never the returns, so the tilt a fit read from the null market is the oracle's). A
+    market shape also reads the returns: its oracle reads them from the planted market, never from `kept`."""
     for shape in planted:
         _known_shape(shape)
     if len(set(planted)) != len(planted):
@@ -522,7 +595,8 @@ def _oracle_pnls(
     simple = np.expm1(rets)
 
     def raw_of(shape: PlantShape) -> F64:
-        return kept[shape] if shape in kept and shape in INPUT_SHAPES else _raw_tilt(shape, simple, inputs)
+        reads_inputs_only = shape in INPUT_SHAPES and shape not in MARKET_SHAPES
+        return kept[shape] if shape in kept and reads_inputs_only else _raw_tilt(shape, simple, inputs)
 
     if plant_corr and len(listed) >= 2:  # the oracles hold the mixed tilts of the market's whole list
         tilts = _mixed_tilts({s: raw_of(s) for s in listed}, plant_corr)
@@ -867,6 +941,7 @@ def _draw(closes: F64, spec: SyntheticSpec, seed: int, timeframe_ns: int) -> _Dr
         inputs = PlantInputs(
             premium=full.premium if "premium_tilt" in read else unread,
             funding=full.funding if "funding_tilt" in read else unread,
+            stable=full.stable if read & MARKET_SHAPES else None,
         )
     raw = _raw_tilts({p.shape for p in spec.plants}, null, inputs)
     for tilt in raw.values():
@@ -1223,7 +1298,50 @@ def null_plant_inputs(symbols: int, rows: int, *, seed: int, timeframe_ns: int, 
     premium, funding = null_inputs(
         names, grid, timeframe_ns, np.random.default_rng([seed, 1]), prefix_stable=prefix_stable
     )
-    return plant_inputs(premium, funding, names, grid)
+    seen = plant_inputs(premium, funding, names, grid)
+    # powerplan P4b-2: the market-level supply of the seed (its own stream [seed, 2], prefix stable in any case)
+    return replace(seen, stable=null_stable_supply(rows, seed=seed, timeframe_ns=timeframe_ns))
+
+
+def _stable_series(rows: int, timeframe_ns: int, seed: int) -> tuple[tuple[tuple[int, int], ...], F64]:
+    """The regimes (bars, sign) of the supply and its level on `rows` grid points, drawn from the stream [seed, 2]
+    regime by regime (a length in days, a sign, then one normal draw per bar of the regime), so a longer market
+    starts with the shorter one. A regime lasts STABLE_REGIME_DAYS[0]..[1] days (uniform, both ends included) in
+    bars of `timeframe_ns`; the log level moves by sign x STABLE_DRIFT plus STABLE_NOISE x the draw a day (scaled
+    to the bar), from STABLE_START at row 0."""
+    if rows < 1:
+        raise ValueError(f"the supply needs >= 1 rows, got {rows}")
+    if timeframe_ns <= 0 or DAY_NS % timeframe_ns:
+        raise ValueError(f"the supply's bars must divide a day, got timeframe_ns {timeframe_ns}")
+    per_day = DAY_NS // timeframe_ns
+    rng = np.random.default_rng([seed, 2])
+    lo, hi = STABLE_REGIME_DAYS
+    regimes: list[tuple[int, int]] = []
+    steps: list[F64] = []
+    covered = 0
+    while covered < rows:
+        bars = int(rng.integers(lo, hi + 1)) * per_day
+        sign = 1 if float(rng.random()) < 0.5 else -1
+        noise = rng.standard_normal(bars)
+        regimes.append((bars, sign))
+        steps.append(sign * STABLE_DRIFT / per_day + STABLE_NOISE / math.sqrt(per_day) * noise)
+        covered += bars
+    step = np.concatenate(steps)[:rows]
+    step[0] = 0.0
+    return tuple(regimes), np.asarray(STABLE_START * np.exp(np.cumsum(step)), dtype=np.float64)
+
+
+def stable_regimes(rows: int, *, seed: int, timeframe_ns: int) -> tuple[tuple[int, int], ...]:
+    """The regimes (bars, sign of the net issuance) of `null_stable_supply` with the same arguments; their bars add
+    up to `rows` or more (the last one covers the end)."""
+    return _stable_series(rows, timeframe_ns, seed)[0]
+
+
+def null_stable_supply(rows: int, *, seed: int, timeframe_ns: int) -> F64:
+    """The synthetic stablecoin supply (powerplan P4b-2, ADR-084 decision 3) on `rows` grid points of bars of
+    `timeframe_ns`: what `synthetic_panel(..., market_inputs)` shows as `stable_usd` at grid row j (one value for
+    every symbol) and what a market shape reads. By construction it predicts nothing unless a shape is planted."""
+    return _stable_series(rows, timeframe_ns, seed)[1]
 
 
 def median_quote_volume(base: Panel) -> dict[str, float]:
@@ -1270,11 +1388,20 @@ def synthetic_panel(
     # Only a market with an input-bound plant draws its inputs BEFORE the prices, which then follow them. The
     # inputs' stream [seed, 1] and their draws are those of every other market of the seed: the same values.
     early: tuple[pl.DataFrame, pl.DataFrame] | None = None
-    if any(p.shape in INPUT_SHAPES for p in spec.plants):
+    if any(p.shape in INPUT_SHAPES - MARKET_SHAPES for p in spec.plants):
         if not inputs:
             raise ValueError("a funding_tilt / premium_tilt plant needs inputs=True (the panel must carry them)")
         early = null_inputs(symbols, grid, tf, np.random.default_rng([seed, 1]), prefix_stable=spec.prefix_stable)
+    market_planted = any(p.shape in MARKET_SHAPES for p in spec.plants)
+    if market_planted and not spec.market_inputs:
+        raise ValueError("a stable_beta plant needs SyntheticSpec.market_inputs (the panel must carry the supply)")
+    # powerplan P4b-2: the market-level supply, from its own stream [seed, 2] (nothing else of the seed moves)
+    stable = null_stable_supply(len(grid), seed=seed, timeframe_ns=tf) if spec.market_inputs else None
     given = None if early is None else plant_inputs(early[0], early[1], symbols, grid)
+    if market_planted and stable is not None:
+        given = (
+            PlantInputs(np.zeros((0, 0)), np.zeros((0, 0)), stable) if given is None else replace(given, stable=stable)
+        )
     rets = synthetic_returns(closes, spec, rng, inputs=given)
     prices = start_price * np.exp(np.vstack([np.zeros((1, len(symbols))), np.cumsum(rets, axis=0)]))
     frames: list[pl.DataFrame] = []
@@ -1310,7 +1437,11 @@ def synthetic_panel(
             if inputs
             else (None, None)
         )
-    frame = assemble(decisions, symbols, minutes, cfg, premium=premium, funding=funding).with_columns(
+    market = None
+    if stable is not None:  # as the per-symbol premium: grid row j is available at grid point j
+        supply = pl.DataFrame({"event_ns": grid - tf, "pegged_usd": stable, "available_ns": grid})
+        market = {STABLECOINS: supply}
+    frame = assemble(decisions, symbols, minutes, cfg, premium=premium, funding=funding, market=market).with_columns(
         # one synthetic bar per hour by construction: every execution interval is complete
         pl.lit(True).alias("complete"),
         pl.lit(tf // MINUTE_NS).alias("exec_minutes"),
@@ -1325,6 +1456,8 @@ def synthetic_panel(
     if quote_volume is not None:  # another market for the cost model: never the cached result of the old one
         volumes = ",".join(f"{s}={float(quote_volume[s])!r}" for s in symbols)
         tag += f":qv{zlib.crc32(volumes.encode('utf-8')):08x}"
+    if spec.market_inputs:  # another panel (one more column): never the cached result of the one without
+        tag += ":market"
     files = [(tag + (":inputs" if inputs else ""), seed)]
     return Panel(frame, settlements(funding, None), files, cfg, evaluate_from_ns=base.evaluate_from_ns)
 

@@ -229,7 +229,9 @@ def test_the_combined_configuration_turns_every_adopted_arm_on() -> None:
 
 # ---- settings and digest
 
-PINNED = "7361c0a651aadc2f7687fa7847f806f196277a984cc1ac6893856b0d024c71e3"
+# moved from 7361c0a6... by powerplan P4b-2: the stable_beta plant shape joined TILT_SHAPES / INPUT_SHAPES /
+# PLANT_WARMUP / PLANT_ORDER, which `plant_constants` hashes (E7 is not registered: SPEC is None)
+PINNED = "7295d92c24301e2ee0ddc2fc3723363145c28c3a511e8f103a3dd9331bd1f8c8"
 
 
 def test_the_settings_digest_of_the_example_is_pinned() -> None:

@@ -311,10 +311,12 @@ def test_the_shapes_are_the_two_old_alphas_and_four_new_ones_with_their_windows(
         "xs_short_reversal",
         "funding_tilt",
         "premium_tilt",
+        "stable_beta",  # powerplan P4b-2 (tests/validator/test_market_harness.py)
     }
     assert set(TILT_SHAPES) == set(SHAPES) - {"slow_reversion"}  # every other shape is a cross-sectional tilt
-    assert set(INPUT_SHAPES) == {"funding_tilt", "premium_tilt"}
+    assert set(INPUT_SHAPES) == {"funding_tilt", "premium_tilt", "stable_beta"}
     assert PLANT_WARMUP == {
+        "stable_beta": 62,
         "slow_reversion": SLOW_BARS,
         "cross": CROSS_VOL_BARS,
         "xs_momentum": XS_MOMENTUM_BARS,
@@ -451,9 +453,12 @@ def test_a_tilt_reads_only_the_bars_before_it() -> None:
     k = 150
     later = null.copy()
     later[k:] = np.random.default_rng(1).standard_normal(later[k:].shape) * 0.05
-    moved = PlantInputs(inputs.premium.copy(), inputs.funding.copy())
+    assert inputs.stable is not None
+    moved = PlantInputs(inputs.premium.copy(), inputs.funding.copy(), inputs.stable.copy())
+    assert moved.stable is not None
     moved.premium[k:] += 0.01 * np.arange(moved.premium.shape[1])
     moved.funding[k:] -= 0.01 * np.arange(moved.funding.shape[1])
+    moved.stable[k:] *= np.exp(np.arange(1, moved.stable.shape[0] - k + 1, dtype=np.float64) * -0.01)
     for corr in (0.0, 0.5):
         before = plant_tilts(TILT_SHAPES, null, inputs=inputs, plant_corr=corr)
         after = plant_tilts(TILT_SHAPES, later, inputs=moved, plant_corr=corr)
@@ -468,7 +473,8 @@ def test_the_tilts_follow_their_families_direction() -> None:
     rets = np.zeros((30, 3))
     rets[:, 0], rets[:, 2] = 0.01, -0.01
     level = np.tile(np.array([0.3, 0.2, 0.1]), (31, 1))
-    tilts = plant_tilts(TILT_SHAPES, rets, inputs=PlantInputs(premium=level, funding=-level))
+    supply = np.full(31, 1.0e11)  # stable_beta's own direction: test_market_harness.py
+    tilts = plant_tilts(TILT_SHAPES, rets, inputs=PlantInputs(premium=level, funding=-level, stable=supply))
     assert tilts["xs_momentum"][-1].tolist() == [0.5, 0.0, -0.5]
     assert tilts["xs_short_reversal"][-1].tolist() == [-0.5, 0.0, 0.5]
     assert tilts["premium_tilt"][-1].tolist() == [-0.5, 0.0, 0.5]

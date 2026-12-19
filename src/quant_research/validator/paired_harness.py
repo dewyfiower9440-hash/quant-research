@@ -69,6 +69,7 @@ from quant_research.strategy.spec import StrategySpec, parse_spec
 from quant_research.validator.funnel_power import in_sample_sr_of, oracle_tail, rule_candidates
 from quant_research.validator.null_pipeline import (
     DAY_NS,
+    MARKET_SHAPES,
     NullKind,
     Plant,
     SyntheticSpec,
@@ -247,6 +248,7 @@ class Harness:
         shapes: Mapping[str, tuple[int, int]] = REGISTERED_SHAPES,
         holdout_days: int = HOLDOUT_DAYS,
         ledger_tag: str = "paired-harness",
+        market_inputs: bool = False,
     ) -> None:
         self.base = inputs.base
         self.table = inputs.table
@@ -261,14 +263,19 @@ class Harness:
         self.holdout_days = holdout_days
         self.work = work
         self.ledger_tag = ledger_tag
+        # powerplan P4b-2: every market of the harness carries the market-level supply (`SyntheticSpec.market_inputs`),
+        # null markets too, so a family that reads it runs on all of them; off = the markets of before
+        self.market_inputs = market_inputs
         self._n = 0
 
     def spec(
         self, alpha: str, strength: float, days: int, *, plants: tuple[Plant, ...] = (), plant_corr: float = 0.0
     ) -> SyntheticSpec:
         """The market recipe: today's single alpha, or (powerplan P5c, E7) the `plants` with `plant_corr` in place
-        of it (`alpha` "none" or a strength of 0; SyntheticSpec refuses both together)."""
+        of it (`alpha` "none" or a strength of 0; SyntheticSpec refuses both together). The market-level supply is
+        in the market when the harness has `market_inputs` or a plant reads it (`MARKET_SHAPES`)."""
         kind = alpha if strength else "none"
+        market = self.market_inputs or any(p.shape in MARKET_SHAPES for p in plants)
         return SyntheticSpec(
             alpha=parse_alpha(kind),
             strength=strength,
@@ -278,6 +285,7 @@ class Harness:
             prefix_stable=True,
             plants=plants,
             plant_corr=plant_corr,
+            market_inputs=market,
         )
 
     def _split(self, panel: Panel, sel_days: int) -> tuple[Panel, Panel]:
@@ -358,6 +366,13 @@ class Harness:
             raise ValueError("a planted market has no single-alpha oracle (use the plants' oracles)")
         alpha = parse_alpha(m.alpha)
         return np.concatenate([oracle_tail(alpha, m.closes[w], conf) for w, (_sel, conf) in self.shapes.items()])
+
+    def long_closes(
+        self, alpha: str, strength: float, seed: int, *, plants: tuple[Plant, ...] = (), plant_corr: float = 0.0
+    ) -> F64:
+        """The close matrix of the long market `holdout(alpha, strength, seed, plants=...)` is cut from (warm-up and
+        holdout days), for a plant's oracle on the synthetic holdout (powerplan P4b-2)."""
+        return hourly_closes(self._long(alpha, strength, seed, None, plants=plants, plant_corr=plant_corr))[2]
 
     def oracle_holdout(self, alpha: str, strength: float, seed: int) -> F64:
         """The oracle's daily pnl on the synthetic holdout `holdout(alpha, strength, seed)` is cut from."""

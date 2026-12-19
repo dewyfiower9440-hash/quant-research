@@ -637,6 +637,31 @@ def test_run_arm_refuses_an_arm_whose_new_fields_do_not_fit_the_family_before_ru
     assert all(ph.arm_family_problem(arm, "ridge") is None for arm in ridge_cases)
 
 
+def test_a_market_inputs_harness_runs_a_stable_beta_batch(tmp_path: Path) -> None:
+    """powerplan P4b-2: a harness with `market_inputs` gives every panel (both splits, the spans, the holdout) the
+    supply column, a stable_beta plant switches it on by itself, and a default arm runs the stable_beta cell on it."""
+    plain = _harness(tmp_path / "p")
+    plants = (Plant("stable_beta", 0.004),)
+    assert not plain.spec("none", 0.0, 10).market_inputs
+    assert plain.spec("none", 0.0, 10, plants=plants).market_inputs  # the plant asks for it
+    h = Harness(_inputs(), tmp_path / "w", shapes=SMALL_SHAPES, holdout_days=SMALL_HOLDOUT, market_inputs=True)
+    assert h.spec("none", 0.0, 10).market_inputs
+    seed = 4343
+    null = h.markets("none", 0.0, seed)
+    planted = h.markets("none", 0.0, seed, plants=plants)
+    for m in (null, planted):
+        for w in SMALL_SHAPES:
+            for panel in (*m.panels[w], m.spans[w]):
+                assert panel.frame["stable_usd"].null_count() == 0
+                assert all(tag.endswith(":market:inputs") for tag in _tags(panel))
+    assert "stable_usd" in h.holdout("none", 0.0, seed + 7, plants=plants).frame.columns
+    assert ph.arm_family_problem(ARM_C, "stable_beta") is None
+    read = run_arm(h, planted, "stable_beta", ARM_C, seed + 3)
+    assert read.cause not in ("data_missing", "error", "infeasible"), read.cause
+    assert read.summary.get("s1_scored", 0) != 0
+    assert (read.plants, read.plant_corr) == (plants, 0.0)
+
+
 def test_judge_at_reads_the_named_flags_only() -> None:
     flags = {"r0": False, "r1": True, "r2": True}
     assert judge_at(flags, ("r1",)) is True
