@@ -826,3 +826,34 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 등록 문서에는 도구 출력 전체와 그 커밋 sha를 붙인다.
 - **방향 전환 신호(캠페인 틱).** 틱 끝에 `{"direction": ...}` 한 줄이 나온다. `review` = 마지막 R0 후보 뒤에 정보원 3개가 연속으로 닫혔다: 캠페인은 계속 돈다. 사람이 그 주 안에 보고서의 "방향 전환" 절과 주간 복기를 읽고 계속 / 공간 변경 / 종료를 정해 `docs/decisions.md`에 적는다. `stop` = 다음 배치가 N 상한을 넘는다(러너도 멈춘다). `interim_report` = R0 후보 없이 사용률이 50 %(`INTERIM_SHARE`, ADR-072 4(c))에 닿았다: 중간 보고만 쓴다. `no_source_set` = 그 공간의 정보원 집합이 코드에 없다(v6 등록 전 `V6_SOURCES`를 채워야 한다). R0 후보가 있는 동안에는 틱 출력과 방향 절에 정보원 이름이 나오지 않는다(ADR-082 정보 차단).
 - **주간 복기.** `tools/brain_weekly_report.py`에 `--research-db <research.db>`를 주면 정보원 닫힘 절이 붙는다(읽기만, `mode=ro`, 같은 정보 차단). 없으면 사용률, 원인 대조, 시험 불완전 계열 목록만 낸다. 시험 불완전 계열 목록은 코드 상수라 후보가 있어도 나온다.
+
+## 33. ⑤ 스테이블코인 정보원 측정 절차의 뼈대 (등록 전) (2026-12-19, ADR-084 구현 메모: 시장 수준 열 장치와 ⑤ 계열, task `powerplan` P4b-2)
+- **아직 등록되지 않았다.** `validator/source5_recovery.py`의 `SPEC`이 None이고, `tools/measure_source5.py`의 `REGISTRATION_SHA256`·`SETUP_SHA256`·`HARNESS_SETUP_SHA256`이 None이다.
+  - `SPEC`이 None인 동안은 시험을 포함해 모든 호출이 exit 3이다.
+  - 사용자가 `SPEC` 커밋을 승인하기 전에는 아래 어느 것도 `qr-data`에서 돌리지 않는다.
+  - 측정 순서는 E1 → E3 → E2 → E7 → ⑤다. `SPEC`의 깔때기 팔과 1단 규칙은 E1·E2 채택 뒤에 정한다.
+- 순서(한 번에 하나, §31 E7과 같은 틀):
+  1. `SPEC`을 채우는 커밋. 이 커밋은 `HARNESS_SETUP_SHA256`도 채운다(하네스 setup `run/funnel-power-m4v21.setup.json`의 sha, `paired_harness.SETUP_NAME`). 4의 등록용 setup이 이 상수를 요구하기 때문이다(`measure_source5.harness_problems`). `REGISTRATION_SHA256`·`SETUP_SHA256`은 비워 둔다. 시험은 이 상수들을 보지 않는다.
+  2. 시험 setup: `uv run python tools/measure_source5.py setup --trial --draws N --iters N --zero-draws N`. 세 값 모두 필수이고 씨앗은 9다.
+  3. 실행 시간 시험: `uv run python tools/measure_source5.py signal --condition z4 --trial`(20행에서 멈춤). 출력은 키와 초만 읽는다.
+  4. 등록용 setup: `uv run python tools/measure_source5.py setup --draws N --iters N --zero-draws N`. 결과는 `qr-data/run/source5-recovery.setup.json`에 쓰고 덮어쓰지 않는다.
+  5. 등록 커밋: 등록 문서를 쓰고, `REGISTRATION_DOC`의 경로, `REGISTRATION_SHA256`(등록 문서의 sha), `SETUP_SHA256`(4의 파일의 sha)을 채운다.
+     - 이 커밋은 등록 문서와 이 상수들만 바꾼다. `SPEC`이나 digest에 들어가는 것(심기·하네스 상수 등)을 바꾸면 6에서 `read_strengths`가 "다른 사양의 적합"이라며 exit 3을 낸다.
+     - 4의 파일은 덮어쓸 수 없다. 그래서 그 경우에는 손으로 지우고 다시 적합해야 한다.
+     - 이 커밋이 등록 문서를 마지막으로 고친 커밋이어야 한다.
+     - 그 커밋에서 고정 작업 트리를 만들고 `--check-only`를 돌린다.
+  6. 측정:
+     ```
+     uv run python tools/measure_source5.py signal --condition z4
+     uv run python tools/measure_source5.py signal --condition z6
+     uv run python tools/measure_source5.py null --kind neutral
+     uv run python tools/measure_source5.py null --kind bootstrap
+     ```
+     z4·z6·neutral은 씨앗 79, bootstrap은 80이다.
+  7. `uv run python tools/measure_source5.py --report`. 등록 키 집합이 모두 있을 때만 판정한다. 판정은 (a)(b)(c)와 두 귀무 관문이고, 모두 충족해야 ⑤를 센다. 결과는 result-verifier가 원 행에서 다시 센다.
+- 공통 규칙:
+  - 끊기면 같은 명령을 다시 부른다. 끝난 키는 건너뛴다. `--limit`, `--max-hours`로 나눠 돌려도 된다.
+  - 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다.
+  - **정보 차단:** `--report` 전에는 행의 후보·판정 필드를 읽지 않는다.
+- 쓰는 것: `qr-data/run/source5-recovery/`(시험은 `-trial`). 종료 코드는 0 끝, 3 거부, 2 인자 오류다.
+- ⑤가 하한을 넘으면 v6 등록이 `V6_SOURCES`를 채우고, 등록 전 점검(§32)의 C1이 실데이터 커버리지를 잰다. 실데이터 lake의 `ALL` 파일과 그 기간은 미확인이다.

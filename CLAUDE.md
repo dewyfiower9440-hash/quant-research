@@ -211,6 +211,15 @@ Stack: Python (uv)
   hidden while an R0 candidate exists); `search/preregistration.py` + `tools/preregistration_check.py
   --registration <json>` (ADR-084 C1..C7 plus A2 / A3 checks; read only, cache shards only, exit 0 all pass / 3 any
   hold or fail; example `docs/examples/preregistration.example.json`); `tools/brain_weekly_report.py --research-db`
+- Market-level columns, source 5 family, its harness signal and tool (powerplan P4b-2, 2026-12-19; "ADR-084 구현 메모:
+  시장 수준 열 장치와 ⑤ 계열" in `docs/decisions.md`, runbook frame `docs/operations.md` §33; NOT registered, nothing
+  measured, no real data read): `backtest/panel.py` `MARKET_DATASETS` (DefiLlama `ALL` -> `stable_usd`, one as-of join
+  without a symbol key, registered lag so day D shows from D+3 00:00, gaps older than a day null, read from 7 days
+  before the first bar); ops `xs_mean` / `beta`; family `stable_beta@1d/v5` (outside `ALL_FAMILIES`, grid k 7/30,
+  z 55, beta 30/60, smoothing 0/3); harness `SyntheticSpec.market_inputs` (rng `[seed, 2]`, regimes 20..60 days, off =
+  old markets byte for byte) and plant shape `stable_beta`; `validator/source5_recovery.py` (`SPEC = None`) +
+  `tools/measure_source5.py` (seeds 79 / 80, judgments (a) >= 0.12 of the oracle, (b) Wilson low > 0.01, (c) oracle
+  >= 0.30, null gates 3 / 888 and 1)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

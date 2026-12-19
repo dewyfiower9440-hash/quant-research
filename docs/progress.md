@@ -1339,3 +1339,28 @@
 - **리뷰.** `code-reviewer` fix first(should-fix 2: C3가 `cross_span="evaluation"`을 무시, A3가 캠페인 ridge 설정을 대조하지 않음; low 3) → 고침(N 상한 지적 1건은 리뷰어가 철회: `pooled_n`에 +2가 이미 있음) → 재리뷰 fix first(새 회귀: 닫힌 시각 질의가 교차 fold `:x`를 버림) → 고침(실패 먼저 확인) → ship. 문서 리뷰 ship(문구 3건 반영: 등록 점검 출력 범위, 주간 복기 출력, 종료 코드 1).
 - **검증.** `code-p4b` 게이트: 리뷰 수정 전 내용 exit 0(수 미기록), 최종 내용 2,995 passed(커버리지 95.59 %).
 - **병합.** main ff `d3a055c`, main 트리 게이트 2,995 passed(95.59 %), CI run 50428857347 success. 계획 닫음.
+
+## powerplan P4b-2 (2026-12-19): 코드 묶음 B2 — 시장 수준 열 장치, ⑤ 계열, 하네스 시장 신호, ⑤ 측정 도구 (계획 `docs/plans/2026-12-19-powerplan-p4b2.md`)
+- **사용자 결정(2026-12-19).**
+  - 결함 유형 코드는 따로 P4b-3으로 한다.
+  - 개정 1: ⑤ 격자를 "z 60, 베타 30/60 (권장)"으로 정했다. 처음 계획의 z 90·베타 60/90은 v5 워밍업 한도 때문에 S0에서 전부 거부됐다. 실데이터를 보기 전의 결정이다. z는 55로 맞췄다(k 30 + 60 = 90이 경계에 걸림).
+  - 개정 1에서 `strategy/spec.py`를 범위에 넣었다.
+  - 구현 중 코디네이터 결정: 평활 축을 {0, 3}으로 줄였다(`low_vol`의 6·12가 워밍업 한도를 넘음). 승인된 계획의 "격자의 모든 점이 S0 통과"를 지키기 위해서다.
+- **범위.** 코드, 테스트, 문서만이다. `qr-data`를 읽지도 쓰지도 않았고, 등록·측정은 없다. `validator/process.py`·`verdict.py`·`store.py`, `campaign_runner.py`, `brain/`, 씨앗 목록은 바뀌지 않았다.
+- **코드.**
+  - `backtest/panel.py`: `MARKET_DATASETS`, `_join_market`, 7일 앞선 달부터 읽기.
+  - `backtest/panel_store.py`: 같은 달 목록을 쓴다.
+  - `search/pipeline.py`: `stablecoin_supply`.
+  - `strategy/`: `xs_mean`, `beta`, `stable_beta@1d/v5`.
+  - `validator/null_pipeline.py`: `market_inputs`, 모양 `stable_beta`.
+  - `validator/paired_harness.py`: `Harness(market_inputs=)`, `long_closes`.
+  - 새 파일: `validator/source5_recovery.py`, `tools/measure_source5.py`.
+  - 기록: decisions.md "ADR-084 구현 메모: 시장 수준 열 장치와 ⑤ 계열", operations.md §33.
+- **고정값.** E7의 심기 상수 digest 테스트 고정값을 갱신했다. 이 digest는 등록 전 값이다. 기존 spec 해시, v5 키 87개, 시장 입력 없는 하네스 시장, 시장 데이터셋 없는 패널 키(source hash 고정)는 그대로다.
+- **리뷰.**
+  - 2~3단계 `code-reviewer`: ship, 낮은 심각도 2건을 반영했다(7일 앞선 달부터 읽기, 테스트 보강).
+  - 4~5단계 `code-reviewer`: ship, 결함 0건.
+    - 독립으로 재계산한 것: 오라클 정렬 `stable[2:]`(이동 2에서만 0행 차이), 시장 입력 없는 하네스 고정값(main 소스로 재현), E7 고정값이 `stable_beta` 때문에만 움직였음, 판정 문턱.
+    - 미확인 1건: 패널 키 고정값 `KEY_BEFORE`를 main에서 재현하지 못했다. 대신 `read_months`가 시장 데이터셋이 아니면 예전 식과 같다는 것을 코드로 확인했다.
+- **실패 먼저.** 측정 모듈 `source5_recovery.py`는 테스트보다 먼저 써서 실패 먼저 기록이 없다. 리뷰 수정 2(음수 베타·한쪽 null 베타)는 기존 코드에서 바로 통과했다. 이 테스트들은 이미 맞는 동작을 고정한다.
+- **검증.** `code-p4b2` 게이트: 3,071 passed, 커버리지 95.61 %.
