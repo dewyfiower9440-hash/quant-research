@@ -26,6 +26,7 @@ COLUMNS = (
     "toptrader_ls",
     "taker_ls",
     "spot_close",
+    "stable_usd",
 )
 
 
@@ -54,6 +55,7 @@ def panel(values: dict[str, list[float]], *, members: dict[str, list[bool]] | No
                     "toptrader_ls": 1 + c / 1000,
                     "taker_ls": 1 - c / 2000,
                     "spot_close": c * 0.999,
+                    "stable_usd": 1.0e9 + 1.0e6 * math.sin(t),  # P4b-2: a market column, one value per decision
                 }
             )
     return order(pl.DataFrame(rows))

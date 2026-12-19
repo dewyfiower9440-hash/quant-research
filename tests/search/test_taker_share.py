@@ -29,6 +29,7 @@ from quant_research.strategy.spec import Node
 from quant_research.strategy.templates import ALL_FAMILIES
 
 NEW = "taker_share@1d/v5"
+STABLE_BETA = "stable_beta@1d/v5"  # P4b-2, registered after this family
 DAY = PanelConfig(86_400 * 10**9)
 # computed on main 662af33 before the family existed (scratch script, t5fix1 step 4a)
 EXISTING_DIGEST = "f27d7fbf74ddc44b17fccd8f82b0be06dcf5ca69ef1947e8c34e967a1ce97a7d"
@@ -51,7 +52,7 @@ def existing_digest() -> str:
     lines: list[str] = []
     for registry in (SPACES_V5, DIRECTIONAL_SPACES):
         for name in sorted(registry):
-            if name == NEW:
+            if name in (NEW, STABLE_BETA):
                 continue
             for c in generate(registry[name], seed=7, count=3):
                 lines.append(f"{name} {'-' if c.spec is None else spec_hash(c.spec)}")
@@ -60,7 +61,9 @@ def existing_digest() -> str:
 
 def test_the_existing_v5_and_directional_spaces_draw_the_same_specs_as_before() -> None:
     assert existing_digest() == EXISTING_DIGEST
-    assert len(SPACES_V5) == 86 + 1 and NEW in SPACES_V5  # one new space, nothing else
+    # one new space here, and P4b-2 adds `stable_beta@1d/v5`; the 87 keys from before stay as they were
+    assert len(SPACES_V5) == 86 + 1 + 1 and NEW in SPACES_V5 and STABLE_BETA in SPACES_V5
+    assert len(set(SPACES_V5) - {STABLE_BETA}) == 87
     assert len(DIRECTIONAL_SPACES) == 60 and not any(n.startswith("taker_share") for n in DIRECTIONAL_SPACES)
 
 

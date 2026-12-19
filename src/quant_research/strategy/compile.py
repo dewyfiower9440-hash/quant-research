@@ -131,6 +131,17 @@ def evaluate(frame: pl.DataFrame, arg: Arg) -> pl.Series:
             expr = a.rolling_max(w, min_samples=w).over(over)
         case "rolling_min":
             expr = a.rolling_min(w, min_samples=w).over(over)
+        case "beta":
+            # P4b-2: cov / var over the same w bars (both values present on each), current bar included
+            both = a.is_not_null() & a.is_not_nan() & b.is_not_null() & b.is_not_nan()
+            x, m = pl.when(both).then(a), pl.when(both).then(b)
+            var = m.rolling_var(w, min_samples=w).over(over)
+            cov = pl.rolling_cov(x, m, window_size=w, min_samples=w).over(over)
+            expr = pl.when(var > 0).then(cov / var)
+        case "xs_mean":
+            # P4b-2: the members' equal-weight mean at the decision, the same value on every row of it
+            member = pl.col("member") & a.is_not_null() & a.is_not_nan()
+            expr = pl.when(member).then(a).mean().over("decision_ns")
         case "rank_xs" | "demean_xs" | "zscore_xs":
             return _cross_section(work, arg.op)
         case "expanding_quantile":

@@ -477,6 +477,45 @@ def _taker_share_space() -> Space:
 
 
 SPACES_V5[f"taker_share@1d{SPACE_V5_SUFFIX}"] = _taker_share_space()
+
+# P4b-2 (ADR-084 decision 3, plan amendment 1, user decision 2026-12-19 before any real data): the grid of the
+# stablecoin family. delta k + z window and the beta window must stay below the 90-day warm-up of v5 1d (S0 refuses
+# a need >= 90 and nested windows add up: 30 + 55 = 85, 1 + 60 = 61)
+STABLE_BETA_DELTAS = (7, 30)
+STABLE_BETA_Z_WINDOW = 55
+STABLE_BETA_WINDOWS = (30, 60)
+STABLE_BETA_SMOOTH = (0, 3)  # low_vol's 6 / 12 would push 30 + 55 past the cap (coordinator decision 2026-12-19)
+
+
+def _two_point_axis(name: str, values: tuple[int, int]) -> IntAxis:
+    lo, hi = values
+    return IntAxis(name, lo, hi, hi - lo)
+
+
+def _stable_beta_space() -> Space:
+    """`stable_beta` on the v5 1d structure and quantile axis of its sibling `low_vol` (same sides, universes,
+    sizings, time stops, rebalance and band); only the signal axes are its own. Registered in v5 only and outside
+    `templates.ALL_FAMILIES`, like `taker_share`: no campaign group gains a cell, the v6 registration places it."""
+    sibling = SPACES_V5[f"low_vol@1d{SPACE_V5_SUFFIX}"]
+    quantile = next(a for a in sibling.params if a.name == "quantile")
+    # the smoothing EMA adds its span to the signal's chain: 30 + 55 + 3 = 88 < 90, so every point passes S0
+    struct = tuple(ChoiceAxis(a.name, STABLE_BETA_SMOOTH) if a.name == "smooth" else a for a in sibling.struct)
+    return Space(
+        f"stable_beta@1d{SPACE_V5_SUFFIX}",
+        (
+            _two_point_axis("delta", STABLE_BETA_DELTAS),
+            IntAxis("z_window", STABLE_BETA_Z_WINDOW, STABLE_BETA_Z_WINDOW, 1),
+            _two_point_axis("beta_window", STABLE_BETA_WINDOWS),
+            quantile,
+        ),
+        struct,
+        template="stable_beta",
+        timeframe="1d",
+        warmup_bars=sibling.warmup_bars,
+    )
+
+
+SPACES_V5[f"stable_beta@1d{SPACE_V5_SUFFIX}"] = _stable_beta_space()
 DIRECTIONAL_SPACES: dict[str, Space] = {
     s.family: s
     for s in (

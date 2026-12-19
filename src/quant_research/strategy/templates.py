@@ -106,6 +106,7 @@ REQUIRED_DATA: dict[str, tuple[str, ...]] = {
     "taker_flow": ("klines", "taker_ratio"),
     "spot_basis": ("klines", "spot"),
     "taker_share": ("klines", "taker_buy_share"),  # t5fix1: the klines column, checked by the input rule
+    "stable_beta": ("klines", "stablecoin_supply"),  # P4b-2: plus the market-level stablecoin column (DefiLlama)
     "combo": ("klines", "premium", "funding"),  # the union of its constituents
     "ridge": ("klines", "premium", "funding"),
 }
@@ -296,6 +297,8 @@ def build(family: str, params: Params, *, n: int = 10) -> StrategySpec:
         case "spot_basis":  # contract over spot: short the richest futures, long the cheapest (cash-and-carry)
             basis = {"op": "sub", "args": [{"op": "div", "args": [_close(), {"op": "spot_close"}]}, 1.0]}
             return _ranked("spot_basis", {"op": "sma", "args": [basis], "window": int(p["window"])}, p, n)
+        case "stable_beta":  # P4b-2 (ADR-084 decision 3): the stablecoin inflow conditions a beta spread
+            return _stable_beta(p, n)
         case "combo" | "ridge":
             return build_model(family, p, n)
         case _:
@@ -413,6 +416,27 @@ def _ranked(family: str, value: Json, p: dict[str, float], n: int) -> StrategySp
         {"r": {"op": "rank_xs", "args": [value]}},
         "r",
         {"long": {"op": "lt", "args": ["signal", round(1 - q, 10)]}, "short": {"op": "gt", "args": ["signal", q]}},
+        n,
+    )
+
+
+def _stable_beta(p: dict[str, float], n: int) -> StrategySpec:
+    """g = sign(zscore(delta_k(stable_usd), z_window)): the sign of the USD-pegged stablecoin net issuance against
+    its own recent past; b = beta of the bar return to the members' equal-weight return over `beta_window` bars.
+    The direction is fixed before any result (ADR-084 decision 3, "net issuance up -> risk-on"): the signal ranks
+    g x b, so with g > 0 the highest betas are long and the lowest short, with g < 0 the reverse, and with g == 0
+    every member ties at the middle rank (no position; a null g gives no rank at all)."""
+    q = p["quantile"]
+    ret1: Json = {"op": "ret", "args": [_close()], "window": 1}
+    issuance: Json = {"op": "delta", "args": [{"op": "stable_usd"}], "window": int(p["delta"])}
+    return _common(
+        "stable_beta",
+        {
+            "g": {"op": "sign", "args": [{"op": "zscore", "args": [issuance], "window": int(p["z_window"])}]},
+            "b": {"op": "beta", "args": [ret1, {"op": "xs_mean", "args": [ret1]}], "window": int(p["beta_window"])},
+        },
+        {"op": "rank_xs", "args": [{"op": "mul", "args": ["g", "b"]}]},
+        {"long": {"op": "gt", "args": ["signal", q]}, "short": {"op": "lt", "args": ["signal", round(1 - q, 10)]}},
         n,
     )
 

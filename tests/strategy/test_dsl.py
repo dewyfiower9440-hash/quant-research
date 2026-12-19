@@ -145,7 +145,8 @@ def test_s0_venue_fidelity_universe_filter_and_cost_rules(changes: dict[str, obj
 
 NUMERIC_UNARY = sorted(n for n, s in OPS.items() if s.kind in ("arith", "xs", "regime") and s.max_args == 1)
 NUMERIC_BINARY = sorted(n for n, s in OPS.items() if s.kind == "arith" and s.max_args == 2)
-TS = sorted(n for n, s in OPS.items() if s.kind == "ts")
+TS = sorted(n for n, s in OPS.items() if s.kind == "ts" and s.max_args == 1)
+TS_BINARY = sorted(n for n, s in OPS.items() if s.kind == "ts" and s.max_args == 2)  # P4b-2: beta(x, m)
 LEAVES = sorted(n for n, s in OPS.items() if s.kind == "data" and not s.window)
 
 
@@ -168,6 +169,10 @@ def _ts(op: str, a: Tree, window: int) -> Tree:
     return {"op": op, "args": [a], "window": window}
 
 
+def _ts2(op: str, a: Tree, b: Tree, window: int) -> Tree:
+    return {"op": op, "args": [a, b], "window": window}
+
+
 def numeric_trees(max_depth: int) -> st.SearchStrategy[Tree]:
     leaf = st.sampled_from(LEAVES).map(_leaf)
 
@@ -176,6 +181,7 @@ def numeric_trees(max_depth: int) -> st.SearchStrategy[Tree]:
             st.builds(_unary, st.sampled_from(NUMERIC_UNARY), children),
             st.builds(_binary, st.sampled_from(NUMERIC_BINARY), children, children),
             st.builds(_ts, st.sampled_from(TS), children, st.integers(1, MAX_WINDOW)),
+            st.builds(_ts2, st.sampled_from(TS_BINARY), children, children, st.integers(1, MAX_WINDOW)),
         )
 
     return st.recursive(leaf, extend, max_leaves=6).filter(lambda t: _depth(t) <= max_depth)
