@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import runpy
 import shutil
+import sqlite3
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from quant_research.brain.failure_types import ExtraEvidence, classify_batch
 from quant_research.brain.review_report import (
@@ -29,6 +31,8 @@ from quant_research.brain.review_report import (
     recurring,
     write_copy,
 )
+from quant_research.errors import AppError
+from quant_research.search.campaign import CampaignState
 
 
 def iso_week(t: datetime) -> str:
@@ -94,6 +98,123 @@ def cause_label(entry: Mapping[str, object]) -> str:
     return str(entry.get("cause")) if reason is None else f"{entry.get('cause')}({reason})"
 
 
+def _campaign_tool() -> dict[str, Any]:
+    """tools/run_campaign.py's functions: the review computes the direction exactly as a campaign tick does."""
+    return runpy.run_path(str(Path(__file__).with_name("run_campaign.py")))
+
+
+def _states(run: Path) -> dict[str, CampaignState | str]:
+    """Every `campaign-*.json` of the run folder by file stem: its state, or why it cannot be read."""
+    out: dict[str, CampaignState | str] = {}
+    for f in sorted(run.glob("campaign-*.json")):
+        try:
+            out[f.stem] = CampaignState.from_json(json.loads(f.read_text(encoding="utf-8"))["state"])
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            out[f.stem] = type(e).__name__
+    return out
+
+
+def campaign_review(run: Path, research_db: Path | None) -> str:
+    """ADR-084 self-review (decision 1): per campaign `campaign-c*.json`, the usage (N - start N) / (cap - start N),
+    the source closing table of ADR-082 addendum 1 (`run_campaign.direction_tick`, the same information barrier:
+    with an R0 candidate only counts) and the incomplete families of its source set. The closing order needs
+    research.db (opened `mode=ro`); without it only the usage is given."""
+    from quant_research.brain.decisions import budget_usage
+    from quant_research.brain.sources import SOURCES_BY_SPACE
+    from quant_research.search.campaign import Cell
+    from quant_research.search.campaign_runner import PRECHECK_PRIOR, earlier_histories, judged_s3_counts, pooled_n
+    from quant_research.search.preregistration import campaign_config
+    from quant_research.strategy.templates import ALL_FAMILIES
+
+    tool = _campaign_tool()
+    states = _states(run)
+    readable = [s for s in states.values() if isinstance(s, CampaignState)]
+    lines = ["## 캠페인 복기 지표 (ADR-084 자기복기, ADR-082 보강 1)", ""]
+    for stem, state in states.items():
+        if not stem.startswith("campaign-c"):
+            continue
+        lines += [f"### {stem}", ""]
+        if not isinstance(state, CampaignState):
+            lines += [f"- 상태 파일을 읽을 수 없어 생략 ({state})", ""]
+            continue
+        raw_config = state.settings.get("config")
+        try:
+            config = (
+                campaign_config(cast(Mapping[str, object], raw_config)) if isinstance(raw_config, Mapping) else None
+            )
+            prior: dict[str, int] = judged_s3_counts(earlier_histories(readable, state.run_id))
+            if pre := int(tool["precheck_prior"](run)):
+                prior[PRECHECK_PRIOR] = pre
+        except (ValueError, OSError, AppError) as e:  # a refused config, an unreadable pre-check record
+            lines += [f"- 설정 또는 prior를 읽을 수 없어 생략 ({type(e).__name__})", ""]
+            continue
+        if config is None:
+            lines += ["- 설정 없음: 지표 생략", ""]
+            continue
+        start, now = pooled_n([], prior), pooled_n(state.history, prior)
+        if research_db is None:
+            usage = (
+                None
+                if config.n_cap is None or config.n_cap <= start
+                else budget_usage(now, start_n=start, n_cap=config.n_cap)
+            )
+            lines += [
+                f"- 사용률 (N - 시작 N) / (상한 - 시작 N): {'-' if usage is None else f'{usage:.3f}'} "
+                f"(N {now}, 시작 {start}, 상한 {config.n_cap})",
+                "- 정보원 닫힘: --research-db 없이 생략 (닫힌 순서는 research.db의 trial 완료 시각)",
+            ]
+        else:
+            grid_mode = state.settings.get("grid_mode", "cli")
+            saved = cast(Sequence[object], state.settings.get("grid", []))
+            groups = (
+                tool["round_groups"](list(ALL_FAMILIES), config.space_version)
+                if grid_mode == "preregistered"
+                else [[Cell.parse(str(k)) for k in saved]]
+            )
+            conn = sqlite3.connect(f"file:{research_db.as_posix()}?mode=ro", uri=True)
+            try:
+                direction = tool["direction_tick"](
+                    state,
+                    prior,
+                    config,
+                    groups=groups,
+                    recovery=config.harness_recovery,
+                    conn=conn,
+                    n_cap_reached=config.n_cap is not None and now > config.n_cap,
+                )
+            finally:
+                conn.close()
+            lines += [line for line in tool["direction_lines"](direction) if not line.startswith("## ")]
+        sources = SOURCES_BY_SPACE.get(config.space_version)
+        if sources is None:
+            lines += ["", "- 시험 불완전 계열: 이 공간 버전의 정보원 집합이 없다", ""]
+            continue
+        lines += ["", "- 시험 불완전 계열 (코드 상수, ADR-082 보강 2):"]
+        lines += [f"  - {f}: {why}" for f, why in sorted(sources.incomplete.items())]
+        lines += [f"  - {f} (일부만 시험): {why}" for f, why in sorted(sources.partial.items())]
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def cause_comparison(run: Path) -> str:
+    """ADR-084 self-review: the campaigns' data_missing, no_cross and infeasible counts side by side. Only those
+    three causes (the C2 limit of ADR-084 addendum 1): performance causes are never shown here."""
+    from quant_research.search.campaign import recorded_reason
+    from quant_research.search.preregistration import REPORTED_CAUSES
+
+    lines = ["## 직전 캠페인 원인 대조 (data_missing·no_cross·infeasible만)", ""]
+    lines += ["| 캠페인 | " + " | ".join(REPORTED_CAUSES) + " |", "|---|" + "---|" * len(REPORTED_CAUSES)]
+    for stem, state in _states(run).items():
+        if not stem.startswith("campaign-c"):
+            continue
+        if not isinstance(state, CampaignState):
+            lines.append(f"| {stem} | " + " | ".join("-" for _ in REPORTED_CAUSES) + " |")
+            continue
+        counts = Counter("no_cross" if recorded_reason(h) == "no_cross" else str(h.get("cause")) for h in state.history)
+        lines.append(f"| {stem} | " + " | ".join(str(counts.get(c, 0)) for c in REPORTED_CAUSES) + " |")
+    return "\n".join(lines) + "\n"
+
+
 MIN_FREE_BYTES = 50 * 10**9  # c3reg (user decision 2026-12-11): warn below 50 GB free on the backups' drive
 
 
@@ -126,6 +247,8 @@ def main() -> int:
     # c3reg (H7): the weekly task runs under pythonw, which has no console: its output and tracebacks go here
     ap.add_argument("--log-file", type=Path, default=None, help="append stdout and stderr here (pythonw has none)")
     ap.add_argument("--backups", type=Path, default=None, help="H6: show research-*.db backups and the free space")
+    # ADR-084 self-review: the source closing order reads trial finish times (sqlite mode=ro); without it, usage only
+    ap.add_argument("--research-db", type=Path, default=None, help="research.db for the source closing table")
     a = ap.parse_args()
     if a.log_file is not None:
         a.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -197,6 +320,7 @@ def main() -> int:
         measurements=measurements,
         recurring_types=recurring(dict(this_types), last_types),
     )
+    text += "\n" + campaign_review(run, a.research_db) + "\n" + cause_comparison(run)
     if a.backups is not None:
         found = sorted((p.name, p.stat().st_size) for p in a.backups.glob("research-*.db"))
         text += "\n" + backup_section(found, shutil.disk_usage(a.backups).free)

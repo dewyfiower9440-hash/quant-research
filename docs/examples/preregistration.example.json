@@ -1,0 +1,43 @@
+{
+  "registration_id": "example-not-registered",
+  "families": [
+    "trend",
+    "mean_reversion",
+    "momentum",
+    "volatility",
+    "xs_reversal",
+    "low_vol",
+    "liquidity",
+    "breakout",
+    "funding_basis",
+    "funding_carry",
+    "premium_basis",
+    "oi_positioning"
+  ],
+  "timeframes": ["4h", "1d"],
+  "top_ms": [30, 100],
+  "windows": ["w2", "w1"],
+  "campaign": {
+    "space_version": 5,
+    "seed": 0,
+    "n_cap": 1000,
+    "family_budget": 1.5,
+    "harness_recovery": [2, 60],
+    "universe": "v2",
+    "selection_sr": "residual"
+  },
+  "identity_sha256": "7d5ed64d4c046f4371e3d0912da20cf648ea2ecad8cf1098d6f239e35599a2aa",
+  "reserved_seeds": [91, 92],
+  "info_source_digest": "7bdb52fba4cb9df10b7cd05695f263fed06dab62a54f2aa2ba495d409a492f68",
+  "excluded_cells": [],
+  "previous_campaign": "c3",
+  "prefixed": [],
+  "ridge_settings": [],
+  "power": {
+    "cells": null,
+    "n_per_source": null,
+    "pooled_bar": null,
+    "recovery_by_z": null,
+    "null_gate_power": null
+  }
+}
