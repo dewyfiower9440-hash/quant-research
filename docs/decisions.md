@@ -2819,7 +2819,7 @@ ADR-085 결정 3(E7)과 결정 4(씨앗 81~90)를 **등록만 하면 돌릴 수 
 - 첫 봉보다 7일(`MARKET_LEAD_NS`) 앞선 달부터 읽는다. 그래야 월초에 시작하는 워밍업에도 값이 있다. shard 키도 같은 달 목록을 쓴다.
 - 조인은 `_join_market`이다: 심볼 키 없는 backward as-of로, 한 결정의 모든 행에 같은 값이 붙는다. 하루보다 오래된 값은 null이고, 마지막 값을 끌어오지 않는다.
 - `bulk_source`는 시장 데이터셋에 `ALL`을 준다. 그래서 `PanelStore.key`에 그 파일과 lag가 들어간다.
-- 시장 데이터셋이 없는 패널은 열과 키가 전과 같다. 키는 source hash와 polars 버전을 고정해 비교하는 테스트로 확인했다.
+- 시장 데이터셋이 없는 패널은 열과 키가 전과 같다. 키는 같은 실행 안에서 장치를 끈 키(`MARKET_DATASETS = {}`)와 비교한다. Windows에서 잡은 고정 digest는 Linux CI에서 어긋났다: 키는 테스트 parquet의 파일 크기를 해시하는데, 그 크기가 플랫폼마다 달랐을 것으로 본다(CI run 50459404086). 크기 차이와 그 원인(fixture 데이터의 float 비트인지, parquet 인코딩인지)은 미확인이다.
   - 다만 `panel.py`가 바뀌어 source hash가 달라졌으므로, 실제 캐시 shard는 모두 한 번 다시 만들어진다(이전 `panel.py` 변경 때와 같다).
 - `search/pipeline.DATA_COLUMNS["stablecoin_supply"]`를 추가했다. 커버리지는 기존 `missing_inputs` 정의 그대로다.
 

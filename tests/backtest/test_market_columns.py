@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_research.backtest import panel_store as panel_store_module
+from quant_research.backtest import panel as panel_module
 from quant_research.backtest.panel import (
     MARKET_DATASETS,
     PanelConfig,
@@ -107,8 +107,6 @@ def _load(pit: PointInTime, root: Path, datasets: tuple[str, ...]) -> pl.DataFra
 
 # --- a panel without a market dataset is what it was ------------------------------------------------------------
 
-# captured on main ff5bfd8 BEFORE the market-level device existed (source hash and polars version held fixed)
-KEY_BEFORE = "849e39b658a26438776f0039bb47665fe5645cabbc2e4252d53c7d5e772615a1"
 COLUMNS_BEFORE: list[tuple[str, str]] = [
     ("symbol", "String"),
     ("decision_ns", "Int64"),
@@ -140,14 +138,22 @@ def test_the_shard_key_of_a_panel_without_market_data_is_unchanged(
 ) -> None:
     catalog, root = env
     _with_market(root)  # present in the lake, but this panel does not ask for it
-    monkeypatch.setattr(panel_store_module, "_source_hash", lambda: "source")
-    monkeypatch.setattr(pl, "__version__", "polars")
     store = PanelStore(root / "cache")
-    key, files = store.key(
-        PointInTime(catalog), root, "AUSDT", Window(JAN, MAR), CONFIG, rule=RULE, datasets=DEFAULT_DATASETS
-    )
+
+    def key() -> tuple[str, tuple[tuple[str, int], ...]]:
+        return store.key(
+            PointInTime(catalog), root, "AUSDT", Window(JAN, MAR), CONFIG, rule=RULE, datasets=DEFAULT_DATASETS
+        )
+
+    with_device, files = key()
+    # the same key with the device switched off (no market dataset known: the code before P4b-2). A digest pinned
+    # on Windows failed on the Linux CI (run 50459404086): the key hashes the test's parquet file sizes, which differ
+    # by platform, so the comparison is made within one run
+    monkeypatch.setattr(panel_module, "MARKET_DATASETS", {})
+    without_device, files_without = key()
     assert not any("ALL-" in p for p, _s in files)
-    assert key == KEY_BEFORE
+    assert files == files_without
+    assert with_device == without_device
 
 
 def test_the_columns_of_a_panel_without_market_data_are_unchanged(env: tuple[Catalog, Path]) -> None:
