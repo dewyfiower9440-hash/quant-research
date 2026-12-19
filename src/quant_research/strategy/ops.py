@@ -20,6 +20,9 @@ FUNDING = "binance.um.bulk.funding"
 METRICS = "binance.um.bulk.metrics_5m"  # v2.3 step 7: open interest, top-trader and taker long/short ratios
 SPOT = "binance.spot.bulk.klines_1m"  # v2.3 step 7: the spot pair's 1m close (basis = contract / spot - 1)
 TAKER_BUY_QUOTE = "taker_buy_quote_volume"  # t5fix1: the futures klines' taker buy notional (panel column)
+# P4b-2 (ADR-084 decision 3): DefiLlama's daily stablecoin supply, a MARKET dataset (one series for every symbol,
+# `backtest.panel.MARKET_DATASETS`); its USD-pegged total is the panel column `stable_usd`
+STABLECOINS = "defillama.stablecoins_1d"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +56,8 @@ OPS: dict[str, OpSpec] = {
     "toptrader_ls": _data("toptrader_ls", METRICS),  # top traders' long / short position ratio
     "taker_ls": _data("taker_ls", METRICS),  # taker buy / sell volume ratio
     "spot_close": _data("spot_close", SPOT),  # spot close at the contract's price level (multiplier applied)
+    # P4b-2: USD-pegged stablecoin supply (market level; registered lag 2 days after the day: day D from D+3 00:00)
+    "stable_usd": _data("stable_usd", STABLECOINS),
     "atr": OpSpec("data", 0, 0, True, (KLINES,), column="atr"),  # mean true range over `window` bars
     # arithmetic
     "add": OpSpec("arith", 2, 2, False, commutative=True),
@@ -79,10 +84,14 @@ OPS: dict[str, OpSpec] = {
     "lag": OpSpec("ts", 1, 1, True),  # x[window bars ago]
     "rolling_max": OpSpec("ts", 1, 1, True),
     "rolling_min": OpSpec("ts", 1, 1, True),
+    # P4b-2: cov(x, m) / var(m) over the last `window` bars of the same instrument (current bar included)
+    "beta": OpSpec("ts", 2, 2, True),
     # cross-section (members of the point-in-time universe at that decision only)
     "rank_xs": OpSpec("xs", 1, 1, False),  # percentile in [0, 1]
     "demean_xs": OpSpec("xs", 1, 1, False),
     "zscore_xs": OpSpec("xs", 1, 1, False),
+    # P4b-2: the members' equal-weight mean at the decision, on every row of it (a market series)
+    "xs_mean": OpSpec("xs", 1, 1, False),
     # regime: quantile of the value within its own past (expanding window, §7)
     "expanding_quantile": OpSpec("regime", 1, 1, False),
     # ADR-055: the same quantile of the REFERENCE asset's value (BTCUSDT), on every symbol's rows (a market regime)

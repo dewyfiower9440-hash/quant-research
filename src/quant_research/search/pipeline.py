@@ -42,7 +42,7 @@ from quant_research.search.s1 import S1Config
 from quant_research.search.s1_stage import S1Scored, reuse_s1, run_s1
 from quant_research.search.s2_stage import S2Scored, run_s2, s2_engine_config
 from quant_research.strategy.canonical import spec_hash
-from quant_research.strategy.ops import KLINES, METRICS, SPOT, TAKER_BUY_QUOTE
+from quant_research.strategy.ops import KLINES, METRICS, SPOT, STABLECOINS, TAKER_BUY_QUOTE
 from quant_research.strategy.space import Point, build_point, space_of
 from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
 from quant_research.strategy.templates import REQUIRED_DATA
@@ -161,6 +161,8 @@ DATA_COLUMNS: dict[str, tuple[str, str]] = {
     "taker_ratio": ("taker_ls", METRICS),
     "spot": ("spot_close", SPOT),
     "taker_buy_share": (TAKER_BUY_QUOTE, KLINES),  # t5fix1: a klines column, so no extra dataset is read
+    # P4b-2 (ADR-084 decision 3): a market-level column, the same value on every member row of a decision
+    "stablecoin_supply": ("stable_usd", STABLECOINS),
 }
 
 

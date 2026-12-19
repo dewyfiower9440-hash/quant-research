@@ -12,7 +12,7 @@ Funding settlements are returned separately: they are cash flows, not informatio
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,10 +23,27 @@ import polars as pl
 from quant_research.catalog.universe_load import PIT_RULE_V1, split_multiplier
 from quant_research.data.access import PointInTime
 from quant_research.data.lake import bulk_files, load_bulk
-from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT, TAKER_BUY_QUOTE
+from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT, STABLECOINS, TAKER_BUY_QUOTE
 
 MINUTE_NS = 60 * 10**9
 DAY_NS = 86_400 * 10**9
+
+
+@dataclass(frozen=True, slots=True)
+class MarketSource:
+    """A market-level dataset (P4b-2, ADR-084 decision 3): one series for the whole market, stored under one lake
+    symbol, attached to every row of a decision by the decision time alone. A row older than `max_age_ns` at a
+    decision is a gap (null), not a stale value."""
+
+    lake_symbol: str
+    columns: tuple[tuple[str, str], ...]  # (lake column, panel column)
+    max_age_ns: int
+
+
+MARKET_DATASETS: dict[str, MarketSource] = {
+    # DefiLlama's all-chain total (`tools/fetch_external.py` writes it as `ALL`); the USD-pegged supply only
+    STABLECOINS: MarketSource("ALL", (("pegged_usd", "stable_usd"),), DAY_NS),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,10 +133,12 @@ def assemble(
     metrics: pl.DataFrame | None = None,
     spot: pl.DataFrame | None = None,
     spot_multiplier: float = 1.0,
+    market: Mapping[str, pl.DataFrame] | None = None,
 ) -> pl.DataFrame:
     """Pure assembly from 1m frames that already carry `available_ns` (PointInTime.rows_visible). `metrics` /
     `spot` (v2.3 step 7) add their columns only when given (an empty frame: asked for but no rows -> null columns),
-    so the panels of families that do not read them stay as they were."""
+    so the panels of families that do not read them stay as they were. `market` (P4b-2): the visible rows of each
+    market dataset asked for (`MARKET_DATASETS`), keyed by dataset id, under the same rule."""
     tf = config.timeframe_ns
     grid = pl.DataFrame({"symbol": list(symbols)}).join(decisions.to_frame(), how="cross")
     feature = bars(klines, tf).rename({"start_ns": "bar_start_ns"})
@@ -139,6 +158,7 @@ def assemble(
         out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias("funding_rate"))
     out = _join_metrics(out, metrics)
     out = _join_spot(out, spot, tf, spot_multiplier)
+    out = _join_market(out, market)
     # execution interval [d + latency, next d + latency) as 1m aggregates
     offset = (config.decision_delay_ns + config.latency_ns) % tf
     ex = bars(klines.drop("available_ns", strict=False), tf, offset_ns=offset, prefix="exec_")
@@ -214,6 +234,39 @@ def _join_spot(out: pl.DataFrame, spot: pl.DataFrame | None, tf: int, multiplier
     return _asof(out, b, "spot_available_ns").drop("spot_available_ns")
 
 
+def _join_market(out: pl.DataFrame, market: Mapping[str, pl.DataFrame] | None) -> pl.DataFrame:
+    """The newest row of each market dataset available at the decision (backward as-of on `available_ns` WITHOUT
+    a symbol key: every row of a decision gets the same value), null once that row is older than the source's
+    `max_age_ns` (a gap in the series)."""
+    if market is None:
+        return out
+    if unknown := sorted(set(market) - set(MARKET_DATASETS)):
+        raise ValueError(f"{unknown[0]} is not a market dataset ({', '.join(MARKET_DATASETS)})")
+    for dataset_id, source in MARKET_DATASETS.items():
+        if dataset_id not in market:
+            continue
+        rows = market[dataset_id]
+        if not rows.height:
+            out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias(panel) for _lake, panel in source.columns)
+            continue
+        right = rows.select(
+            *(pl.col(lake).cast(pl.Float64).alias(panel) for lake, panel in source.columns),
+            pl.col("available_ns").cast(pl.Int64).alias("_market_available_ns"),
+        ).sort("_market_available_ns")
+        out = (
+            out.sort("decision_ns")
+            .join_asof(
+                right,
+                left_on="decision_ns",
+                right_on="_market_available_ns",
+                strategy="backward",
+                tolerance=source.max_age_ns,
+            )
+            .drop("_market_available_ns")
+        )
+    return out
+
+
 def select_top_liquidity(frame: pl.DataFrame, n: int, *, window_days: int = 30) -> pl.DataFrame:
     """Daily point-in-time selection: at the first decision of each UTC day, the n members with the largest
     quote volume over the previous `window_days` days of AVAILABLE bars; held for that day."""
@@ -277,7 +330,10 @@ def select_top_liquidity(frame: pl.DataFrame, n: int, *, window_days: int = 30) 
 def bulk_source(symbol: str, dataset_id: str) -> tuple[str, float]:
     """(lake symbol, price multiplier) a contract's rows of `dataset_id` are stored under: the spot pair has its own
     name (1000SHIBUSDT -> SHIBUSDT, x 1000), every futures dataset the contract's. One mapping for the loader and
-    the shard key (review v2.3 step 7). Known limit: a spot pair that keeps the prefix (1000SATS) is not found."""
+    the shard key (review v2.3 step 7). Known limit: a spot pair that keeps the prefix (1000SATS) is not found.
+    A market dataset (P4b-2) is stored under its one lake symbol (`ALL`) whatever the contract."""
+    if dataset_id in MARKET_DATASETS:
+        return MARKET_DATASETS[dataset_id].lake_symbol, 1.0
     if dataset_id != SPOT:
         return symbol, 1.0
     base, multiplier = split_multiplier(symbol.removesuffix("USDT"))
@@ -292,6 +348,18 @@ def months_between(start_ns: int, end_ns: int) -> list[str]:
         out.append(day.strftime("%Y-%m"))
         day = day.replace(year=day.year + (day.month == 12), month=day.month % 12 + 1)
     return out
+
+
+# P4b-2 review: a market row is visible days after its event (DefiLlama: a one-day interval and a two-day lag, D+3),
+# so the first decisions of a window read rows of the month before it; a week covers that lag and `max_age_ns`
+MARKET_LEAD_NS = 7 * DAY_NS
+
+
+def read_months(dataset_id: str, first_ns: int, end_ns: int) -> list[str]:
+    """The lake months a panel from `first_ns` reads of `dataset_id` (`months_between(first_ns, end_ns)`); a market
+    dataset starts MARKET_LEAD_NS earlier. The loader and the shard key list the same files through it."""
+    start = first_ns - MARKET_LEAD_NS if dataset_id in MARKET_DATASETS else first_ns
+    return months_between(start, end_ns)
 
 
 def load_panel(
@@ -311,7 +379,8 @@ def load_panel(
     if KLINES not in datasets:
         raise ValueError(f"{KLINES} is required (prices)")
     decisions = decision_grid(first_bar_ns, last_bar_ns, config)
-    months = months_between(first_bar_ns, last_bar_ns + config.timeframe_ns + DAY_NS)
+    months_end = last_bar_ns + config.timeframe_ns + DAY_NS
+    months = months_between(first_bar_ns, months_end)
     if decisions.is_empty():
         raise ValueError(f"no decisions between {first_bar_ns} and {last_bar_ns}")
     latest = int(cast(int, decisions.max()))
@@ -319,10 +388,20 @@ def load_panel(
     files: list[tuple[str, int]] = []
     parts: list[pl.DataFrame] = []
     funding_parts: list[pl.DataFrame] = []
+    # P4b-2: a market dataset is one series for every symbol, read once through the same point-in-time path
+    market: dict[str, pl.DataFrame] = {}
+    for dataset_id in (d for d in datasets if d in MARKET_DATASETS):
+        lake_symbol = MARKET_DATASETS[dataset_id].lake_symbol
+        read = load_bulk(data_root, dataset_id, [lake_symbol], read_months(dataset_id, first_bar_ns, months_end))
+        files += read.files
+        market[dataset_id] = pl.DataFrame()
+        if read.frame.height:
+            pit.check_span(dataset_id, first_bar_ns, latest)
+            market[dataset_id] = pit.rows_visible(read.frame, dataset_id)
     for symbol in symbols:
         frames: dict[str, pl.DataFrame] = {}
         multiplier = bulk_source(symbol, SPOT)[1]
-        for dataset_id in datasets:
+        for dataset_id in (d for d in datasets if d not in MARKET_DATASETS):
             source = bulk_source(symbol, dataset_id)[0]  # the spot pair is stored under its own name
             read = load_bulk(data_root, dataset_id, [source], months)
             files += read.files
@@ -347,6 +426,7 @@ def load_panel(
                 metrics=frames.get(METRICS, pl.DataFrame()) if METRICS in datasets else None,
                 spot=frames.get(SPOT, pl.DataFrame()) if SPOT in datasets else None,
                 spot_multiplier=multiplier,
+                market=market or None,
             )
         )
         priced = settlement_prices(frames.get(FUNDING), frames.get(MARK), None, frames[KLINES])

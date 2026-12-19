@@ -219,14 +219,16 @@ class PanelStore:
         rule: str | None,
         datasets: Sequence[str],
     ) -> tuple[str, tuple[tuple[str, int], ...]]:
-        months = months_between(window.first_ns, window.last_bar_ns(config) + config.timeframe_ns + panel_module.DAY_NS)
+        months_end = window.last_bar_ns(config) + config.timeframe_ns + panel_module.DAY_NS
         files: list[tuple[str, int]] = []
         present: list[str] = []  # datasets with files: only these are read, so only their lag / seal matter
         # with funding also the index files (ADR-080 addendum 1: a settlement's second price), as `load_panel` lists
         for dataset_id in panel_module.price_datasets(datasets):
+            months = panel_module.read_months(dataset_id, window.first_ns, months_end)  # a market dataset: earlier
+            source = panel_module.bulk_source(symbol, dataset_id)[0]
             found = [
                 (f.relative_to(data_root).as_posix(), f.stat().st_size)
-                for f in bulk_files(data_root, dataset_id, [panel_module.bulk_source(symbol, dataset_id)[0]], months)
+                for f in bulk_files(data_root, dataset_id, [source], months)
             ]
             files += found
             if found:
