@@ -857,3 +857,31 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - **정보 차단:** `--report` 전에는 행의 후보·판정 필드를 읽지 않는다.
 - 쓰는 것: `qr-data/run/source5-recovery/`(시험은 `-trial`). 종료 코드는 0 끝, 3 거부, 2 인자 오류다.
 - ⑤가 하한을 넘으면 v6 등록이 `V6_SOURCES`를 채우고, 등록 전 점검(§32)의 C1이 실데이터 커버리지를 잰다. 실데이터 lake의 `ALL` 파일과 그 기간은 미확인이다.
+
+## 34. 비용 과소 결함 측정 절차의 뼈대 (등록 전) (2026-12-19, ADR-084 보강: 비용 과소 결함과 씨앗 91, task `powerplan` P4b-3)
+- **아직 등록되지 않았다.**
+  - `validator/defect_cost.py`의 `SPEC`이 None이다.
+  - `tools/measure_cost_defect.py`의 `REGISTRATION_SHA256`·`HARNESS_SETUP_SHA256`이 None이다.
+  - `SPEC`이 None인 동안은 시험을 포함해 모든 호출이 exit 3이다.
+  - 사용자가 `SPEC` 커밋을 승인하기 전에는 아래 어느 것도 `qr-data`에서 돌리지 않는다.
+  - 순서는 ⑤(§33) 다음이다. `SPEC`의 깔때기 팔과 1단 규칙은 E1·E2 채택 뒤에 정한다.
+- 순서(한 번에 하나, §31·§33과 같은 틀):
+  1. `SPEC`을 채우는 커밋. 결함 팔(`cost_defect="under"`, `cost_scale`), 계열, 심기 모양과 강도, 배치 수, 1단 규칙을 정한다.
+     - 이 커밋은 `HARNESS_SETUP_SHA256`도 채운다. 값은 하네스 setup `run/funnel-power-m4v21.setup.json`의 sha다.
+     - `REGISTRATION_SHA256`는 비워 둔다.
+  2. 시험: `uv run python tools/measure_cost_defect.py run --trial`. 씨앗 9로 20행에서 멈춘다.
+     - 출력은 키와 초만 읽는다.
+     - 시험 행에서 도달률과 거래당 비용 비(연구/검증기)만 보고 `SPEC`을 다시 정할 수 있다. 판정 필드는 읽지 않는다.
+  3. 등록 커밋.
+     - 등록 문서를 쓰고 `REGISTRATION_DOC`의 경로와 `REGISTRATION_SHA256`를 채운다.
+     - 이 커밋은 등록 문서와 이 상수들만 바꾼다. 그 커밋에서 고정 작업 트리를 만들고 `--check-only`를 돌린다.
+  4. 측정: `uv run python tools/measure_cost_defect.py run`(씨앗 91).
+  5. `uv run python tools/measure_cost_defect.py --report`.
+     - 등록 키 집합이 모두 있을 때만 판정한다.
+     - "잡음"은 도달한 배치를 전부 잡은 경우다. 도달 0은 "미판정"이다.
+     - 결과는 result-verifier가 원 행에서 다시 센다.
+- 공통 규칙:
+  - 끊기면 같은 명령을 다시 부른다. 끝난 키는 건너뛴다.
+  - 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다.
+  - **정보 차단:** `--report` 전에는 행의 후보·판정 필드를 읽지 않는다.
+- 쓰는 것: `qr-data/run/cost-defect/`(시험은 `cost-defect-trial/`). 종료 코드는 0 끝, 3 거부, 2 인자 오류다.

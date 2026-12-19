@@ -156,7 +156,8 @@ Stack: Python (uv)
   (runs only in the fixed work tree `C:/dev/auto/code-f1bconfirm` at the registration commit, `REGISTRATION_SHA256`);
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..90 are
   reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72, registered 2026-12-18; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
-  ADR-085: E7 81..90): no trial may use them either; the code list holds 56..90 since P1a (2026-12-17)
+  ADR-085: E7 81..90; the cost-underestimate defect 91, P4b-3): no trial may use them either; the code list holds
+  56..91 since P4b-3 (2026-12-19; 56..90 since P1a); the ADR-084 failure path now reserves 92+
 - E1 = F1b + R0 (powerplan P2, 2026-12-18, ADR-083 decision 5 with addenda 1..3; registration
   `docs/measurements/2026-12-18-e1-registration.md`, runbook `docs/operations.md` §28): the F1b measurement tool runs
   other experiments of the same paired design (`validator/f1b_confirm.py` `Experiment`, `F1B` / `E1`, `settings(exp)` /
@@ -220,6 +221,14 @@ Stack: Python (uv)
   old markets byte for byte) and plant shape `stable_beta`; `validator/source5_recovery.py` (`SPEC = None`) +
   `tools/measure_source5.py` (seeds 79 / 80, judgments (a) >= 0.12 of the oracle, (b) Wilson low > 0.01, (c) oracle
   >= 0.30, null gates 3 / 888 and 1)
+- Cost-underestimate defect (powerplan P4b-3, 2026-12-19; "ADR-084 보강: 비용 과소 결함과 씨앗 91" and its
+  implementation note in `docs/decisions.md`, runbook frame `docs/operations.md` §34; NOT registered, nothing
+  measured): `cost_calibration.scaled(table, factor)` (half spreads and impact k scaled, the fee is not in the table);
+  `paired_harness.ArmSpec.cost_defect` "under" / `cost_scale` (default 0.25, calibrated arms only, left out of
+  `settings()` when unset): the campaign's stages and S1 cost with the scaled table, the validator keeps `h.table` +
+  prior floor; `validator/defect_cost.py` (`SPEC = None`, keys `defect|k`, `defect_judgment`: 잡음 only when every
+  reached batch is caught, none reached = 미판정; reason buckets from `judge`'s reasons) + `tools/measure_cost_defect.py`
+  (seed 91 = `funnel_power.DEFECT_COST_SEED`). Funding-omission defect deferred (the synthetic markets settle no funding)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -282,7 +291,7 @@ Stack: Python (uv)
   ranking model with fixed coefficients (ADR-054 form; walk-forward refit only after a validator-replay ADR). A4, A5
   and a hypothesis hierarchy (C3) do not enter v6 by this ADR. New experiment E7 (realistic-size planted signals;
   per-arm gate <= 3 / 888 plus a summed cap, gain >= 0.05 with Bonferroni, then a COMBINED gate on the whole v6
-  configuration with new seeds; seeds 81..90 reserved, 91+ for the ADR-084 failure path). Order of ADR-083 is now
+  configuration with new seeds; seeds 81..90 reserved, 91+ for the ADR-084 failure path; 92+ since P4b-3, which took 91). Order of ADR-083 is now
   E1 -> E3 -> E2 (addendum 2; E1's verdict is provisional until E3), schedule in ADR-084 addendum 2 (D = 2026-12-17,
   v6 registration about D+33..35). c3 effects and anything chosen from c3 numbers are post-hoc: not re-tested on w1 / w2
 - Code bundle A, first part (powerplan P1a, 2026-12-17; implementation note at the end of `docs/decisions.md`): the

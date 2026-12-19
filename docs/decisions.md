@@ -2881,3 +2881,54 @@ ADR-085 결정 3(E7)과 결정 4(씨앗 81~90)를 **등록만 하면 돌릴 수 
 - 실데이터 lake에 `ALL` 파일이 있는지, 있다면 기간이 어디까지인지는 미확인이다. 등록 전 점검 C1이 잰다.
 - 하네스 국면 모형이 실데이터의 독립 국면 수(8~23)와 맞는지는 측정 전 미확인이다.
 - 측정 모듈 `source5_recovery.py`는 테스트보다 먼저 썼다. 그래서 실패 먼저 기록이 없다. 첫 테스트 실행이 오라클 정렬 버그를 잡았고, 지금은 테스트가 고정한다.
+
+## ADR-084 보강: 비용 과소 결함과 씨앗 91 (2026-12-19, task `powerplan` P4b-3)
+- **왜.** 결정 1의 "의심 ≥ 8"은 세 가지를 요구한다.
+  - 하네스 결함 세트에 실데이터형 결함이 1종 이상 있다(펀딩 현금흐름 누락 또는 비용 과소).
+  - 검증기에 도달한 것을 전부 잡는다.
+  - 귀무 관문을 지킨다.
+  - 지금 결함 세트(M2 `cs-1-precise`)에는 미래 정보·과적합·짧은 holdout만 있다.
+- **사용자 결정(2026-12-19, 결과와 무관하게 측정 전에 정함).**
+  - 결함은 **비용 과소만** 만든다.
+  - 펀딩 현금흐름 누락은 미룬다. 합성 시장은 펀딩을 연구 쪽에서도 검증기 쪽에서도 정산하지 않는다(`synthetic_panel`의 `settlements(funding, None)`, 정산 가격 None → `market.py`가 건너뜀). 펀딩률도 평균 0이고 수익과 무관하다. 그래서 누락시켜도 아무것도 치우치지 않는다. 의미 있게 하려면 정산 가격, 수익과 연동된 펀딩 심기, 연구 쪽 스위치, 새 하네스 버전이 필요하다. 실데이터에서 펀딩 조인이 문제였던 이력(F-027)은 남아 있다.
+  - 결함 측정 씨앗은 **91**이다. 결정 5의 실패 경로 씨앗은 이제 **92 이상**이다(앞의 "91 이상" 표시를 대신한다).
+- **결함 정의.**
+  - 연구 쪽(캠페인 S1~S3)은 하네스 보정표를 `cost_scale`배(기본 0.25, 등록 문서가 확정) 줄인 표로 비용을 낸다. 줄이는 값은 반스프레드(심볼·칸·ADV·월 수준)와 충격 k다.
+  - 검증기는 원래 표에 사전값 바닥(`prior_floor`)을 그대로 쓴다.
+  - 수수료(5bp)는 표에 없어서 줄지 않는다. 표에 추정이 없는 심볼도 사전값을 쓰므로 줄지 않는다.
+- **판정(결과 전 고정).**
+  - 도달 = 1단 후보 배치. 1단 규칙이 R0이면 기존 `calibration_set.outcome_of`와 같은 정의다. M-rho이면 E2의 M-rho 플래그다.
+  - 잡음 = 검증기 판정 불통과. 자료 부족(insufficient)도 잡음으로 세고, 따로 공개한다.
+  - **도달한 배치를 전부 잡아야 "잡음"**이다. 하나라도 놓치면 "놓침"이다.
+  - **도달이 0이면 "미판정"**이다. 조건을 채운 것으로 치지 않는다.
+  - 무엇이 잡았는지 공개한다. 이유 버킷은 precondition / base / shrink_floor / cost_stress / lag_stress / other이다.
+- 결함 측정의 시장·계열·배치 수는 이 보강에서 정하지 않는다. 등록 전 시험 실행에서 도달률을 본 뒤, 등록 문서가 결과 전에 정한다.
+
+## ADR-084 구현 메모: 비용 과소 결함 팔과 측정 도구 (2026-12-19, task `powerplan` P4b-3)
+**코드**
+- `backtest/cost_calibration.py` `scaled(table, factor)`: 순수 함수다.
+  - 배율을 곱하는 값은 `symbol_level`, `cells`, `adv_levels`, `month_level`, `impact_k`다.
+  - 구간 경계(`vol_edges`, `adv_edges`)는 비용이 아니어서 그대로 둔다.
+  - 결과는 새 sha와 새 id를 가진 표다.
+- `validator/paired_harness.py`: `CostDefect = Literal["under"]`, `ArmSpec.cost_defect`, `ArmSpec.cost_scale`(기본 0.25).
+  - 두 필드는 결함을 설정했을 때만 설정 사전에 들어간다. 그래서 기존 팔의 설정과 모든 등록 digest는 그대로다.
+  - 결함 팔은 보정 비용 팔에만 둘 수 있다. scale은 (0, 1) 범위만 받는다.
+  - `ArmSpec.table(h)`는 결함 팔에 줄인 표를 준다. S1 왕복 비용도 같은 표에서 나온다(`campaign_runner.s1_round_trips`).
+  - `judge`와 holdout은 바꾸지 않았다. 둘 다 `h.table`과 바닥값을 쓴다.
+- `validator/defect_cost.py`: `DefectSpec`, `SPEC = None`, 키 `defect|k`, `settings` / `digest`, `report_problems`(등록 키 집합), `reason_bucket`, `defect_judgment`.
+  - 이유는 `judge`의 `reasons`에서 센다. 하네스 행에는 `verdict_detail`이 없기 때문이다(`verdict_columns`는 `measure_funnel_power.py` 전용).
+  - 매핑은 실제 `verdict.decide` 출력으로 테스트가 고정한다.
+- `tools/measure_cost_defect.py`: `run` / `--check-only` / `--report` / `--trial` / `--limit` / `--max-hours` / `--seed` / `--small` / `--root`.
+  - `SPEC`이 None이면 모든 호출이 exit 3이다.
+  - `REGISTRATION_SHA256` 또는 `HARNESS_SETUP_SHA256`가 None이면 시험이 아닌 호출이 exit 3이다.
+  - 시험은 씨앗 9로 20행이고, 등록 씨앗 56..91을 거부한다.
+- `funnel_power.DEFECT_COST_SEED = 91`, `REGISTERED_SEEDS = 56..91`.
+  - 등록 전 점검의 테스트와 예시(`docs/examples/preregistration.example.json`)의 예약 씨앗을 `[91, 92]`에서 `[92, 93]`으로 바꿨다. 91이 등록되면서 C6의 "새 씨앗" 검사가 그 예시를 거부하게 됐기 때문이다(개정 1).
+
+**공개할 것**
+- 등록된 측정 도구들의 help·주석에는 "56..90" 문구가 남아 있다. `search/preregistration.py`의 docstring에도 남아 있다.
+  - 실제 거부는 `REGISTERED_SEEDS`가 하므로 동작은 맞다.
+  - 등록 도구는 고치지 않는다.
+- `Source5Spec`과 E7 spec은 `cost_defect` 팔을 막지 않는다. 둘 다 등록 전(`SPEC = None`)이다. 등록 때 결함 팔이 섞이지 않았는지 확인한다.
+- 수수료가 줄지 않으므로 결함의 크기는 표의 비용 몫에 달려 있다. 등록 전 시험에서 연구 쪽과 검증기 쪽의 거래당 비용 비를 보고한다.
+- "잡음"이 대부분 비용 스트레스나 축소 하한에서 나올 수 있다. 이유 버킷으로 공개한다.

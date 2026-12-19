@@ -1378,3 +1378,24 @@
   - 수정 `b1e28ab`: 작업 트리 게이트와 main 트리 게이트 모두 3,071 passed(95.61 %), CI run 50464681433 success.
   - 수정 뒤 게이트 한 번을 `tail`로 잘라 돌리는 실수가 있었다. 그 실행은 검증으로 세지 않았고, 포그라운드에서 그대로 다시 돌렸다.
   - 계획을 닫았다.
+
+## powerplan P4b-3 (2026-12-19): 비용 과소 결함 팔과 측정 도구, 씨앗 91
+- 계획: `docs/plans/2026-12-19-powerplan-p4b3.md`(개정 1 포함). 작업 트리는 `code-p4b3`다.
+- **결정(사용자).** 결함은 비용 과소만 만들고, 펀딩 누락은 미룬다. 측정 씨앗은 91로 예약하고 코드 목록도 늘린다.
+- **코드.**
+  - `scaled` 표, `ArmSpec.cost_defect` / `cost_scale`, `validator/defect_cost.py`, `tools/measure_cost_defect.py`를 추가했다.
+  - `REGISTERED_SEEDS`는 56..91이 됐다.
+  - 등록 전 점검의 테스트와 예시 씨앗을 `[92, 93]`으로 바꿨다(개정 1).
+  - 기록: `docs/decisions.md`의 "ADR-084 보강: 비용 과소 결함과 씨앗 91"과 구현 메모, `docs/operations.md` §34.
+- **실패 먼저.**
+  - 2단계: `cannot import name 'scaled'`가 났다.
+  - 3·4단계: `cannot import name 'defect_cost'`와 `'DEFECT_COST_SEED'`가 났다. 등록 씨앗 도구 테스트 15건이 실패했다("56..90" 메시지, 91 미거부).
+- **확인.**
+  - 새 테스트와 바꾼 테스트: 107 passed.
+  - 기존 고정 묶음(e1 / e2 / e3 / e7 / f1b / source5 / paired_harness / funnel_power / backtest cost): 409 passed. 설정과 digest 테스트는 손대지 않았다.
+  - 등록 전 점검 테스트: 36 passed.
+- **한계.**
+  - 수수료는 줄지 않는다.
+  - 등록 도구의 help에는 "56..90" 문구가 남았다.
+  - `Source5Spec`과 E7 spec은 결함 팔을 막지 않는다(등록 때 확인).
+  - 등록, 측정, 실데이터 실행은 하지 않았다.
