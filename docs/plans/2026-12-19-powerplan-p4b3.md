@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -184,8 +184,8 @@ main 경로는 ff 병합으로 들어오는 자리다. 다음은 범위 밖이�
   - `uv run pyright tools/measure_cost_defect.py`
 - [x] 4. 씨앗 91: `REGISTERED_SEEDS` 56..91, `DEFECT_COST_SEED`, 관련 테스트와 주석. (개정 1: 등록 전 점검 테스트·예시의 씨앗 `[91, 92]` → `[92, 93]`)
 - [x] 5. 문서: decisions 보강·구현 메모, operations §34, CLAUDE.md 지도, progress.
-- [ ] 6. 리뷰 1회(코드 + 문서) → 지적 반영 → 재리뷰 → 게이트(그대로, 혼자) → 논리 단위 커밋.
-- [ ] 7. main ff 병합 → main 게이트 → push → CI. 계획은 마지막에 닫는다.
+- [x] 6. 리뷰 1회(코드 + 문서) → 지적 반영 → 재리뷰 → 게이트(그대로, 혼자) → 논리 단위 커밋.
+- [x] 7. main ff 병합 → main 게이트 → push → CI. 계획은 마지막에 닫는다.
 
 ## 해석이 들어간 곳 (구현 메모에 적는다)
 - "검증기에 도달" = 1단 후보 배치다. 기존 `calibration_set.outcome_of`와 같은 정의다.
