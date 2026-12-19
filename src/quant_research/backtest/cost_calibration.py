@@ -184,6 +184,25 @@ class CostCalibration:
         return self._resolve(symbol, ts_ns, sigma_daily, adv)[1]
 
 
+def scaled(table: CostCalibration, factor: float) -> CostCalibration:
+    """`table` with every half spread (symbol levels, cells, ADV decile levels, month levels) and every impact k
+    times `factor` (powerplan P4b-3: the table of the harness's cost-underestimate defect arm). The volatility and
+    ADV bucket edges are not costs and stay, so every lookup is `factor` times the original's; a lookup the table has
+    no estimate for stays NaN (the cost prior, unscaled), and the fee is not in the table. A new content, so a new
+    sha256 and id. `factor` must be finite and positive."""
+    if not (math.isfinite(factor) and factor > 0):  # NaN fails too
+        raise ValueError(f"the scale factor must be finite and positive, got {factor!r}")
+    return CostCalibration(
+        symbol_level={k: v * factor for k, v in table.symbol_level.items()},
+        cells={k: v * factor for k, v in table.cells.items()},
+        vol_edges=dict(table.vol_edges),
+        adv_edges=table.adv_edges,
+        adv_levels=tuple(v * factor for v in table.adv_levels),
+        month_level={s: {m: v * factor for m, v in months.items()} for s, months in table.month_level.items()},
+        impact_k={k: v * factor for k, v in table.impact_k.items()},
+    )
+
+
 def build_calibration(
     stats: Sequence[HourStat],
     hourly_vol: Mapping[tuple[str, int], float],

@@ -1,4 +1,5 @@
-"""ADR-084 code bundle A (P1a, item B): registered seeds 56..90 at the tools. The three null tools have no registered
+"""ADR-084 code bundle A (P1a, item B): registered seeds 56..91 at the tools (91 since powerplan P4b-3: the
+cost-underestimate defect measurement). The three null tools have no registered
 mode, so they refuse the whole range; `brain_replay.py` replays FINISHED registered measurements and must accept it;
 no tool's seed argument defaults into the range."""
 
@@ -16,7 +17,7 @@ from quant_research.validator import funnel_power
 from quant_research.validator.funnel_power import REGISTERED_SEEDS
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
-SEEDS = ["56", "70", "71", "90"]
+SEEDS = ["56", "70", "71", "90", "91"]
 
 
 def _refused(
@@ -38,21 +39,21 @@ def _refused(
 def test_run_null_pipeline_refuses_a_registered_seed(
     seed: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    assert "56..90" in _refused("run_null_pipeline.py", seed, monkeypatch, capsys, tmp_path)
+    assert "56..91" in _refused("run_null_pipeline.py", seed, monkeypatch, capsys, tmp_path)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_run_null_v2_refuses_a_registered_seed(
     seed: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    assert "56..90" in _refused("run_null_v2.py", seed, monkeypatch, capsys, tmp_path)
+    assert "56..91" in _refused("run_null_v2.py", seed, monkeypatch, capsys, tmp_path)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_measure_combined_null_refuses_a_registered_seed(
     seed: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    assert "56..90" in _refused("measure_combined_null.py", seed, monkeypatch, capsys, tmp_path)
+    assert "56..91" in _refused("measure_combined_null.py", seed, monkeypatch, capsys, tmp_path)
 
 
 def test_brain_replay_accepts_a_registered_seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

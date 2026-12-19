@@ -43,7 +43,7 @@ def _reg(**over: object) -> Registration:
         "windows": ["w1", "w2"],
         "campaign": _campaign(),
         "identity_sha256": _identity_sha(_campaign()),
-        "reserved_seeds": [91, 92],
+        "reserved_seeds": [92, 93],
         "info_source_digest": C3_SOURCES.digest(),
         "excluded_cells": [],
         "previous_campaign": "c3",

@@ -1,5 +1,6 @@
-"""ADR-079 decision 5: seeds 69 / 70 are registered for the F1b confirmation measurement; registered seeds 56..90
-(ADR-083 / ADR-084 reserve 71..90 for the power plan's measurements; P1a, item B)."""
+"""ADR-079 decision 5: seeds 69 / 70 are registered for the F1b confirmation measurement; registered seeds 56..91
+(ADR-083 / ADR-084 reserve 71..90 for the power plan's measurements; P1a, item B; powerplan P4b-3 reserves 91 for
+the cost-underestimate defect measurement, so the failure path starts at 92)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from quant_research.validator.funnel_power import (
+    DEFECT_COST_SEED,
     E1_SEEDS,
     F1B_SEEDS,
     M2_SEED_HISTORY,
@@ -33,16 +35,18 @@ def empty_data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATA_ROOT", str(tmp_path))
 
 
-def test_registered_seeds_are_56_to_90() -> None:
-    assert frozenset(range(56, 91)) == REGISTERED_SEEDS
+def test_registered_seeds_are_56_to_91() -> None:
+    assert frozenset(range(56, 92)) == REGISTERED_SEEDS
     assert F1B_SEEDS == {"signal_neutral": 69, "bootstrap": 70}
     assert E1_SEEDS == {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 2
+    assert DEFECT_COST_SEED == 91  # powerplan P4b-3
     named = {
         *V2_SEEDS.values(),
         *M2_SEED_HISTORY.values(),
         PROBE_SEED,
         *F1B_SEEDS.values(),
         *E1_SEEDS.values(),
+        DEFECT_COST_SEED,
     }
     assert named <= REGISTERED_SEEDS
     assert 9 not in REGISTERED_SEEDS  # the trial seed
@@ -68,22 +72,23 @@ def test_measure_funnel_power_refuses_a_trial_on_an_f1b_seed(seed: str, monkeypa
     assert stop.value.code == 2  # argparse error, before anything is read or written
 
 
-@pytest.mark.parametrize("seed", [56, 59, 62, 64, 66, 68, 69, 70, 71, 80, 81, 90])
+@pytest.mark.parametrize("seed", [56, 59, 62, 64, 66, 68, 69, 70, 71, 80, 81, 90, 91])
 def test_a_trial_may_not_use_any_registered_seed(seed: int) -> None:
     """Corrections addendum 5 (7) to ADR-070..078: no trial on a registered seed, not only on the F1b ones."""
     why = trial_seed_problem(seed, trial=True)
     assert why is not None and "registered" in why
+    assert seed in F1B_SEEDS.values() or "56..91" in why  # the F1b seeds keep their own message (ADR-079)
     assert trial_seed_problem(seed, trial=False) is None  # a registered run checks its own seed elsewhere
     assert trial_seed_problem(TRIAL_SEED, trial=True) is None
-    assert trial_seed_problem(55, trial=True) is None and trial_seed_problem(91, trial=True) is None
+    assert trial_seed_problem(55, trial=True) is None and trial_seed_problem(92, trial=True) is None
 
 
-@pytest.mark.parametrize("seed", [56, 70, 71, 90])
+@pytest.mark.parametrize("seed", [56, 70, 71, 90, 91])
 def test_a_registered_seed_is_a_problem_whatever_the_mode(seed: int) -> None:
-    """For the tools that have no registered mode (the null tools): 56..90 is always refused."""
+    """For the tools that have no registered mode (the null tools): 56..91 is always refused."""
     why = registered_seed_problem(seed)
-    assert why is not None and "56..90" in why
-    assert registered_seed_problem(55) is None and registered_seed_problem(91) is None
+    assert why is not None and "56..91" in why
+    assert registered_seed_problem(55) is None and registered_seed_problem(92) is None
     assert registered_seed_problem(TRIAL_SEED) is None
 
 

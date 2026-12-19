@@ -1945,7 +1945,7 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 # that fails the v2 source is fixed: no further seed, no further rule.
 # M4-0 / M4b / the repetition; the M2 after the validator change (ADR-076 addendum 3); the probe.
 # The M2 re-run that chose option B ran on 63, and the M2 re-check under option B on 67 (2026-12-07, both finished):
-# history, not registered runs any more. Registered seeds are 56..90 (REGISTERED_SEEDS below).
+# history, not registered runs any more. Registered seeds are 56..91 (REGISTERED_SEEDS below).
 V2_SEEDS = {"m4": 66, "m2": 68, "probe": PROBE_SEED}
 M2_SEED_HISTORY: dict[str, int] = {"rerun_v21": 63, "recheck_b": 67}
 # The settings hash the M4-0, the M2 re-run and the M4b files were registered and measured under (2026-12-06,
@@ -1966,8 +1966,8 @@ V2_COST = "cost-cal-v1:ecb38effb8f1"  # ADR-077 decision 8: the D4-1 table every
 # ADR-079 decision 5 (2026-12-09): the F1b confirmation measurement runs its signal markets and the neutral null on
 # 69 and the bootstrap null on 70 (`tools/measure_f1b_confirm.py`); trials use 9.
 # ADR-083 / ADR-084 (P1a, 2026-12-17): 71..90 are reserved for the power plan's measurements (E1 71 / 72, E2 73 / 74,
-# E3 75 / 76, E5 77 / 78, the stablecoin source 79 / 80, 81..90 by ADR-085), so the registered seeds are 56..90. The
-# set is a refusal list only: it is in no settings digest.
+# E3 75 / 76, E5 77 / 78, the stablecoin source 79 / 80, 81..90 by ADR-085), so the registered seeds were 56..90
+# (56..91 since P4b-3, below). The set is a refusal list only: it is in no settings digest.
 F1B_SEEDS: dict[str, int] = {"signal_neutral": 69, "bootstrap": 70}
 E1_SEEDS: dict[str, int] = {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 5: E1 = F1b + R0
 E2_SEEDS: dict[str, int] = {"signal_neutral": 73, "bootstrap": 74}  # ADR-083 decision 4: E2 = the effective-N bar
@@ -1976,7 +1976,10 @@ E3_SEEDS: dict[str, int] = {"signal": 75, "null_neutral": 76}  # ADR-083 decisio
 # after a drop on 86..90 (round n on the n-th); the assignment inside each range is the E7 registration's
 E7_ARM_SEEDS: tuple[int, ...] = (81, 82, 83, 84, 85)
 E7_COMBINED_SEEDS: tuple[int, ...] = (86, 87, 88, 89, 90)
-REGISTERED_SEEDS = frozenset(range(56, 91))
+# ADR-084 addendum (powerplan P4b-3, 2026-12-19): 91 is the cost-underestimate defect measurement's
+# (`validator/defect_cost.py`), so the registered seeds are 56..91 and ADR-084's failure path starts at 92
+DEFECT_COST_SEED = 91
+REGISTERED_SEEDS = frozenset(range(56, 92))
 TRIAL_SEED = 9  # the seed of every trial (operations.md §24); outside REGISTERED_SEEDS
 
 
@@ -1989,13 +1992,13 @@ def f1b_seed_problem(seed: int, *, trial: bool) -> str | None:
 
 
 def trial_seed_problem(seed: int, *, trial: bool) -> str | None:
-    """Why an unregistered (trial) run may not use `seed`: every seed of 56..90 belongs to a registered run, and a
+    """Why an unregistered (trial) run may not use `seed`: every seed of 56..91 belongs to a registered run, and a
     trial on it would look at that run's markets outside its registration (ADR-070..078 corrections addendum 5,
     item 7; c3prep 2026-12-10). A registered run's own seed is checked by its own rule."""
     if not trial:
         return None
     return f1b_seed_problem(seed, trial=trial) or (
-        f"seed {seed} is a registered seed (56..90); a trial uses another seed, e.g. {TRIAL_SEED}"
+        f"seed {seed} is a registered seed (56..91); a trial uses another seed, e.g. {TRIAL_SEED}"
         if seed in REGISTERED_SEEDS
         else None
     )
@@ -2003,9 +2006,9 @@ def trial_seed_problem(seed: int, *, trial: bool) -> str | None:
 
 def registered_seed_problem(seed: int) -> str | None:
     """Why a tool WITHOUT a registered mode may not use `seed` (ADR-084 code bundle A): whatever it runs is
-    unregistered, so every seed of 56..90 is refused, trial flag or not."""
+    unregistered, so every seed of 56..91 is refused, trial flag or not."""
     if seed in REGISTERED_SEEDS:
-        return f"seed {seed} is a registered seed (56..90); this tool runs no registered measurement: use another seed"
+        return f"seed {seed} is a registered seed (56..91); this tool runs no registered measurement: use another seed"
     return None
 
 

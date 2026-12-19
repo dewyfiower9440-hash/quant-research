@@ -27,7 +27,7 @@
     "selection_sr": "residual"
   },
   "identity_sha256": "7d5ed64d4c046f4371e3d0912da20cf648ea2ecad8cf1098d6f239e35599a2aa",
-  "reserved_seeds": [91, 92],
+  "reserved_seeds": [92, 93],
   "info_source_digest": "7bdb52fba4cb9df10b7cd05695f263fed06dab62a54f2aa2ba495d409a492f68",
   "excluded_cells": [],
   "previous_campaign": "c3",

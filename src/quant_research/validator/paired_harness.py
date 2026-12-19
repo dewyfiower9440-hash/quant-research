@@ -37,7 +37,7 @@ from typing import Any, Literal, cast
 
 import numpy as np
 
-from quant_research.backtest.cost_calibration import CostCalibration
+from quant_research.backtest.cost_calibration import CostCalibration, scaled
 from quant_research.backtest.panel import Panel, PanelConfig, load_panel, slice_panel
 from quant_research.backtest.run import RunConfig, run_backtest, unblob
 from quant_research.catalog.bootstrap import bootstrap
@@ -86,6 +86,11 @@ ArmCost = Literal["calibrated", "prior"]
 # powerplan P5c (E7): the leakage defect an arm can carry to test that ADR-085 C1's checks catch it. "own_span": the
 # cross S3 runs on the OWN window's whole evaluation span (selection + confirmation: data the selection saw)
 CrossDefect = Literal["own_span"]
+# powerplan P4b-3 (ADR-084, a real-data-type defect): "under" = the campaign's stages and S1 cost with the harness
+# table scaled by the arm's `cost_scale` (`cost_calibration.scaled`), while the validator keeps the harness table with
+# its prior floor (`judge`)
+CostDefect = Literal["under"]
+DEFAULT_COST_SCALE = 0.25
 # the arm fields of P5c that reach the campaign (`campaign_config`); left out of the settings at their defaults
 CAMPAIGN_FIELDS = ("ridge_alphas", "model_terms", "model_choice_n", "prefixed")
 
@@ -481,7 +486,12 @@ class ArmSpec:
     `ridge_alphas`, `model_terms` and `model_choice_n` and the pre-fixed bundles `prefixed` (ADR-085 A3 / A2),
     passed to the campaign and checked by it as `CampaignConfig` checks them (the alphas are kept in its one form,
     a tuple of floats), and `cross_defect`, the leakage defect of a C1 arm (it needs `cross_span` "evaluation"),
-    which stays in the harness: the campaign runs whatever cross panel it is handed."""
+    which stays in the harness: the campaign runs whatever cross panel it is handed.
+    Powerplan P4b-3: `cost_defect` "under" with `cost_scale` (in (0, 1)), the cost-underestimate defect of a
+    calibrated arm (`table`), also kept in the harness: the campaign gets the calibrated arm's configuration and only
+    another table. Both are in `settings()` only when the defect is set. The scaled table lowers the half spreads and
+    the impact k; the taker fee is not in the table and stays, and a symbol the table has no estimate for keeps the
+    unscaled cost prior."""
 
     name: str
     selection_rule: SelectionRule
@@ -493,6 +503,8 @@ class ArmSpec:
     model_choice_n: ModelChoiceN = "s3"
     prefixed: tuple[str, ...] = ()
     cross_defect: CrossDefect | None = None
+    cost_defect: CostDefect | None = None
+    cost_scale: float = DEFAULT_COST_SCALE
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -514,6 +526,15 @@ class ArmSpec:
                 "cross_defect 'own_span' is a C1 arm's defect: it needs cross_span 'evaluation' (the runner asks for a"
                 " cross panel only then)"
             )
+        if self.cost_defect not in (None, "under"):
+            raise ValueError(f"cost_defect must be None or 'under', got {self.cost_defect!r}")
+        if self.cost_defect is not None and self.cost != "calibrated":
+            raise ValueError("cost_defect 'under' scales the calibration table: it needs cost 'calibrated'")
+        scale = cast(object, self.cost_scale)  # boundary: a caller's literal
+        if isinstance(scale, bool) or not isinstance(scale, int | float) or not 0 < scale < 1:  # NaN fails too
+            raise ValueError(f"cost_scale must be a number in (0, 1), got {self.cost_scale!r}")
+        if self.cost_defect is None and self.cost_scale != DEFAULT_COST_SCALE:
+            raise ValueError(f"cost_scale {self.cost_scale!r} belongs to a cost_defect arm (none is set)")
         try:  # the campaign's own checks of the fields it receives, and its one form of the alphas
             config = campaign_config(self, 0)
         except ValueError as e:
@@ -522,11 +543,14 @@ class ArmSpec:
 
     def extra_settings(self) -> dict[str, object]:
         """The P5c fields that are not at their defaults, as the campaign's identity names them (the bundle ids and
-        the terms as sets), and the defect."""
+        the terms as sets), and the defects (P4b-3: the cost defect with its scale)."""
         identity = campaign_config(self, 0).identity()
         out: dict[str, object] = {key: identity[key] for key in CAMPAIGN_FIELDS if key in identity}
         if self.cross_defect is not None:
             out["cross_defect"] = self.cross_defect
+        if self.cost_defect is not None:
+            out["cost_defect"] = self.cost_defect
+            out["cost_scale"] = float(self.cost_scale)
         return out
 
     def settings(self) -> dict[str, object]:
@@ -540,8 +564,16 @@ class ArmSpec:
         return out | self.extra_settings()
 
     def table(self, h: Harness) -> CostCalibration | None:
-        """The table the campaign's stages cost with: the harness's for a calibrated arm, none for a prior one."""
-        return h.table if self.cost == "calibrated" else None
+        """The table the campaign's stages and S1 cost with: the harness's for a calibrated arm, none for a prior one,
+        and for a cost-defect arm the harness's scaled by `cost_scale` (a new table id; refused on a harness without
+        a table). The validator's judgment never reads this: it costs with `h.table` (`judge`)."""
+        if self.cost != "calibrated":
+            return None
+        if self.cost_defect is None:
+            return h.table
+        if h.table is None:
+            raise ValueError(f"arm {self.name}: cost_defect 'under' needs the harness's calibration table (none given)")
+        return scaled(h.table, self.cost_scale)
 
 
 @dataclass(frozen=True, slots=True)
