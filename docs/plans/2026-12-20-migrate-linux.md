@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: migrate
 ---
 
@@ -78,7 +78,7 @@ task: migrate
   - `code`에서 `uv sync`를 하고, 게이트를 원문 그대로 실행한다. 메모리 때문에 실패하면 원인을 보고한다(게이트 수정은 금지).
   - `code-e1` 작업 트리를 만들고 `uv sync`를 한다.
   - `~/dev/auto/plan`과 `report` 심볼릭 링크를 만든다.
-- [ ] 8. E1 플랫폼 변경을 결과 전에 기록한다(문서만, main).
+- [x] 8. E1 플랫폼 변경을 결과 전에 기록한다(문서만, main).
   - decisions.md에 "ADR-083 보강 5: E1 실행 환경 변경"을 쓴다.
     - Windows 실행은 118행에서 중단했고, 행은 읽지 않고 보관한다.
     - 리눅스에서 같은 커밋 `3fab4ff`, 같은 씨앗(71/71/72), 같은 설계로 처음부터 다시 돌린다.
@@ -87,7 +87,7 @@ task: migrate
   - `docs/environment.md`, progress, CLAUDE.md 지도에 한 줄씩 적는다.
   - 커밋 → push → CI. 리눅스 main도 pull한다.
 - [ ] 9. P2b의 실행 위치를 리눅스로 바꾼 개정본을 다시 제시하고 승인받는다. P2b의 데이터 범위가 `C:/dev/qr-data`이기 때문이다. 승인 뒤 리눅스에서 `--check-only`를 하고 E1 1단계를 시작한다. 측정은 P2b가 맡는다.
-- [ ] 10. M2(수집기 이식과 전환)와 M3(claude-config 리눅스 이식, 그 저장소에서) 계획 초안을 쓰고 보고한다. 이 계획을 닫는다(`status: done`) → 커밋 → push → CI.
+- [x] 10. M2(수집기 이식과 전환)와 M3(claude-config 리눅스 이식, 그 저장소에서) 계획 초안을 쓰고 보고한다. 이 계획을 닫는다(`status: done`) → 커밋 → push → CI.
 
 ## 변경 범위
 - C:/dev/auto/code/docs/plans/2026-12-20-migrate-linux.md
@@ -123,3 +123,6 @@ task: migrate
 - 리눅스에서 게이트가 통과한다(통과·실패 수, 커버리지).
 - 리눅스에서 E1 `--check-only`가 exit 0이다.
 - 문서 커밋의 CI run id.
+
+## 진행 기록
+- 2026-12-20: 8단계 = cd6f3a9(ADR-083 보강 5). 10단계: M3는 claude-config 저장소의 linux-port 계획으로 끝났고(main 29cfbbc, CI 50591198557), M2는 `2026-12-20-migrate-m2.md`가 이어받는다. 9단계(P2b를 리눅스 기준으로 다시 제시)는 사용자 결정(2026-12-20)으로 M2 뒤 3단계 E1 재등록 계획이 이어받는다. 이 계획은 여기서 닫는다.
