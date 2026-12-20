@@ -13,11 +13,9 @@ NEXT batch is compared with the measured time. Makes no claim about any strategy
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import math
 import os
-import sys
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -26,7 +24,6 @@ from typing import cast
 
 ENV_ID = "ENV-2026.11.09"
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT", "LINKUSDT"]
-BELOW_NORMAL_PRIORITY_CLASS = 0x4000
 HEARTBEAT_STALE_S = 120.0
 OPS_PRIOR = 20  # typical expanded-tree node count used for the pre-batch prediction
 
@@ -36,14 +33,10 @@ def month_ns(y: int, m: int) -> int:
 
 
 def lower_priority() -> bool:
-    """BelowNormal process priority on Windows (the collector keeps its share of the CPU)."""
-    if sys.platform != "win32":
-        return False
-    kernel32 = ctypes.windll.kernel32
-    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-    kernel32.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
-    kernel32.SetPriorityClass.restype = ctypes.c_int
-    return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS))
+    """Below-normal priority (Windows BelowNormal, POSIX nice +10): the collector keeps its share of the CPU."""
+    from quant_research.adapters.jobhost import lower_priority as lower
+
+    return lower()
 
 
 def heartbeat_age_s(path: Path) -> float | None:
@@ -72,6 +65,8 @@ def main() -> int:
     a = ap.parse_args()
     os.environ.setdefault("POLARS_MAX_THREADS", "2")
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
+    # before the imports that may start thread pools: POSIX nice applies to the calling thread and its later children
+    priority = lower_priority()
 
     from quant_research.adapters.jobhost import memory_sample
     from quant_research.backtest.panel import PanelConfig, load_panel, slice_panel
@@ -102,7 +97,6 @@ def main() -> int:
     run_id = a.run_id or f"search-s{a.seed}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}"
     families = [f for f in a.families.split(",") if f]
     searchers = [s for s in a.searchers.split(",") if s]
-    priority = lower_priority()
     gate0 = research_gate(root)
     hb_rest, hb_ws = root / "run" / "rest.heartbeat.json", root / "run" / "ws.heartbeat.json"
 

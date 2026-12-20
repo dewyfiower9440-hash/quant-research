@@ -77,14 +77,16 @@ def check_rate(rate: float) -> float:
 
 
 def _since_boot_ns() -> int:
-    """Time since this boot, as D0's `store.since_boot_ns` (GetTickCount64 on Windows; this module does not import
-    D0, so the three lines are repeated)."""
+    """Time since this boot, as D0's `store.since_boot_ns` (GetTickCount64 on Windows, CLOCK_BOOTTIME on Linux;
+    this module does not import D0, so the lines are repeated)."""
     if sys.platform == "win32":
         import ctypes
 
         tick = ctypes.windll.kernel32.GetTickCount64
         tick.restype = ctypes.c_ulonglong
         return int(tick()) * 1_000_000
+    if sys.platform.startswith("linux"):
+        return time.clock_gettime_ns(time.CLOCK_BOOTTIME)  # suspended time included, as GetTickCount64
     return time.monotonic_ns()
 
 

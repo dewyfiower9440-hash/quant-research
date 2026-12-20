@@ -7,6 +7,7 @@ import gzip
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -916,6 +917,21 @@ def test_root_inside_raw_is_refused(tmp_path: Path) -> None:
     with pytest.raises(store.StoreError):
         store.check_root(tmp_path / "RAW")
     assert store.check_root(tmp_path / "qr-data" / "d0").name == "d0"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="CLOCK_BOOTTIME is Linux")
+def test_since_boot_reads_the_clock_that_counts_suspended_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F-025 on Linux: the boot clock includes suspended time (CLOCK_BOOTTIME), as GetTickCount64 does on Windows;
+    `time.monotonic` leaves it out, so a lock written before a suspend would look younger than the boot."""
+    read: list[int] = []
+
+    def clock(clk_id: int) -> int:  # the host clock: a process boundary
+        read.append(clk_id)
+        return 123 * 10**9
+
+    monkeypatch.setattr(time, "clock_gettime_ns", clock)
+    assert store.since_boot_ns() == 123 * 10**9
+    assert read == [time.CLOCK_BOOTTIME]
 
 
 @pytest.mark.parametrize("since_boot_ns", [0, 500_000_000])

@@ -1,6 +1,8 @@
 """Raw capture durability: segment rotation, fsync cadence, write failures, tail quarantine, gaps, lock."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import cast
 
@@ -210,4 +212,30 @@ def test_instance_lock_blocks_a_second_holder_and_releases(tmp_path: Path) -> No
     with InstanceLock(path), pytest.raises(AlreadyRunningError, match="collector-rest"), InstanceLock(path):
         pass
     with InstanceLock(path):  # released: can be taken again
+        pass
+
+
+HOLDER = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from quant_research.capture.lock import InstanceLock\n"
+    "with InstanceLock(Path(sys.argv[1])):\n"
+    "    print('held', flush=True)\n"
+    "    sys.stdin.readline()\n"
+)
+
+
+def test_instance_lock_held_by_another_process_is_refused_until_that_process_dies(tmp_path: Path) -> None:
+    path = tmp_path / "run" / "collector-ws.lock"
+    holder = subprocess.Popen(  # noqa: S603 - this interpreter with a fixed script
+        [sys.executable, "-c", HOLDER, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        with pytest.raises(AlreadyRunningError), InstanceLock(path):
+            pass
+    finally:
+        holder.kill()  # a crash: the OS releases the lock, no clean-up code runs
+        holder.wait(timeout=30)
+    with InstanceLock(path):
         pass

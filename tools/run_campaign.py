@@ -34,7 +34,6 @@ holds run/research.lock, 1 error (unreadable state files, a resume with other se
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import math
 import os
@@ -48,7 +47,6 @@ from pathlib import Path
 from typing import Any, cast
 
 ENV_ID = "ENV-2026.11.09"
-BELOW_NORMAL_PRIORITY_CLASS = 0x4000
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}
 TIMEFRAME_S = {"1h": 3_600, "4h": 14_400, "1d": 86_400}
 
@@ -66,14 +64,10 @@ def month_ns(y: int, m: int) -> int:
 
 
 def lower_priority() -> bool:
-    """BelowNormal process priority on Windows (the collector keeps its share of the CPU)."""
-    if sys.platform != "win32":
-        return False
-    kernel32 = ctypes.windll.kernel32
-    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-    kernel32.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
-    kernel32.SetPriorityClass.restype = ctypes.c_int
-    return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS))
+    """Below-normal priority (Windows BelowNormal, POSIX nice +10): the collector keeps its share of the CPU."""
+    from quant_research.adapters.jobhost import lower_priority as lower
+
+    return lower()
 
 
 def run_id(text: str) -> str:

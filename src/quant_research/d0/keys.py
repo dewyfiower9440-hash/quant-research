@@ -21,8 +21,10 @@ import uuid
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-DEFAULT_UPBIT_ENV = Path("C:/dev/secrets/upbit.env")
-DEFAULT_COINALYZE_ENV = Path("C:/dev/secrets/coinalyze.env")
+from quant_research.paths import default_secrets_dir
+
+DEFAULT_UPBIT_ENV = default_secrets_dir() / "upbit.env"
+DEFAULT_COINALYZE_ENV = default_secrets_dir() / "coinalyze.env"
 UPBIT_KEY_NAMES = ("UPBIT_ACCESS_KEY", "UPBIT_SECRET_KEY")
 COINALYZE_KEY_NAMES = ("COINALYZE_API_KEY",)
 MASK = "***"

@@ -323,16 +323,19 @@ def clear_state(root: Path, name: str) -> None:
 
 
 def since_boot_ns() -> int:
-    """Time since this boot. Windows: `GetTickCount64` (milliseconds since boot, sleep and hibernation included;
-    `time.monotonic` is QueryPerformanceCounter on this Python, whose behaviour over hibernation is not
-    documented). A lock older than this was written before the boot, so its holder is gone (F-025). After a
-    Fast Startup power-on the count is not reset: the rule then does nothing and the stale age alone applies."""
+    """Time since this boot. Linux: CLOCK_BOOTTIME (suspended time included). Windows: `GetTickCount64`
+    (milliseconds since boot, sleep and hibernation included; `time.monotonic` is QueryPerformanceCounter on this
+    Python, whose behaviour over hibernation is not documented). A lock older than this was written before the
+    boot, so its holder is gone (F-025). After a Fast Startup power-on the count is not reset: the rule then does
+    nothing and the stale age alone applies."""
     if sys.platform == "win32":
         import ctypes
 
         tick = ctypes.windll.kernel32.GetTickCount64
         tick.restype = ctypes.c_ulonglong
         return int(tick()) * 1_000_000
+    if sys.platform.startswith("linux"):
+        return time.clock_gettime_ns(time.CLOCK_BOOTTIME)  # suspended time included, as GetTickCount64
     return time.monotonic_ns()
 
 

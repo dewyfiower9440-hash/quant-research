@@ -6,6 +6,15 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from quant_research.paths import default_data_root
+
+
+def _default_backup_root(validated: dict[str, object]) -> Path:
+    """`qr-backup` beside the data root actually chosen (env, .env file or default), so the two never part."""
+    data_root = validated["data_root"]
+    assert isinstance(data_root, Path)  # noqa: S101 - declared above backup_root, validated as a Path
+    return data_root.parent / "qr-backup"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", frozen=True)
@@ -13,10 +22,10 @@ class Settings(BaseSettings):
     app_env: Literal["development", "test", "production"] = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     greeting_name: str = Field(default="world", min_length=1)
-    # Data lives outside the repository (design v2.1 §3.1).
-    data_root: Path = Path("C:/dev/qr-data")
+    # Data lives outside the repository (design v2.1 §3.1); env DATA_ROOT, else the platform default (paths.py).
+    data_root: Path = Field(default_factory=default_data_root)
     # ADR-008: temporary same-SSD backup until an external target is chosen (does not survive SSD failure).
-    backup_root: Path = Path("C:/dev/qr-backup")
+    backup_root: Path = Field(default_factory=_default_backup_root)
     binance_top_n: int = Field(default=50, ge=1, le=300)
     upbit_top_n: int = Field(default=20, ge=1, le=100)
 

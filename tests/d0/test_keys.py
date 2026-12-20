@@ -102,8 +102,9 @@ def test_a_missing_file_or_an_empty_variable_is_a_key_missing_error_without_valu
     path.write_bytes(f"UPBIT_ACCESS_KEY={ACCESS}\nUPBIT_SECRET_KEY={FAKE_SK}\n".encode())
     keys = load_keys(path, ("UPBIT_ACCESS_KEY", "UPBIT_SECRET_KEY"))
     assert keys["UPBIT_SECRET_KEY"].reveal() == FAKE_SK
-    assert Path("C:/dev/secrets/upbit.env") == DEFAULT_UPBIT_ENV
-    assert Path("C:/dev/secrets/coinalyze.env") == DEFAULT_COINALYZE_ENV
+    # the secrets folder as paths.default_secrets_dir at import (its rule: tests/test_paths.py)
+    assert (DEFAULT_UPBIT_ENV.name, DEFAULT_COINALYZE_ENV.name) == ("upbit.env", "coinalyze.env")
+    assert DEFAULT_UPBIT_ENV.parent == DEFAULT_COINALYZE_ENV.parent
 
 
 def test_the_key_status_says_presence_and_length_only(tmp_path: Path) -> None:

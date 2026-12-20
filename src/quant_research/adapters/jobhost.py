@@ -1,15 +1,19 @@
 """Host helpers for long-running job CLIs (bulk download, REST backfills): memory sampling via the
-Win32 API, a timestamped log that works under pythonw (no console), atomic JSON status files.
+Win32 API or /proc, a timestamped log that works under pythonw (no console), atomic JSON status files.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
+
+BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+NICE_INCREMENT = 10
 
 if sys.platform == "win32":
     import ctypes
@@ -66,10 +70,53 @@ if sys.platform == "win32":
             "peak_working_set": int(counters.PeakWorkingSetSize),
         }
 
+    def lower_priority() -> bool:
+        """BelowNormal process priority (the collector keeps its share of the CPU)."""
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        kernel32.SetPriorityClass.restype = ctypes.c_int
+        return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS))
+
 else:
 
     def memory_sample() -> dict[str, int]:
-        raise OSError("memory sampling is implemented for Windows only")
+        """The same four keys from /proc (Linux): MemAvailable, RssAnon + VmSwap (private), VmRSS, VmHWM."""
+        meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
+        status = Path("/proc/self/status").read_text(encoding="ascii")
+        return proc_memory(meminfo, status)
+
+    def lower_priority() -> bool:
+        """Niceness +10, the POSIX counterpart of BelowNormal (the collector keeps its share of the CPU)."""
+        os.nice(NICE_INCREMENT)
+        return True
+
+
+def _kib_fields(text: str) -> dict[str, int]:
+    fields: dict[str, int] = {}
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        parts = rest.split()
+        if len(parts) == 2 and parts[1] == "kB" and parts[0].isdigit():
+            fields[name.strip()] = int(parts[0]) * 1024
+    return fields
+
+
+def proc_memory(meminfo: str, status: str) -> dict[str, int]:
+    """The keys of the Windows sample from the texts of /proc/meminfo and /proc/self/status, in bytes. `private`
+    is the anonymous resident memory plus what of it is swapped out: only pages a process has touched. Windows
+    PrivateUsage is the commit charge, counted at allocation, so a Linux `private` is lower for the same program
+    and the process-memory gates and recorded peaks are not comparable across the two (re-measure thresholds)."""
+    mem, own = _kib_fields(meminfo), _kib_fields(status)
+    for name, source in (("MemAvailable", mem), ("RssAnon", own), ("VmSwap", own), ("VmRSS", own), ("VmHWM", own)):
+        if name not in source:
+            raise OSError(f"memory sampling: {name} missing from /proc")
+    return {
+        "available_ram": mem["MemAvailable"],
+        "private": own["RssAnon"] + own["VmSwap"],
+        "working_set": own["VmRSS"],
+        "peak_working_set": own["VmHWM"],
+    }
 
 
 class Log:

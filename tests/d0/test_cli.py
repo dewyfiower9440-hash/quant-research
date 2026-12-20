@@ -55,7 +55,7 @@ def test_a_root_inside_raw_ends_with_exit_2(tmp_path: Path, capsys: pytest.Captu
 
 
 def test_the_default_root_is_outside_every_repository() -> None:
-    assert Path(r"C:\dev\qr-data\d0") == cli.DEFAULT_ROOT
+    assert cli.DEFAULT_ROOT.name == "d0"  # <data root>/d0, the data root as paths.default_data_root at import
     assert store.repo_root() not in (cli.DEFAULT_ROOT, *cli.DEFAULT_ROOT.parents)
 
 

@@ -1,13 +1,14 @@
-"""Shared job-CLI helpers: status files are atomic, logs are timestamped, memory sampling works on Windows."""
+"""Shared job-CLI helpers: status files are atomic, logs are timestamped, memory sampling works on Windows and Linux."""
 
 import io
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from quant_research.adapters.jobhost import Log, memory_sample, write_json
+from quant_research.adapters.jobhost import Log, memory_sample, proc_memory, write_json
 
 
 def test_write_json_replaces_the_file_atomically(tmp_path: Path) -> None:
@@ -43,11 +44,53 @@ def test_log_escapes_characters_the_console_cannot_encode(tmp_path: Path, monkey
     assert "\\u5e01" in raw.getvalue().decode("cp949")  # the console gets an escape, not a crash
 
 
-def test_memory_sample_reports_this_process_or_fails_loudly_off_windows() -> None:
-    if sys.platform == "win32":
-        mem = memory_sample()
-        assert mem["available_ram"] > 0 and mem["private"] > 0
-        assert mem["peak_working_set"] >= mem["working_set"] > 0
-    else:
-        with pytest.raises(OSError, match="Windows only"):
-            memory_sample()
+def test_memory_sample_reports_this_process() -> None:
+    mem = memory_sample()
+    assert set(mem) == {"available_ram", "private", "working_set", "peak_working_set"}
+    assert mem["available_ram"] > 0 and mem["private"] > 0
+    assert mem["peak_working_set"] >= mem["working_set"] > 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc exists on Linux only")
+def test_memory_sample_private_grows_with_an_allocation() -> None:
+    before = memory_sample()["private"]
+    block = bytearray(64 * 2**20)  # zero-filled: the pages are touched, so they count
+    after = memory_sample()["private"]
+    assert after - before >= 48 * 2**20
+    del block
+
+
+MEMINFO = "MemTotal:        8000000 kB\nMemFree:          100000 kB\nMemAvailable:    5000000 kB\n"
+STATUS = "Name:\tpython\nVmHWM:\t  300000 kB\nVmRSS:\t  250000 kB\nRssAnon:\t  200000 kB\nVmSwap:\t    1000 kB\n"
+
+
+def test_proc_memory_reads_the_kernel_fields_in_bytes() -> None:
+    assert proc_memory(MEMINFO, STATUS) == {
+        "available_ram": 5_000_000 * 1024,
+        "private": 201_000 * 1024,
+        "working_set": 250_000 * 1024,
+        "peak_working_set": 300_000 * 1024,
+    }
+
+
+LOWER = (
+    "import os\n"
+    "from quant_research.adapters.jobhost import lower_priority\n"
+    "before = os.nice(0)\n"
+    "print(lower_priority(), os.nice(0) - before)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX nice; Windows sets BelowNormal through the Win32 API")
+def test_lower_priority_raises_the_niceness_of_its_own_process_only() -> None:
+    """Long research jobs leave the CPU to the collectors (Windows: BelowNormal; POSIX: nice +10). It runs in a
+    child process: a test must not lower the priority of the test runner."""
+    said = subprocess.run(  # noqa: S603 - this interpreter with a fixed script
+        [sys.executable, "-c", LOWER], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert said.stdout.split() == ["True", "10"]
+
+
+def test_proc_memory_names_a_missing_field() -> None:
+    with pytest.raises(OSError, match="RssAnon"):
+        proc_memory(MEMINFO, STATUS.replace("RssAnon", "Other"))

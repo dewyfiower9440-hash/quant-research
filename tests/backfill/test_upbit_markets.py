@@ -3,6 +3,10 @@ candle request group with D0's seconds candles. Pure, no network."""
 
 from __future__ import annotations
 
+import sys
+import time
+from collections.abc import Callable
+
 import pytest
 
 from quant_research.backfill import upbit_markets
@@ -93,6 +97,21 @@ def test_the_lock_tests_hold_on_a_machine_that_booted_seconds_ago(monkeypatch: p
     failed on CI only. The tests pass `uptime_ns`, so they hold whatever the machine's uptime is."""
     monkeypatch.setattr(upbit_markets, "_since_boot_ns", lambda: 30 * NS)  # the host clock: a process boundary
     test_a_fresh_d0_lock_holds_the_backfill_and_a_stale_or_missing_one_does_not()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="CLOCK_BOOTTIME is Linux")
+def test_since_boot_uses_the_boot_clock_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As D0's `store.since_boot_ns`: suspended time counts (CLOCK_BOOTTIME), not `time.monotonic`."""
+    read: list[int] = []
+
+    def clock(clk_id: int) -> int:  # the host clock: a process boundary
+        read.append(clk_id)
+        return 77 * NS
+
+    monkeypatch.setattr(time, "clock_gettime_ns", clock)
+    since_boot: Callable[[], int] = getattr(upbit_markets, "_since_boot_ns")  # noqa: B009
+    assert since_boot() == 77 * NS
+    assert read == [time.CLOCK_BOOTTIME]
 
 
 def test_a_d0_lock_from_before_this_boot_does_not_hold_the_backfill() -> None:

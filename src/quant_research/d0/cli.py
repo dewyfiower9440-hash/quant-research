@@ -30,8 +30,9 @@ from quant_research.d0.net import (
     HardStopError,
     SystemClock,
 )
+from quant_research.paths import default_data_root
 
-DEFAULT_ROOT = Path(r"C:\dev\qr-data\d0")
+DEFAULT_ROOT = default_data_root() / "d0"
 USER_AGENT = "d0-collector/0.1"
 EXIT_OK, EXIT_FAILED, EXIT_STOPPED, EXIT_LOCKED = 0, 2, 3, 4
 
