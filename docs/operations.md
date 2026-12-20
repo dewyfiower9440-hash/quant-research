@@ -758,15 +758,20 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 쓰는 것: `qr-data/run/e1-f1b-r0/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_e1_<alpha>.npz`, 임시 데이터베이스 `tmp/`, 판정 `report.md`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
 - 시험(`--trial --experiment e1`): 씨앗 9, `qr-data/run/e1-f1b-r0-trial/`, 판정하지 않는다.
 - 예상 시간: 약 95~100시간(2026-12-17~18 시험 속도). F1b 때의 속도가 나오면 약 41시간이다. 시험 때 CPU가 최대 주파수의 약 53 %로 돌았다(전원 구성표 "균형 조정"). 시작 전에 전원 모드와 열 상태를 본다.
-- **리눅스 실행(2026-12-20부터, ADR-083 보강 5).**
-  - 고정 작업 트리는 `/home/csh/dev/auto/code-e1`이다(같은 커밋 `3fab4ff`).
-  - 모든 호출에 `--root /home/csh/dev/qr-data`를 붙이고, 표준 출력은 같은 폴더 `run/e1-f1b-r0/stdout-*.log`로 보낸다. 예:
+- **리눅스 실행(2026-12-20부터, ADR-083 보강 5·6).**
+  - `3fab4ff`는 리눅스에서 돌지 않는다(`memory_sample`). 그래서 E1은 등록 문서 8절의 재등록 커밋에 다시 등록했다(보강 6).
+  - 고정 작업 트리는 `/home/csh/dev/auto/code-e1-linux`다(재등록 커밋, csh 소유, `uv sync --frozen`). 옛 `/home/csh/dev/auto/code-e1`(`3fab4ff`)은 쓰지 않는다.
+  - 측정은 csh로 돌린다. 모든 호출에 `--experiment e1 --root /home/csh/dev/qr-data`를 붙인다. 표준 출력은 `run/e1-f1b-r0/stdout-*.log`로 보내고, `--report` 전에는 읽지 않는다. root 세션에서 부를 때의 예:
   ```
-  cd ~/dev/auto/code-e1
-  uv run python tools/measure_f1b_confirm.py --experiment e1 --root /home/csh/dev/qr-data --check-only
-  uv run python tools/measure_f1b_confirm.py signal --alpha slow_reversion --experiment e1 --root /home/csh/dev/qr-data >> ~/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1
+  E="runuser -u csh -- env HOME=/home/csh PATH=/home/csh/.local/bin:/usr/bin:/bin bash -c"
+  $E 'cd /home/csh/dev/auto/code-e1-linux && uv run python tools/measure_f1b_confirm.py --experiment e1 --root /home/csh/dev/qr-data --check-only'
+  $E 'cd /home/csh/dev/auto/code-e1-linux && uv run python tools/measure_f1b_confirm.py signal --alpha slow_reversion --experiment e1 --root /home/csh/dev/qr-data --max-hours 6 >> /home/csh/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1'
   ```
-  - Windows에서 멈춘 행은 `run/e1-f1b-r0-win-aborted/`에 보관하고 읽지 않는다.
+  - 예상 시간은 약 25시간이다(리눅스 시험, 등록 문서 8절). 실측 누적이 38시간을 넘으면 멈추고 보고한다.
+  - 리눅스 시험 행은 `run/e1-f1b-r0-trial/`에 있다. Windows 시험 행은 `run/e1-f1b-r0-trial-win/`으로 옮겼다.
+  - 보관만 하고 읽지 않는 것:
+    - Windows에서 멈춘 행: `run/e1-f1b-r0-win-aborted/`
+    - `3fab4ff`로 리눅스에서 실패한 출력: `run/e1-f1b-r0-linux-3fab4ff/`
 - 판정 뒤: `report.md`의 판정은 E3가 끝날 때까지 잠정이다(ADR-083 보강 2). 판정 문서에는 행의 등록 sha가 등록 문서의 sha256과 같은지, 설정 파일 sha256이 측정 뒤에도 같은지를 함께 적는다.
 
 ## 29. E3·E2 측정 도구 (2026-12-18, ADR-083 구현 메모, task `powerplan` P3c) — 등록 전, 절차의 뼈대

@@ -108,7 +108,7 @@ SETUP_NAME = "funnel-power-m4v21.setup.json"  # the harness v2.1 setup (symbols,
 # code commit just before the document's own commit). Empty = not registered yet: every non-trial call exits 3
 REGISTRATION_SHA256: dict[str, str] = {
     "f1b": "6cc6ddce79f66fa28a008d5469bcc00ad8869e96a3b473a0f92ad14a95e73cc7",
-    "e1": "897eca7d399b8eee392307ee61b9006d6ee66e09c91811c686da85a29f88a649",
+    "e1": "e8e706757614ea5055f7649c040a8e5154d3d83bbc529e881250fc0c0b55969c",
 }
 # sha256 of the harness setup file an experiment registered (start N, strengths, volumes: they decide the R0 bar and
 # the planted signal, and they are in no settings digest). F1b registered none; E1's is in its registration document

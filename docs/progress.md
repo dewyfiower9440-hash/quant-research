@@ -1450,3 +1450,17 @@
   - 1d 작업의 TONUSDT `constituents_failed` 경고는 Windows에서도 12-18부터 나던 것이다.
 - **공백:** `docs/measurements/2026-12-20-m2-collection-gap.md`. T0 실시간은 약 9.9~10.2 h, D0와 시간 단위 데이터셋은 15.8~17.5 h다. Windows 중지 시각은 받지 못했다.
 - **환경:** root PATH에 `uv`, `ruff`, `python` 링크를 두었다(`/root/.local/bin`). 세 저장소의 게이트를 선언된 그대로 돌리기 위해서다.
+
+## powerplan P2c (2026-12-20~): E1 리눅스 재등록과 측정 (계획 `docs/plans/2026-12-20-powerplan-p2c.md`, ADR-083 보강 6)
+- **재등록 전 점검:**
+  - `785142e`에서 `digest(E1)`은 `753d2b78…`이고, 설정 파일 sha는 `70a0df42…`다. 둘 다 등록 문서와 같다.
+  - 여유 메모리는 수집기가 함께 도는 상태에서 4,032 MB였다.
+- **데이터 정리(csh, 읽지 않음):**
+  - `3fab4ff`로 실패한 출력 → `run/e1-f1b-r0-linux-3fab4ff/`
+  - Windows 시험 → `run/e1-f1b-r0-trial-win/`
+- **리눅스 시험**(씨앗 9, 키 2개씩):
+  - 네 부분 모두 exit 0이었다.
+  - 키당 시간은 19~48초였다. Windows 시험의 1/4~1/7이다.
+  - 최대 439 MB, 여유 메모리 최소 3,783 MB였다.
+  - 예상은 25시간, 멈춤 기준은 38시간이다.
+- **재등록:** 등록 문서 8절과 `REGISTRATION_SHA256["e1"]`(`e8e70675…`, 옛 `897eca7d…`).
