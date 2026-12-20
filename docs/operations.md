@@ -894,3 +894,66 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다.
   - **정보 차단:** `--report` 전에는 행의 후보·판정 필드를 읽지 않는다.
 - 쓰는 것: `qr-data/run/cost-defect/`(시험은 `cost-defect-trial/`). 종료 코드는 0 끝, 3 거부, 2 인자 오류다.
+
+## 35. 리눅스 수집기 운영 (systemd 사용자 유닛) (2026-12-20, task `migrate-m2`)
+- 2026-12-20 19:04 KST부터 리눅스(`csh@192.168.200.145`)에서 다음이 돈다. 모두 csh의 systemd 사용자 유닛이다.
+  - T0 수집기
+  - D0 작업 6종
+  - 주간 리뷰
+- Windows 예약 작업(`register_*.ps1`)은 되돌리기용으로 저장소에 남긴다. Windows PC는 꺼져 있다.
+- 유닛 원본은 `deploy/systemd/`에 있고, `~csh/.config/systemd/user/`에 설치된다. linger를 켜 두었다(`loginctl enable-linger csh`). 그래서 로그인하지 않아도 부팅 때 시작한다. Windows의 S4U에 해당한다.
+  - `qr-collector-supervisor.service`:
+    - `Restart=always`라서 멈추면 60초 뒤 다시 시작한다.
+    - 정지할 때는 `run/STOP`을 쓰고, supervisor가 자식을 닫을 때까지 기다린다(`TimeoutStopSec=90`).
+  - `qr-d0@<job>.service` + `qr-d0-<job>.timer` 6개:
+    - 시각은 Windows와 같다(`docs/d0.md` Scheduled tasks).
+    - oneshot이라 앞 실행이 끝나지 않으면 새 실행을 시작하지 않는다.
+    - exit 4(잠금 보유)는 실패로 치지 않는다.
+    - 실행 제한은 2시간이다.
+  - `qr-weekly-review.service` + `.timer`: 월요일 09:00에 research.db를 백업한 뒤 리뷰를 쓴다(`run/weekly-review/`).
+  - 모든 유닛은 `DATA_ROOT=%h/dev/qr-data`를 명시하고, 비밀은 담지 않는다. 키는 `d0/keys.py`가 `~/dev/secrets`에서 읽는다.
+- root(Claude Code 세션)에서는 csh의 매니저에 붙어서 조작한다.
+  ```bash
+  U="runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemctl --user"
+  $U list-timers 'qr-*'
+  $U show qr-collector-supervisor.service -p ActiveState -p NRestarts
+  $U show qr-d0@1m.service -p Result -p ExecMainStatus
+  runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 journalctl --user -u 'qr-d0@*' --since -1h --no-pager
+  ```
+  - 저널은 csh로 읽는다. root에서 쓰는 `journalctl -M csh@ --user`는 "Connecting to a machine as non-root is not supported"로 실패한다. `_UID=1000 --user-unit=`은 아무것도 보여 주지 않는다(2026-12-20에 확인).
+  - `disable`, `enable`, `is-enabled` 같은 유닛 파일 명령은 glob(`'qr-d0-*.timer'`)을 받지 않는다. 유닛 이름을 하나씩 적는다. `stop`, `start`, `list-*`는 glob을 받는다.
+- qr-data에 쓰는 명령은 root가 아니라 csh로 돌린다: `runuser -u csh -- env DATA_ROOT=/home/csh/dev/qr-data ...`. root가 쓴 파일은 csh로 도는 수집기가 고치거나 지우지 못한다.
+- 실행 환경(코드 배포):
+  - `~/dev/qr-collector-env`: editable 설치다. Windows와 같이 저장소 작업 트리가 곧 실행 코드다. 코드를 바꾼 뒤에는 supervisor만 다시 시작하면 된다.
+  - `~/dev/qr-d0-env`: 복사 설치이고, `_build_sha.txt`에 빌드한 커밋이 적혀 있다. D0 코드를 바꾸면 다시 빌드한다.
+  - 빌드: `tools/build_runtime_env.sh collector|d0 [--apply]`. 기본은 dry run이다. csh로, 해당 유닛을 멈춘 뒤 돌린다.
+    - 다음 경우에는 exit 3으로 거부한다:
+      - 잠금을 가진 작업이 있을 때
+      - 켜진 유닛이 있을 때
+      - 사용자 매니저에 물어볼 수 없을 때
+      - 남은 D0 잠금이 있을 때
+      - (d0 빌드) src, pyproject, uv.lock에 커밋되지 않은 변경이 있을 때
+    ```bash
+    B="runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh PATH=/home/csh/.local/bin:/usr/bin:/bin bash /home/csh/dev/auto/code/tools/build_runtime_env.sh"
+    # D0
+    $U stop 'qr-d0-*.timer'   # 돌던 qr-d0@ 작업이 끝나기를 기다린다
+    $B d0 --apply
+    $U start qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer
+    # T0 수집기
+    $U stop qr-collector-supervisor.service
+    $B collector --apply
+    $U start qr-collector-supervisor.service
+    ```
+  - 유닛 파일을 바꾸면 csh로 `tools/install_systemd_units.sh [--apply]`를 돌린다. `daemon-reload`까지 하고, 유닛을 켜거나 시작하지는 않는다.
+- 되돌리기:
+  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
+  2. `~csh/.config/systemd/user/qr-*`를 지우고 `daemon-reload`
+  3. `loginctl disable-linger csh`
+  - Windows 분기 코드는 그대로라서, Windows 작업을 다시 켜면 예전처럼 돈다.
+  - 두 곳을 동시에 켜지 않는다. 같은 IP의 API 한도를 나눠 쓰게 된다.
+- Binance 금지(418)를 받았을 때:
+  - D0는 정지 파일로 멈춘다(exit 3).
+  - T0 supervisor는 금지 뒤 exit 0으로 끝나지만(`capture/run.py:836-837`), `Restart=always` 때문에 60초 뒤 다시 시작한다. Windows의 1분 반복 트리거와 같다.
+  - 그래서 금지가 나면 `$U stop qr-collector-supervisor.service`로 직접 멈춘다. 다시 켤 때는 `$U start ...`로 한다.
+- 이전 때 생긴 수집 공백은 `docs/measurements/2026-12-20-m2-collection-gap.md`에 있다. T0 실시간은 약 9.9~10.2 h, D0와 시간 단위 데이터셋은 15.8~17.5 h다.
+  - 공백은 컷오버 뒤 첫 1d 실행 전에 잰다. 1d 작업이 D0 조각 파일을 합치기 때문이다.

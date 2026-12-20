@@ -1428,3 +1428,25 @@
   - 고정 트리 `code-e1`: `3fab4ff`, 변경 없음, 등록 문서 sha `897eca7d…`.
 - **결과 전 기록.** ADR-083 보강 5(E1 실행 환경 변경), operations §28 리눅스 명령, environment ENV-2026.12.20-linux.
 - **고친 환경.** 리눅스 시계가 RTC를 지역 시간으로 읽고 NTP가 꺼져 9시간 틀려 있었다. 사용자가 `timedatectl`로 고쳤다.
+
+## migrate M2 (2026-12-20): 수집기와 Windows 전용 코드를 리눅스로 (계획 `docs/plans/2026-12-20-migrate-m2.md`)
+- **코드** (`527b8e7`, CI 50594993446):
+  - `paths.py`의 기본 경로가 `DATA_ROOT`와 `QR_SECRETS_DIR`을 따른다.
+  - 리눅스 `memory_sample`은 `/proc`를 읽는다.
+  - 부팅 이후 시간은 `CLOCK_BOOTTIME`을 쓴다.
+  - `lower_priority`는 `nice 10`이다.
+  - Windows 분기는 그대로 두었다.
+- **배포** (`fc9d13a`, CI 50600075204):
+  - `deploy/systemd/`의 유닛 10개
+  - `tools/build_runtime_env.sh`
+  - `tools/install_systemd_units.sh`
+  - `tools/collection_gap.py`
+  - 리뷰는 3회 했다. low 3건은 후속 과제로 남겼다: PID 재사용, 다른 사용자 PID의 EPERM, 검사 중 잠금 파일이 사라지는 경우.
+- **가동:**
+  - linger를 켰다.
+  - 실행 환경 2개를 `fc9d13a`에서 빌드했다.
+  - 시험 가동(컷오버 18:48:30 KST): D0 6종이 모두 성공했고, supervisor는 10분 동안 재시작 0회, 경고 0건이었다.
+  - 상시 가동은 19:04에 시작했다. 1시간 점검(20:04)에서 실패 유닛 0개, 재시작 0회, D0 로그는 info 195줄이고 경고는 없었다. raw와 D0 모두 계속 쌓이고 있다.
+  - 1d 작업의 TONUSDT `constituents_failed` 경고는 Windows에서도 12-18부터 나던 것이다.
+- **공백:** `docs/measurements/2026-12-20-m2-collection-gap.md`. T0 실시간은 약 9.9~10.2 h, D0와 시간 단위 데이터셋은 15.8~17.5 h다. Windows 중지 시각은 받지 못했다.
+- **환경:** root PATH에 `uv`, `ruff`, `python` 링크를 두었다(`/root/.local/bin`). 세 저장소의 게이트를 선언된 그대로 돌리기 위해서다.

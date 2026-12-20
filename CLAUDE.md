@@ -341,8 +341,13 @@ Stack: Python (uv)
   `csh@192.168.200.145:/home/csh/dev` (repos, `qr-data`, `qr-backup`, `archive/`, `_migrate/claude-home` = the
   `~/.claude` copy, not active until M3); the Linux gate passed (ENV-2026.12.20-linux). E1 restarts there from scratch
   (ADR-083 addendum 5: same commit / seeds, `--root /home/csh/dev/qr-data`, fixed tree `/home/csh/dev/auto/code-e1`;
-  the stopped Windows rows sit unread in `run/e1-f1b-r0-win-aborted/`). Collectors and the Claude hooks stay on
-  Windows until M2 / M3
+  the stopped Windows rows sit unread in `run/e1-f1b-r0-win-aborted/`)
+- Linux migration M2 / M3 (2026-12-20, plan `docs/plans/2026-12-20-migrate-m2.md`): the Claude hooks run as root from
+  `/root/.claude`; the collectors (T0 supervisor, six D0 timers, weekly review) run since 19:04 KST as systemd user
+  units of csh with linger (`deploy/systemd/`, `tools/install_systemd_units.sh`, environments by
+  `tools/build_runtime_env.sh`, runbook `docs/operations.md` §35); `paths.py` defaults follow `DATA_ROOT`; the
+  migration gap `docs/measurements/2026-12-20-m2-collection-gap.md` (`tools/collection_gap.py`). The Windows
+  `register_*.ps1` stay for a rollback
 - Living records: `docs/progress.md` (per-task status), `docs/decisions.md` (ADR), `docs/failures.md`
   (errors, repro, root cause, attempts), `docs/test-results.md`, `docs/measurements/`
 - Data lives OUTSIDE the repo: `C:\dev\qr-data` (raw JSONL, lake, meta SQLite, backups). Never commit data.
@@ -413,4 +418,8 @@ Stack: Python (uv)
 - A test pinned a backtest's pooled SR with `==` to all 16 digits: it passed on Windows and failed on the Linux CI in the last digits (run 50239743862) → pin SRs computed through polars / numpy with `pytest.approx(..., rel=1e-12)`; closed-form values such as `expected_max_sr` compared equal on both (2026-12-18)
 - A `PanelStore.key` digest captured on Windows failed on the Linux CI (run 50459404086): the key hashes the sizes of the parquet files the test wrote, which most likely differed by platform (paths and the other inputs look platform-free; the size difference and its cause, float bits or parquet encoding, are unverified) → never pin a shard-key digest; compare two keys computed in the same run (e.g. with the change switched off) (2026-12-19)
 - A "fail first" check ran `tools/run_null_pipeline.py --seed 56` before its refusal existed and the tool started a real measurement on `qr-data` (stopped after 2 minutes, nothing written outside a temp folder) → a test that calls a tool's `main` sets `DATA_ROOT` to an empty temp folder first, also when the call is expected to be refused (2026-12-17)
+- Claude Code runs as root but qr-data, the secrets and the collectors belong to csh: a file root writes there cannot be changed by the csh collectors, and `DATA_ROOT` is deliberately not in the Claude settings → run every command that writes to qr-data as `runuser -u csh -- env DATA_ROOT=/home/csh/dev/qr-data ...`, `chown -R csh:csh` the repository after root ran anything in it, and reach csh's units with `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemctl --user ...` (without it the query fails, and `build_runtime_env.sh` refuses) (2026-12-20)
+- On Linux `memory_sample()["private"]` is RssAnon + VmSwap (touched pages), not the Windows commit charge the campaign gate (2,048 MB) and the measurement tools' free-memory stop (3,000 MB) were tuned on → re-measure on Linux before trusting those thresholds there (2026-12-20)
+- `tools/measure_{f1b_confirm,e2,e3,e7,source5,cost_defect}.py` default their data root to `C:/dev/qr-data` → on Linux always pass `--root /home/csh/dev/qr-data`; `bulk_universe.py` and `phase0_probe.py` have no `--root` and on Linux write to a repo-relative `C:/dev/qr-data/...` folder (`Path("C:/...")` is relative there) → do not run them on Linux until ported; `fetch_external.py --sources coinalyze` needs `--coinalyze-env /home/csh/dev/secrets/coinalyze.env` (2026-12-20)
+- `tools/collection_gap.py` reads file names: the D0 1d job compacts the day's parts, after which the D0 gap cannot be measured → after any collector switch-over, measure the gap before the first 1d run (09:17:15 KST) (2026-12-20)
 - Repos copied by `tar | ssh` from Windows to Linux showed every file modified: the Windows checkouts have `core.autocrlf=true` (CRLF working files) → after copying, run `git checkout -- .` on Linux once `git diff --ignore-cr-at-eol --stat` is empty; also delete a copied stale `.git/index.lock` (2026-12-20)
