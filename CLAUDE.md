@@ -337,6 +337,12 @@ Stack: Python (uv)
   formats); `docs/live-rehearsal.md` lists the user-only decisions. No keys, no orders from this machine.
 - Phase 1 status: IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING; carry-over issues OPS-001..010 in `docs/operations.md`
 - Environment versions (separate from the code version): `docs/environment.md`
+- Linux migration (migrate M1, 2026-12-20, plan `docs/plans/2026-12-20-migrate-linux.md`): copies on
+  `csh@192.168.200.145:/home/csh/dev` (repos, `qr-data`, `qr-backup`, `archive/`, `_migrate/claude-home` = the
+  `~/.claude` copy, not active until M3); the Linux gate passed (ENV-2026.12.20-linux). E1 restarts there from scratch
+  (ADR-083 addendum 5: same commit / seeds, `--root /home/csh/dev/qr-data`, fixed tree `/home/csh/dev/auto/code-e1`;
+  the stopped Windows rows sit unread in `run/e1-f1b-r0-win-aborted/`). Collectors and the Claude hooks stay on
+  Windows until M2 / M3
 - Living records: `docs/progress.md` (per-task status), `docs/decisions.md` (ADR), `docs/failures.md`
   (errors, repro, root cause, attempts), `docs/test-results.md`, `docs/measurements/`
 - Data lives OUTSIDE the repo: `C:\dev\qr-data` (raw JSONL, lake, meta SQLite, backups). Never commit data.
@@ -407,3 +413,4 @@ Stack: Python (uv)
 - A test pinned a backtest's pooled SR with `==` to all 16 digits: it passed on Windows and failed on the Linux CI in the last digits (run 50239743862) → pin SRs computed through polars / numpy with `pytest.approx(..., rel=1e-12)`; closed-form values such as `expected_max_sr` compared equal on both (2026-12-18)
 - A `PanelStore.key` digest captured on Windows failed on the Linux CI (run 50459404086): the key hashes the sizes of the parquet files the test wrote, which most likely differed by platform (paths and the other inputs look platform-free; the size difference and its cause, float bits or parquet encoding, are unverified) → never pin a shard-key digest; compare two keys computed in the same run (e.g. with the change switched off) (2026-12-19)
 - A "fail first" check ran `tools/run_null_pipeline.py --seed 56` before its refusal existed and the tool started a real measurement on `qr-data` (stopped after 2 minutes, nothing written outside a temp folder) → a test that calls a tool's `main` sets `DATA_ROOT` to an empty temp folder first, also when the call is expected to be refused (2026-12-17)
+- Repos copied by `tar | ssh` from Windows to Linux showed every file modified: the Windows checkouts have `core.autocrlf=true` (CRLF working files) → after copying, run `git checkout -- .` on Linux once `git diff --ignore-cr-at-eol --stat` is empty; also delete a copied stale `.git/index.lock` (2026-12-20)

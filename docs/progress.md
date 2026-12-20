@@ -1407,3 +1407,24 @@
   - main ff `12fa665`, CI run 50473040390 success.
   - 작업 트리 게이트 한 번은 메시지 때문에 백그라운드로 넘어가 검증으로 세지 않았다. 포그라운드에서 다시 돌렸다.
   - 계획을 닫았다.
+
+## migrate M1 (2026-12-20): 리눅스로 이전, E1 재시작 준비 (계획 `docs/plans/2026-12-20-migrate-linux.md`)
+- **대상.** `csh@192.168.200.145`, Fedora 45. 리눅스 쪽 경로는 `/home/csh/dev`다. Docker나 쿠버네티스는 쓰지 않고 uv로 직접 설치한다.
+- **옮긴 것.**
+  - 저장소(`.git` 포함): code, dashboard, vault, tools, memo-board, `_wt/claude-config`.
+  - `~/.claude` 보관본: `~/dev/_migrate/claude-home`. 켜는 것은 M3에서 한다.
+  - 보관 tar.gz 10개: `~/dev/archive`.
+  - qr-data와 qr-backup: 3,230개 단위, 실패 0, 약 8.7시간. Wi-Fi끼리라 3.5~5 MB/s였다.
+- **버린 것(옮기지 않음, 이 PC에서는 지우지 않음).**
+  - 작업 트리 23개. 모두 main 안에 있고 수정이 없었다.
+  - 가상환경과 수집기 환경 4개.
+  - 캐시와 시험 잔여물.
+- **확인.**
+  - 저장소마다 HEAD와 fsck가 같았다. Windows `autocrlf`로 CRLF였던 파일은 LF로 다시 체크아웃했고, 내용 차이는 없었다.
+  - 파일 목록을 비교했다. 복사 시작 전 파일 173,807개 가운데 빠지거나 크기가 다른 것은 0개였다. 차이는 모두 복사 뒤 수집기가 쓰거나 정리한 파일이다(D0 `_parts`, raw, lake 최신 파일). 이 차이분은 M2 전환 때 맞춘다.
+  - sha256이 같았다: research.db, validator.db, validator-trials.db, `run/funnel-power-m4v21.setup.json`(`70a0df42…`). catalog.db는 복사 뒤 11:03에 Windows에서 바뀌었다.
+  - 리눅스의 catalog.db와 research.db는 `integrity_check` ok였다.
+  - 리눅스 게이트: 3,135 passed, 커버리지 95.53 %, 4분 58초. 출력은 `tail`로 줄여 봤다.
+  - 고정 트리 `code-e1`: `3fab4ff`, 변경 없음, 등록 문서 sha `897eca7d…`.
+- **결과 전 기록.** ADR-083 보강 5(E1 실행 환경 변경), operations §28 리눅스 명령, environment ENV-2026.12.20-linux.
+- **고친 환경.** 리눅스 시계가 RTC를 지역 시간으로 읽고 NTP가 꺼져 9시간 틀려 있었다. 사용자가 `timedatectl`로 고쳤다.
