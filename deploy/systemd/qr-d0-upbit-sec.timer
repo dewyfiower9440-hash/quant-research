@@ -1,0 +1,12 @@
+# D0 job upbit-sec on the schedule of its Windows task qr-d0-upbit-sec (local time, KST).
+[Unit]
+Description=quant-research D0 job upbit-sec schedule
+
+[Timer]
+OnCalendar=*-*-* *:00/5:30
+AccuracySec=1s
+Persistent=true
+Unit=qr-d0@upbit-sec.service
+
+[Install]
+WantedBy=timers.target

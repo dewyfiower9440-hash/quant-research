@@ -1,0 +1,17 @@
+# One scheduled D0 run: `python -m quant_research.d0.cli --once <job>` (the Linux form of the qr-d0-* tasks of
+# tools/register_d0_task.ps1). The instance name is the job; each qr-d0-<job>.timer starts its instance.
+# The interpreter is the D0 environment of tools/build_runtime_env.sh d0 (a copied install with
+# _build_sha.txt), never the project's .venv. A oneshot unit that is still running is not started again
+# (Windows: MultipleInstances IgnoreNew); the job's own lock under <root>/_state/locks backs that up.
+# Exit 4 (another run holds the lock) is an outcome, not a failure; 3 (HTTP 418 stop file) stays a failure.
+[Unit]
+Description=quant-research D0 job %i
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/dev/qr-d0-env/bin/python -m quant_research.d0.cli --once %i
+SuccessExitStatus=4
+TimeoutStartSec=2h

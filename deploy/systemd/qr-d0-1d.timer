@@ -1,0 +1,12 @@
+# D0 job 1d on the schedule of its Windows task qr-d0-1d (local time, KST).
+[Unit]
+Description=quant-research D0 job 1d schedule
+
+[Timer]
+OnCalendar=*-*-* 09:17:15
+AccuracySec=1s
+Persistent=true
+Unit=qr-d0@1d.service
+
+[Install]
+WantedBy=timers.target

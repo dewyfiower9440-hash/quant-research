@@ -1,0 +1,15 @@
+# The weekly research review (tools/register_weekly_review_task.ps1 on Windows): a research.db backup first,
+# then the review of the campaign and measurement state files, read-only. Runs from the project's .venv as the
+# Windows task did. -DirectionShareMin 0.3 as registered for c3 (docs/operations.md); the review goes to
+# <data root>/run/weekly-review (tools/install_systemd_units.sh creates it). Windows priority 7 -> Nice=10.
+[Unit]
+Description=quant-research weekly research review
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Nice=10
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/backup_research_db.py --log-file %h/dev/qr-data/logs/research-backup.log
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/brain_weekly_report.py --run %h/dev/qr-data/run --out %h/dev/qr-data/run/weekly-review --direction-share-min 0.3 --backups %h/dev/qr-data/backups --log-file %h/dev/qr-data/logs/weekly-review.log
+TimeoutStartSec=1h

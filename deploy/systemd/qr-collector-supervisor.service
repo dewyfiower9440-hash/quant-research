@@ -1,0 +1,27 @@
+# T0 collectors (rest + ws) under their supervisor: the Linux form of the Task Scheduler entry of
+# tools/register_collector_task.ps1 -S4U (runs whether or not the user is logged on: `loginctl enable-linger`).
+# The interpreter is the collector environment of tools/build_runtime_env.sh collector (an editable install:
+# the code is this checkout's, `git_sha` comes from it), never the project's .venv (v2.5 N01).
+# Windows restarted a dead supervisor through a 1-minute repeating trigger; here Restart= does it.
+[Unit]
+Description=quant-research T0 collector supervisor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/dev/qr-collector-env/bin/python -m quant_research.capture.run supervisor --log-dir %h/dev/qr-data/logs
+Restart=always
+RestartSec=60
+# Stop through the operator STOP file (capture/run.py: the supervisor sees it within 5 s and gives its children
+# 30 s to close their segments), wait for the supervisor, then signal only what is left. The supervisor removes
+# the file when it starts again.
+ExecStop=/bin/sh -c 'touch %h/dev/qr-data/run/STOP; while kill -0 $MAINPID 2>/dev/null; do sleep 1; done'
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target
