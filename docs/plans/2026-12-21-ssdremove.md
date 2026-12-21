@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: ssdremove
 ---
 
@@ -108,13 +108,13 @@ task: ssdremove
 - [x] 6. 수집기 환경을 확인한다.
   - `qr-collector-env`는 editable이라 다시 설치할 필요가 없다.
   - `qr-d0-env`는 thermal을 쓰지 않으므로 다시 만들지 않는다.
-- [ ] 7. 경보가 닫히게 한다.
+- [x] 7. 경보가 닫히게 한다.
   - 실행 중인 rest 프로세스에는 옛 모니터 코드가 올라가 있으므로 `qr-collector-supervisor`를 재시작해야 한다.
   - 재시작은 수 초의 수집 공백을 남긴다. **재시작 직전에 사용자에게 묻는다.**
   - 확인
     - supervisor가 active이고 하트비트가 최신이다.
     - 새 `ssd_monitor` finding이 없다(`run/alerts.json`의 finding 키만 읽는다).
-- [ ] 8. 계획을 닫는다(`status: done`) → 커밋 → push → CI.
+- [x] 8. 계획을 닫는다(`status: done`) → 커밋 → push → CI.
 
 ## 리스크
 - **관문 제거가 다른 정지 사유까지 지울 위험.** 메모리·디스크·램 관문은 그대로 두는지 테스트로 확인한다.

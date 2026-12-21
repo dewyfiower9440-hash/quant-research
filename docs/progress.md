@@ -1477,3 +1477,4 @@
 - **제거:** `capture/thermal.py`, 수집기·연구·도구의 온도 관문, 모니터의 `ssd_monitor`·`ssd_temp` 점검, Windows 감시 스크립트 2개, `tests/capture/test_thermal.py`.
 - **테스트:** 모니터와 연구 관문 테스트를 새 동작으로 바꿨다(SSD 상태 파일이 있어도 막지 않고, 없어도 경보가 없다). `test_klines_download`의 정지 테스트는 지우지 않고 일반 관문 정지 테스트로 이름과 사유 문자열만 바꿨다(계획은 삭제였으나 정지 경로의 검증을 남기려고).
 - **문서:** operations OPS-002 폐지 표시, decisions "ADR-012 폐지".
+- **수집기 재시작**(2026-12-21 18:10:15~18:10:25 KST, 사용자 승인): `qr-collector-supervisor`를 재시작해 새 모니터 코드를 실었다. 실시간 수집 공백은 약 10초다. 첫 모니터 점검(18:11:56)에서 `ssd_monitor` incident가 닫혔고, 열린 incident는 0건이다. 계획을 닫았다.
