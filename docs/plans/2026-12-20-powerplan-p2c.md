@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: powerplan
 ---
 
@@ -71,30 +71,30 @@ task: powerplan
   - 키·`seconds`·`peak_mb`·`free_mb`만 읽는다.
   - 자 시장 만들기 시간과 짝·배치당 시간으로 전체 시간을 다시 추정한다.
   - 200시간을 넘으면 멈추고 보고한다.
-- [ ] 5. 재등록 커밋:
+- [x] 5. 재등록 커밋:
   - 등록 문서 8절과 ADR-083 보강 6을 쓴다.
   - 새 문서 sha256을 상수에 넣는다.
   - operations §28의 리눅스 명령을 새 트리·`runuser`·예상 시간으로 고친다.
   - 게이트(선언 명령 그대로) → `code-reviewer`(이 diff만) → 커밋 → push → CI.
-- [ ] 6. 새 고정 작업 트리 `code-e1-linux`:
+- [x] 6. 새 고정 작업 트리 `code-e1-linux`:
   - `git worktree add --detach` 재등록 커밋 → `chown -R csh:csh` → csh로 `uv sync --frozen`.
   - `--check-only` exit 0, `git status` 깨끗함.
-- [ ] 7. 신호 slow_reversion(씨앗 71): `signal --alpha slow_reversion --experiment e1 --root ... --max-hours 6`을 끝까지 반복한다(백그라운드, 끝나면 깨어나 다시 부름, `/watch-job`).
-- [ ] 8. 신호 cross(씨앗 71): 같은 방식.
-- [ ] 9. neutral(씨앗 71): `null --kind neutral` 같은 방식.
-- [ ] 10. bootstrap(씨앗 72): `null --kind bootstrap` 같은 방식.
-- [ ] 11. 단계마다 한 줄 진행 보고: 행 수 / 설계 키 수, 누적 시간, 최소 여유 메모리. 후보·판정 필드는 읽지 않는다.
-- [ ] 12. `--experiment e1 --report` → `report.md`. 키 누락·중복·digest 불일치를 말하면 멈추고 보고한다.
-- [ ] 13. `result-verifier`가 세 jsonl에서 독립적으로 다시 센다: (a) 귀무 관문, (b) 이득과 McNemar p, (c) 재현 점검, 보강 2의 두 비율.
-- [ ] 14. 판정 문서 `docs/measurements/<끝난 날짜>-e1-verdict.md`:
+- [x] 7. 신호 slow_reversion(씨앗 71): `signal --alpha slow_reversion --experiment e1 --root ... --max-hours 6`을 끝까지 반복한다(백그라운드, 끝나면 깨어나 다시 부름, `/watch-job`).
+- [x] 8. 신호 cross(씨앗 71): 같은 방식.
+- [x] 9. neutral(씨앗 71): `null --kind neutral` 같은 방식.
+- [x] 10. bootstrap(씨앗 72): `null --kind bootstrap` 같은 방식.
+- [x] 11. 단계마다 한 줄 진행 보고: 행 수 / 설계 키 수, 누적 시간, 최소 여유 메모리. 후보·판정 필드는 읽지 않는다.
+- [x] 12. `--experiment e1 --report` → `report.md`. 키 누락·중복·digest 불일치를 말하면 멈추고 보고한다.
+- [x] 13. `result-verifier`가 세 jsonl에서 독립적으로 다시 센다: (a) 귀무 관문, (b) 이득과 McNemar p, (c) 재현 점검, 보강 2의 두 비율.
+- [x] 14. 판정 문서 `docs/measurements/<끝난 날짜>-e1-verdict.md`:
   - 판정 원문과 잠정 표시(E3까지).
   - 행의 등록 sha·`code_sha`와 재등록 커밋 대조, 설정 파일 sha가 측정 뒤에도 같은지.
   - 실측 시간과 장비.
   - 관문 검정력 주의.
   - "[사후] 판정 아님" 절은 따로 둔다.
-- [ ] 15. decisions.md "ADR-083 보강 4: E1 잠정 판정", operations §28에 실측 시간 한 줄, progress, CLAUDE.md 지도 한 줄.
+- [x] 15. decisions.md "ADR-083 보강 4: E1 잠정 판정", operations §28에 실측 시간 한 줄, progress, CLAUDE.md 지도 한 줄.
   - 게이트 → `code-reviewer` → 커밋 → push → CI.
-- [ ] 16. P2(`done`, "7~11단계는 P2c가 수행")와 P2b(`done`, "P2c가 리눅스 재등록으로 대신함")를 닫는다. 마지막으로 이 계획을 닫고 커밋 → push → CI.
+- [x] 16. P2(`done`, "7~11단계는 P2c가 수행")와 P2b(`done`, "P2c가 리눅스 재등록으로 대신함")를 닫는다. 마지막으로 이 계획을 닫고 커밋 → push → CI.
 
 ## 멈춤 조건
 - 재등록 전 점검이 하나라도 다르다(digest, 설정 sha, 트리 상태).

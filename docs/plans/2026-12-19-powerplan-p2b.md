@@ -1,5 +1,5 @@
 ---
-status: blocked
+status: done
 blocked_reason: E1 must be re-registered on a commit with the Linux fixes (memory_sample); presented again after migrate M2 (user decision 2026-12-20)
 task: powerplan
 ---

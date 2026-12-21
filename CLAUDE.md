@@ -162,10 +162,13 @@ Stack: Python (uv)
   `docs/measurements/2026-12-18-e1-registration.md`, runbook `docs/operations.md` §28): the F1b measurement tool runs
   other experiments of the same paired design (`validator/f1b_confirm.py` `Experiment`, `F1B` / `E1`, `settings(exp)` /
   `digest(exp)`; `tools/measure_f1b_confirm.py --experiment f1b|e1`, default f1b). E1 judges at R0 on seeds 71 / 71 / 72
-  (`funnel_power.E1_SEEDS`), state `run/e1-f1b-r0`, fixed tree `C:/dev/auto/code-e1`, criterion (c) (arm A's passes
+  (`funnel_power.E1_SEEDS`), state `run/e1-f1b-r0`, fixed tree `/home/csh/dev/auto/code-e1-linux` (re-registered at `5a3778d`, ADR-083 addendum 6), criterion (c) (arm A's passes
   against 4 / 258, no overlap = "판정 보류"), the harness setup file pinned by `SETUP_SHA256`; its verdict is
   provisional until E3. F1b's digest `bde76410…` and report text are pinned by tests and must not move. During the
   run the tool's stdout (it prints each arm's cause) goes to a file nobody reads before `--report`
+- E1 verdict (2026-12-21, ADR-083 addendum 4, `docs/measurements/2026-12-21-e1-verdict.md`): **아니오**, provisional
+  until E3: the bootstrap null gave arm B 8 / 888 R0 candidates (limit 3) although the gain was +0.136 (A 10 / B 45 of
+  258). F1b (A1) is not adopted and E7 drops the A1 arm; next is E3
 - E3 / E2 tools (powerplan P3c, 2026-12-18, "ADR-083 구현 메모: E3·E2 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §29; NOT registered, nothing measured): `validator/paired_harness.py` (the shared paired
   harness: `ArmSpec`, `run_arm(..., record=)`; the registered `tools/measure_f1b_confirm.py` is untouched and a test
@@ -341,7 +344,8 @@ Stack: Python (uv)
   `csh@192.168.200.145:/home/csh/dev` (repos, `qr-data`, `qr-backup`, `archive/`, `_migrate/claude-home` = the
   `~/.claude` copy, not active until M3); the Linux gate passed (ENV-2026.12.20-linux). E1 restarts there from scratch
   (ADR-083 addendum 5: same commit / seeds, `--root /home/csh/dev/qr-data`, fixed tree `/home/csh/dev/auto/code-e1`;
-  the stopped Windows rows sit unread in `run/e1-f1b-r0-win-aborted/`)
+  superseded by addendum 6: re-registered at `5a3778d`, fixed tree `code-e1-linux`; the stopped Windows rows sit
+  unread in `run/e1-f1b-r0-win-aborted/`)
 - Linux migration M2 / M3 (2026-12-20, plan `docs/plans/2026-12-20-migrate-m2.md`): the Claude hooks run as root from
   `/root/.claude`; the collectors (T0 supervisor, six D0 timers, weekly review) run since 19:04 KST as systemd user
   units of csh with linger (`deploy/systemd/`, `tools/install_systemd_units.sh`, environments by

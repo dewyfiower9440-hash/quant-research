@@ -736,6 +736,8 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   8. 작업들을 다시 켠다. 무엇을 왜 되돌렸는지 ADR-081에 적는다.
 
 ## 28. E1: F1b + R0 측정 (2026-12-18, ADR-083 결정 5·보강 1~3, task `powerplan` P2)
+
+- **측정 끝남(2026-12-21).** 판정은 "아니오"(잠정, `docs/measurements/2026-12-21-e1-verdict.md`, ADR-083 보강 4)다. 아래 Windows 절차와 예상 시간은 기록이고, 실제 실행은 "리눅스 실행" 항목을 따랐다.
 - 등록 문서: `docs/measurements/2026-12-18-e1-registration.md`. 도구는 F1b 확인 측정과 같은 `tools/measure_f1b_confirm.py`이고, **모든 호출에 `--experiment e1`을 붙인다**(빼면 F1b다).
 - **고정 작업 트리에서만 돈다**: `C:/dev/auto/code-e1`(등록 커밋, `git worktree add --detach` 뒤 그 폴더에서 `uv sync --frozen`). 작업 트리에 파일을 만들거나 고치면 시작 확인에서 exit 3이다.
 - 시작 확인(`--check-only`)이 보는 것: 작업 트리가 깨끗함, HEAD가 등록 커밋, 등록 문서 sha256, 설정 파일 `qr-data/run/funnel-power-m4v21.setup.json`의 sha256.
@@ -768,6 +770,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   $E 'cd /home/csh/dev/auto/code-e1-linux && uv run python tools/measure_f1b_confirm.py signal --alpha slow_reversion --experiment e1 --root /home/csh/dev/qr-data --max-hours 6 >> /home/csh/dev/qr-data/run/e1-f1b-r0/stdout-signal.log 2>&1'
   ```
   - 예상 시간은 약 25시간이다(리눅스 시험, 등록 문서 8절). 실측 누적이 38시간을 넘으면 멈추고 보고한다.
+  - 실측(2026-12-20~21): 벽시계 약 15.6시간(신호 약 3.2 h, neutral 약 6.2 h, bootstrap 약 6.3 h), 프로세스 최대 444 MB, 여유 메모리 최소 3,077 MB. 판정은 `docs/measurements/2026-12-21-e1-verdict.md`다.
   - 리눅스 시험 행은 `run/e1-f1b-r0-trial/`에 있다. Windows 시험 행은 `run/e1-f1b-r0-trial-win/`으로 옮겼다.
   - 보관만 하고 읽지 않는 것:
     - Windows에서 멈춘 행: `run/e1-f1b-r0-win-aborted/`
