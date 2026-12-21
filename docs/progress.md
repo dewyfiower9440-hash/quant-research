@@ -1472,3 +1472,8 @@
   - F1b(A1)는 채택하지 않고 E7의 A1 팔을 뺀다. 다음은 E3다.
   - `result-verifier` 재계수: 모든 수치와 판정이 일치했다(불일치 0건).
 - **계획 닫음**(2026-12-21): P2(`2026-12-18-powerplan-p2.md`)는 7~11단계를 P2c가 수행했고, P2b(`2026-12-19-powerplan-p2b.md`)는 P2c의 리눅스 재등록이 대신했다. 둘 다 `done`으로 닫았고, P2c도 닫았다.
+
+## ssdremove (2026-12-21): SSD 온도 감시 장치 제거 (계획 `docs/plans/2026-12-21-ssdremove.md`, ADR-012 폐지)
+- **제거:** `capture/thermal.py`, 수집기·연구·도구의 온도 관문, 모니터의 `ssd_monitor`·`ssd_temp` 점검, Windows 감시 스크립트 2개, `tests/capture/test_thermal.py`.
+- **테스트:** 모니터와 연구 관문 테스트를 새 동작으로 바꿨다(SSD 상태 파일이 있어도 막지 않고, 없어도 경보가 없다). `test_klines_download`의 정지 테스트는 지우지 않고 일반 관문 정지 테스트로 이름과 사유 문자열만 바꿨다(계획은 삭제였으나 정지 경로의 검증을 남기려고).
+- **문서:** operations OPS-002 폐지 표시, decisions "ADR-012 폐지".

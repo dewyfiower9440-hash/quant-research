@@ -17,7 +17,6 @@ from typing import cast
 
 from quant_research.adapters.jobhost import memory_sample
 from quant_research.capture.clockref import ClockReference
-from quant_research.capture.thermal import read_state
 from quant_research.catalog.store import Catalog
 from quant_research.monitor.checks import Finding, Observation, Thresholds, evaluate
 from quant_research.monitor.incidents import reconcile
@@ -102,10 +101,6 @@ def observe(data_root: Path, catalog: Catalog, clock: ClockReference, *, since_n
         ram: int | None = memory_sample()["available_ram"]
     except OSError:
         ram = None  # not Windows
-    try:
-        ssd = read_state(run / "ssd_state.json")
-    except ValueError:
-        ssd = None
     gaps = [
         (str(r[0]), int(r[1]), int(r[2]))
         for r in catalog.conn.execute(
@@ -128,8 +123,6 @@ def observe(data_root: Path, catalog: Catalog, clock: ClockReference, *, since_n
         available_ram=ram,
         clock_offset_ms=clock.offset_ms,
         clock_measured_ns=clock.measured_ns,
-        ssd_state_ns=None if ssd is None else ssd.at_ns,
-        ssd_level=None if ssd is None else ssd.level,
         receive_gaps=gaps,
         restart_streaks=_restart_streaks(run / "supervisor.state.json", now_ns),
         job_ok_ns=_job_ok_ns(run / "rest.heartbeat.json", now_ns),

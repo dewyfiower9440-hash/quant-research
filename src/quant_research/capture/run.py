@@ -44,7 +44,6 @@ from quant_research.capture.lock import AlreadyRunningError, InstanceLock
 from quant_research.capture.ratelimit import BannedError, GeoBlockedError
 from quant_research.capture.recovery import Gap
 from quant_research.capture.sinks import Sinks
-from quant_research.capture.thermal import heavy_work_allowed, read_state
 from quant_research.config import Settings, load_settings
 from quant_research.errors import ExternalServiceError
 from quant_research.log import configure_logging
@@ -302,22 +301,6 @@ def _make_sinks(settings: Settings) -> Sinks:
     )
 
 
-def thermal_gated(
-    settings: Settings, sinks: Sinks, name: str, job: Callable[[], Awaitable[object]]
-) -> Callable[[], Awaitable[None]]:
-    """Decision 3: heavy disk work pauses while the SSD is critical (state written by the monitor task)."""
-
-    async def gated() -> None:
-        state = read_state(settings.data_root / "run" / "ssd_state.json")
-        allowed, why = heavy_work_allowed(state, now_ns=time.time_ns())
-        if not allowed:
-            sinks.write("collector.incidents.rest", {"job": name, "thermal_pause": why})
-            return
-        await job()
-
-    return gated
-
-
 def _start_process(settings: Settings, health: Health, sinks: Sinks) -> None:
     """Restart gap from this process's previous heartbeat (start unknown on a first run)."""
     previous = health.previous_beat_ns()
@@ -421,7 +404,13 @@ async def rest_main(
                 return run_pass
 
             def heavy(name: str, job: Callable[[], Awaitable[object]]) -> Callable[[], Awaitable[None]]:
-                return thermal_gated(settings, sinks, name, job)
+                """A heavy disk job as a scheduled call (the SSD thermal gate of ADR-012 is retired)."""
+                del name
+
+                async def run_job() -> None:
+                    await job()
+
+                return run_job
 
             async def backup() -> None:
                 done = await asyncio.to_thread(

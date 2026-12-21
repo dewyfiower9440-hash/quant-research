@@ -5,7 +5,7 @@ for the two completion criteria (cost prediction within 0.5-1.5 for >= 90 % of b
         [--top-k 10] [--promote-rate 0.05] [--seed 7] [--out docs/measurements/phase4-search-batch.md]
 
 One worker, BelowNormal priority, POLARS_MAX_THREADS=2; the batch is refused when the research gate (RAM,
-disk, SSD thermal) or the collector heartbeat (rest.heartbeat.json older than 120 s) says no. Every stage is
+disk) or the collector heartbeat (rest.heartbeat.json older than 120 s) says no. Every stage is
 a trial; the cost model is re-fitted from the recorded trials after each batch and its prediction for the
 NEXT batch is compared with the measured time. Makes no claim about any strategy's performance.
 """

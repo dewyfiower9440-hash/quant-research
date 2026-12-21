@@ -23,7 +23,7 @@ Panels come from the panel store (B3), built on first use and reused (one panel
 in memory at a time). State + bandit are saved after every batch and round to qr-data/run/campaign-<run>.json, so
 a rerun with the same --run-id resumes where it stopped (the replayed batch reuses its trials). The S3 null N
 counts the S3 runs of the other campaign files on the same splits. Stops: a round with nothing to open
-(waiting_data), --max-batches / --max-hours, the research gate (memory, disk, SSD heat; exit 3) or the file
+(waiting_data), --max-batches / --max-hours, the research gate (memory, disk; exit 3) or the file
 qr-data/run/STOP-campaign. The time budget is checked between batches: a tick that has to build a panel first can
 run far past --max-hours (c2's first tick: 8 and 21 minutes for the two 1d top-100 windows, built in the batch).
 At the end of a tick new candidates go to the validator outbox, and it writes the report (--report, default

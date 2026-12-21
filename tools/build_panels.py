@@ -4,7 +4,7 @@
 
 Research role, epoch 2 windows (ADR-040): w1 = [2020-01, 2023-01), w2 = [2024-12, 2026-07). Every shard goes through
 `load_panel` (seal and point-in-time rules). Shards are cached under qr-data/cache/panels; a rerun reuses them,
-so a run stopped by the research gate (memory, disk, SSD heat) resumes where it stopped (exit code 3)."""
+so a run stopped by the research gate (memory, disk) resumes where it stopped (exit code 3)."""
 
 from __future__ import annotations
 

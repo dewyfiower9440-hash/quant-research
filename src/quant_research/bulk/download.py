@@ -3,7 +3,7 @@
 Per file: download zip + .CHECKSUM, verify sha256 in memory (the zip is never written to disk), parse,
 QA against the 1-minute grid (missing bars become catalog gaps), write one immutable Parquet file to the
 lake, record (url, last_modified) in `bulk_file`. A regenerated upstream file (new LastModified) is
-stored as a new version. Thermal gate is checked before every file; pause_s throttles disk writes.
+stored as a new version. The caller's gate is checked before every file; pause_s throttles disk writes.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def month_bounds_ns(month: str) -> tuple[int, int]:
 
 
 def always_allowed() -> tuple[bool, str]:
-    return True, "no thermal gate"
+    return True, "no gate"
 
 
 def download_targets(

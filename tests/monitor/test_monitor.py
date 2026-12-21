@@ -25,8 +25,6 @@ HEALTHY = Observation(
     available_ram=4 * GB,
     clock_offset_ms=60.0,
     clock_measured_ns=NOW - 30 * S,
-    ssd_state_ns=NOW - 60 * S,
-    ssd_level="ok",
     receive_gaps=(),
 )
 
@@ -54,10 +52,6 @@ def test_healthy_host_has_no_findings() -> None:
         ({"clock_offset_ms": -251.0}, "clock", "warn"),
         ({"clock_measured_ns": NOW - 301 * S}, "clock", "warn"),
         ({"clock_offset_ms": None, "clock_measured_ns": None}, "clock", "warn"),
-        ({"ssd_state_ns": None, "ssd_level": None}, "ssd_monitor", "warn"),
-        ({"ssd_state_ns": NOW - 31 * 60 * S}, "ssd_monitor", "warn"),
-        ({"ssd_level": "critical"}, "ssd_temp", "critical"),
-        ({"ssd_level": "warn"}, "ssd_temp", "warn"),
     ],
 )
 def test_each_check_fires_past_its_threshold(changes: dict[str, object], key: str, severity: str) -> None:
@@ -72,7 +66,6 @@ def test_values_exactly_at_the_thresholds_do_not_fire() -> None:
         available_ram=GB,
         clock_offset_ms=250.0,
         clock_measured_ns=NOW - 300 * S,
-        ssd_state_ns=NOW - 30 * 60 * S,
     )
     assert evaluate(edge, Thresholds()) == []
 
@@ -126,7 +119,9 @@ def test_monitor_pass_records_logs_and_notifies_only_new_incidents(tmp_path: Pat
     clock.update([(40.0, 20)], measured_ns=NOW - 10 * S)
     sent: list[list[Finding]] = []
     first = monitor_once(tmp_path, clock, sent.append, since_ns=NOW - 60 * S, now_ns=lambda: NOW)
-    assert {"heartbeat:ws", "ssd_monitor", f"gap:upbit.orderbook_l1_1s:{NOW - 3_600 * S}"} <= keys(first)
+    assert {"heartbeat:ws", f"gap:upbit.orderbook_l1_1s:{NOW - 3_600 * S}"} <= keys(first)
+    # no SSD state file exists here: the SSD checks are gone (ADR-012 retired), so nothing reports it
+    assert not {k for k in keys(first) if k.startswith("ssd")}
     assert sent == [first]
     log_keys = {json.loads(line)["key"] for line in (run / "alerts.log").read_text(encoding="utf-8").splitlines()}
     assert log_keys == keys(first)

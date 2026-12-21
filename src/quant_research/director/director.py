@@ -10,7 +10,7 @@ Guarantees (tested in tests/director/test_director.py):
   not evaluated again (duplicates are skipped and recorded as evidence);
 - the LLM sees anonymized aggregates only (aliases, no dates, no price levels; leak check before every
   call), gets no tools, and its answers are schema-validated data; free text is never executed;
-- budget, resource and thermal guards pause the cycle (PAUSED) instead of failing it;
+- budget and resource guards pause the cycle (PAUSED) instead of failing it;
 - VALIDATE is a stub: there is no validator before Phase 5, nothing reads the holdout, nothing is claimed.
 """
 
@@ -681,7 +681,7 @@ class Director:
     def _run(self, spec: StrategySpec, panel: Panel, config: RunConfig, stage: str, cycle_id: int, hid: int) -> int:
         ok, why = self.gate()
         if not ok:
-            raise BudgetExceeded(f"resource / thermal gate: {why}")
+            raise BudgetExceeded(f"resource gate: {why}")
         out: RunOutcome = run_backtest(
             spec,
             panel,
@@ -699,7 +699,7 @@ class Director:
         hid, family, _variants = self._variants(cycle_id)
         ok, why = self.gate()
         if not ok:
-            raise BudgetExceeded(f"resource / thermal gate: {why}")
+            raise BudgetExceeded(f"resource gate: {why}")
         searcher = TpeSearcher(
             space_of(family), seed=int(np.random.default_rng([self.cfg.seed, cycle_id]).integers(2**31))
         )

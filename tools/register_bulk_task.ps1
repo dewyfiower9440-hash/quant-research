@@ -4,7 +4,7 @@
 .DESCRIPTION
     Standard-user task (no admin, no stored password), independent of any Claude Code session.
     Starts once ~1 minute after registration and repeats every $RepeatMinutes minutes for $Days days:
-    a run that stopped (resource/thermal gate exit 3, failed files exit 4, crash) resumes on the next
+    a run that stopped (resource gate exit 3, failed files exit 4, crash) resumes on the next
     tick from the catalog. MultipleInstances=IgnoreNew plus the runner's own lock (run/bulk.lock)
     prevent duplicates. After a complete run the runner writes bulk/complete-<universe>.json and every
     later tick exits at once. Priority 7 (below normal) keeps the T0 collectors ahead of it.

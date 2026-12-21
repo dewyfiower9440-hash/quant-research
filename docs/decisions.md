@@ -3002,3 +3002,15 @@ ADR-085 결정 3(E7)과 결정 4(씨앗 81~90)를 **등록만 하면 돌릴 수 
 - **공개.** E3의 등록 문서는 E1의 `--report`보다 먼저 고정하지 못했다(등록 문서 3절의 공개 의무). E3의 기준은 E1 결과를 안 상태에서 고정된다.
 - **실측.** 벽시계 약 15.6시간(예상 25시간), 프로세스 최대 444 MB, 여유 메모리 최소 3,077 MB.
 - 다음 순서는 E3다(보강 2).
+
+## ADR-012 폐지 (2026-12-21, task `ssdremove`): SSD 온도 감시와 온도 관문을 없앤다
+
+- **결정(사용자, 2026-12-21).** SSD 온도 감시는 리눅스 서버에 해당하지 않는다. ADR-012와 OPS-002를 폐지하고 장치를 제거한다.
+- **배경.** 온도 상태를 쓰던 Windows 예약 작업은 리눅스에 없다. 관문은 상태 파일이 없거나 오래되면 허용으로 처리했으므로 아무 일도 하지 않았고, 모니터는 `ssd_monitor` 경고만 계속 냈다.
+- **제거한 것.**
+  - `capture/thermal.py`와 수집기의 `thermal_gated`(고부하 작업은 그대로 실행된다).
+  - `research/guard.py`와 도구(`bulk_download.py`, `bulk_extras.py`, `run_backtest.py`, `upbit_candles_backfill.py`)의 온도 관문.
+  - 모니터의 `ssd_monitor`·`ssd_temp` 점검과 `Observation`의 SSD 필드.
+  - `tools/ssd_temp_monitor.ps1`, `tools/register_ssd_monitor_task.ps1`.
+- **바뀌지 않는 것.** 메모리·디스크·RAM 관문과 그 종료 코드(exit 3). ADR-012 본문과 지난 기록은 그대로 둔다. `qr-data`의 옛 파일(`run/ssd_state.json`, `health/ssd_temp.jsonl`)은 지우지 않는다.
+- **남은 것.** dashboard 저장소의 SSD 표시는 다른 저장소라 따로 다룬다.

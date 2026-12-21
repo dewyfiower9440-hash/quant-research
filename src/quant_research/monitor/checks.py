@@ -28,8 +28,6 @@ class Observation:
     available_ram: int | None  # None where it cannot be measured (non-Windows)
     clock_offset_ms: float | None
     clock_measured_ns: int | None
-    ssd_state_ns: int | None  # at_ns of run/ssd_state.json (None: SSD monitor never ran)
-    ssd_level: str | None
     receive_gaps: Sequence[tuple[str, int, int]]  # (source, start_ns, end_ns) recorded since last check
     # consecutive short runs per supervised child (run/supervisor.state.json; empty: no supervisor state yet)
     restart_streaks: Mapping[str, int] = field(default_factory=lambda: dict[str, int]())
@@ -47,7 +45,6 @@ class Thresholds:
     ram_warn: int = GB
     clock_abs_ms: float = 250.0  # ClockReference suspect threshold (§5.4)
     clock_stale_ns: int = 300 * S
-    ssd_stale_ns: int = 30 * 60 * S  # thermal.STALE_NS
     gap_report_ns: int = 300 * S
     restart_loop: int = 10  # OPS-009: consecutive short runs of one child that make a critical incident
     stale_job_ns: int = 300 * S  # v2.5 N01: a 1 Hz job alive but failing (the process restarts itself at the same age)
@@ -72,13 +69,6 @@ def evaluate(o: Observation, t: Thresholds) -> list[Finding]:
         out.append(Finding("clock", "warn", f"clock measurement {(o.now_ns - o.clock_measured_ns) // S} s old"))
     elif abs(o.clock_offset_ms) > t.clock_abs_ms:
         out.append(Finding("clock", "warn", f"clock offset {o.clock_offset_ms:.0f} ms"))
-    if o.ssd_state_ns is None:
-        out.append(Finding("ssd_monitor", "warn", "no SSD temperature state (monitor task not installed)"))
-    elif o.now_ns - o.ssd_state_ns > t.ssd_stale_ns:
-        out.append(Finding("ssd_monitor", "warn", f"SSD state {(o.now_ns - o.ssd_state_ns) // S} s old"))
-    elif o.ssd_level in ("warn", "critical"):
-        level: Severity = "critical" if o.ssd_level == "critical" else "warn"
-        out.append(Finding("ssd_temp", level, f"SSD temperature level {o.ssd_level}"))
     for name, streak in sorted(o.restart_streaks.items()):
         if streak >= t.restart_loop:
             out.append(Finding(f"restart_loop:{name}", "critical", f"{name} restarted {streak} times in a row"))

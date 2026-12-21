@@ -20,7 +20,7 @@ v2.2 B4 tiers: `--top N` keeps the N symbols with the most membership months for
 `--since YYYY-MM` skips earlier months (bookDepth tier T4 from 2023).
 Only finished months are taken (the current UTC month is skipped). Daily files are combined per
 symbol-month (bulk/extras.py). Same safety as tools/bulk_download.py: shares `run/bulk.lock` (so it never
-runs beside the klines download; a pilot uses run/bulk-extras-pilot.lock), thermal + resource gate
+runs beside the klines download; a pilot uses run/bulk-extras-pilot.lock), resource gate
 before every month (exit 3), progress in `run/bulk-extras.progress.json`, completion marker
 `bulk/complete-extras-<universe>.json`.
 Exit codes: 0 complete, 1 error, 2 already running (or klines download running), 3 paused by a gate,
@@ -97,12 +97,11 @@ def main() -> int:
         parse_metrics_csv,
     )
     from quant_research.bulk.flow import AGG_FLOW_DATASET, download_flow_month
-    from quant_research.bulk.guard import Limits, Sample, combine, resource_gate
+    from quant_research.bulk.guard import Limits, Sample, resource_gate
     from quant_research.bulk.klines import MINUTE_NS, parse_kline_csv
     from quant_research.bulk.plan import RESEARCH_WINDOWS, Checked, coverage, order_symbols, unavailable_months
     from quant_research.bulk.s3 import S3, listing, wanted_months
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
-    from quant_research.capture.thermal import heavy_work_allowed, read_state
     from quant_research.catalog.bootstrap import bootstrap
     from quant_research.catalog.store import Catalog
     from quant_research.catalog.universe_load import split_multiplier
@@ -194,7 +193,6 @@ def main() -> int:
     flow_symbols = by_months[:AGG_FLOW_TOP] if not a.top else symbols
     ticker_symbols = by_months[:BOOK_TICKER_TOP] if not a.top else symbols
     limits = Limits()
-    state_path = root / "run" / "ssd_state.json"
     lake_dirs = [root / "lake" / spec[0] for spec in kinds.values()]
     lake_dirs += [root / "lake" / mk.dataset_id for mk in MARKET_KINDS.values()]
 
@@ -209,7 +207,7 @@ def main() -> int:
 
     def gate() -> tuple[bool, str]:
         s, _mem = sample(current_bulk)
-        return combine(heavy_work_allowed(read_state(state_path), now_ns=time.time_ns()), resource_gate(s, limits))
+        return resource_gate(s, limits)
 
     totals = {
         "months_downloaded": 0,

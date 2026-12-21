@@ -14,7 +14,7 @@ Safety (same pattern as the bulk download, ADR-014):
   a wait for that lock longer than D0_MAX_WAIT_S (1800 s) warns and stops the run (exit 6): a lock that cannot
   be read counts as busy, and a stuck lock must not hold the backfill forever; a rerun resumes;
 - an Upbit 418 (IP block) stops the run at once (exit 5): the live collectors share the IP;
-- before every page: SSD thermal state + free disk / RAM / own memory gate; a stop exits 3, rerun resumes;
+- before every page: free disk / RAM / own memory gate; a stop exits 3, rerun resumes;
 - progress in `run/upbit-backfill.progress.json`; a complete run writes `bulk/upbit-candles-complete.json`.
 Exit codes: 0 complete, 1 error, 2 already running, 3 paused by a gate, 4 pilot limit reached, 5 Upbit 418,
 6 D0's seconds-candle lock held longer than D0_MAX_WAIT_S.
@@ -54,7 +54,7 @@ async def _raise_on_418(response: httpx.Response) -> None:
 
 
 def page_limited(max_pages: int | None, gate: Callable[[], str | None]) -> Callable[[], str | None]:
-    """Stop check for one market: the resource/thermal gate, plus an optional pilot page limit."""
+    """Stop check for one market: the resource gate, plus an optional pilot page limit."""
     pages = 0
 
     def should_stop() -> str | None:
@@ -96,10 +96,9 @@ def main() -> int:
         long_term_value,
         select_backfill_markets,
     )
-    from quant_research.bulk.guard import Limits, Sample, combine, resource_gate
+    from quant_research.bulk.guard import Limits, Sample, resource_gate
     from quant_research.capture.http import Fetcher
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
-    from quant_research.capture.thermal import heavy_work_allowed, read_state
     from quant_research.capture.upbit import API
     from quant_research.catalog.bootstrap import bootstrap
     from quant_research.catalog.store import Catalog
@@ -131,7 +130,6 @@ def main() -> int:
         return EXIT_RUNNING
 
     limits = Limits()
-    state_path = root / "run" / "ssd_state.json"
     exit_code = EXIT_ERROR
     started = time.time()
     totals = {"requests": 0, "rows": 0, "chunks": 0, "no_trade_spans": 0, "markets_done": 0}
@@ -141,9 +139,7 @@ def main() -> int:
     def gate() -> str | None:
         mem = memory_sample()
         sample = Sample(shutil.disk_usage(root).free, 0, mem["available_ram"], mem["private"])
-        allowed, why = combine(
-            heavy_work_allowed(read_state(state_path), now_ns=time.time_ns()), resource_gate(sample, limits)
-        )
+        allowed, why = resource_gate(sample, limits)
         return None if allowed else why
 
     async def run() -> int:

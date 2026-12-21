@@ -135,7 +135,7 @@ def test_grid_gaps_in_a_monthly_file_are_registered_in_the_catalog(tmp_path: Pat
     cat.close()
 
 
-def test_thermal_pause_stops_before_downloading(tmp_path: Path) -> None:
+def test_gate_pause_stops_before_downloading(tmp_path: Path) -> None:
     cat = Catalog.open(tmp_path / "meta" / "catalog.db")
     done = download_targets(
         [_target()],
@@ -143,9 +143,9 @@ def test_thermal_pause_stops_before_downloading(tmp_path: Path) -> None:
         catalog=cat,
         client=httpx.Client(transport=_server(_files())),
         pause_s=0,
-        heavy_allowed=lambda: (False, "SSD at 79 C"),
+        heavy_allowed=lambda: (False, "free disk 10 GB"),
     )
-    assert done.downloaded == 0 and done.paused_reason == "SSD at 79 C"
+    assert done.downloaded == 0 and done.paused_reason == "free disk 10 GB"
     cat.close()
 
 

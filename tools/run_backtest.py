@@ -6,7 +6,7 @@
 Every evaluation is a trial in <data_root>/meta/research.db (stress runs too, §8). The report states the
 engine cross-check, trial accounting (evaluations attempted = trials = backtest runs + refusals) and the
 flags of what is not modelled. It makes NO performance claim: templates are fixed, not searched, and the
-period is short. Safety: single research process (run/research.lock), resource + thermal gate before
+period is short. Safety: single research process (run/research.lock), resource gate before
 every evaluation, POLARS_MAX_THREADS=2.
 """
 
@@ -47,10 +47,9 @@ def main() -> int:
     from quant_research.backtest.costs import CostModel
     from quant_research.backtest.panel import PanelConfig, load_panel
     from quant_research.backtest.run import RunConfig, run_backtest
-    from quant_research.bulk.guard import GB, Limits, Sample, combine, resource_gate
+    from quant_research.bulk.guard import GB, Limits, Sample, resource_gate
     from quant_research.capture.lock import InstanceLock
     from quant_research.capture.run import git_sha, repo_root
-    from quant_research.capture.thermal import heavy_work_allowed, read_state
     from quant_research.catalog.store import Catalog
     from quant_research.config import load_settings
     from quant_research.data.access import PointInTime
@@ -66,10 +65,7 @@ def main() -> int:
     def gate() -> tuple[bool, str]:
         mem = memory_sample()
         sample = Sample(shutil.disk_usage(root).free, 0, mem["available_ram"], mem["private"])
-        return combine(
-            heavy_work_allowed(read_state(root / "run" / "ssd_state.json"), now_ns=time.time_ns()),
-            resource_gate(sample, limits),
-        )
+        return resource_gate(sample, limits)
 
     with InstanceLock(root / "run" / "research.lock"):
         catalog = Catalog.open(root / "meta" / "catalog.db")

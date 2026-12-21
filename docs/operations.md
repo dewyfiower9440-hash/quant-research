@@ -53,7 +53,7 @@
 - **상태 확인**
   - 진행 상태: `C:\dev\qr-data\run\bulk.progress.json`(state, weighted_progress, eta_s, totals, memory_mb)
   - 로그: `C:\dev\qr-data\logs\bulk-download-task.log`
-- **종료 코드:** 0 완료, 2 이미 실행 중, 3 자원·온도 차단으로 중지(다음 주기에 재개), 4 실패 파일 있음(다음 주기에 재시도), 1 오류
+- **종료 코드:** 0 완료, 2 이미 실행 중, 3 자원 차단으로 중지(다음 주기에 재개), 4 실패 파일 있음(다음 주기에 재시도), 1 오류
 - **일시 정지:** `Disable-ScheduledTask qr-bulk-download`
   - 실행 중인 프로세스를 끝내려면 `Stop-ScheduledTask qr-bulk-download`를 실행합니다.
   - 파일 단위로 기록하므로 중간에 강제 종료해도 다음 실행에서 이어 받습니다.
@@ -69,7 +69,6 @@
 ## 8. 모니터와 알림 (작업 10, ADR-017)
 - rest 작업 프로세스가 5분마다 점검합니다. 새 incident는 `C:\dev\qr-data\run\alerts.log`에 남고 Windows 토스트로 뜹니다.
 - **조회:** `select key, severity, opened_ns, closed_ns, detail from incident order by opened_ns desc`
-- **현재 열린 incident:** `ssd_monitor`. SSD 감시 작업이 등록되지 않아서이며, 등록하면 닫힙니다.
 
 ## 9. 백업과 복원 리허설
 - 백업 job(1시간 주기)이 원본을 증분 복사하고, 카탈로그 스냅샷(`C:\dev\qr-backup\catalog\catalog-YYYYMMDD.db`, 7일)을 만듭니다.
@@ -90,13 +89,13 @@
 - **조회**
   - 전이: `select c.seq, t.from_state, t.to_state, t.reason from transition t join cycle c using (cycle_id) where c.run_id = ?`
   - 비용: `select purpose, count(*), sum(estimate_usd), sum(usage_cost_usd) from llm_call group by 1`
-- **잠금과 게이트:** `run/research.lock`으로 하나만 실행합니다. 자원·온도 게이트에 걸리면 PAUSED로 멈추고, 다음 실행이 그 사이클을 이어 갑니다.
+- **잠금과 게이트:** `run/research.lock`으로 하나만 실행합니다. 자원 게이트에 걸리면 PAUSED로 멈추고, 다음 실행이 그 사이클을 이어 갑니다.
 
 ## 12. Phase 2 연구 실행
 - **연구 DB:** `C:\dev\qr-data\meta\research.db`(experiment, trial, backtest_run). 쓰는 쪽은 research 프로세스 하나이며 `run/research.lock`으로 보장합니다. catalog.db에는 쓰지 않습니다.
 - **스모크:** `uv run python tools/run_backtest.py [--symbols ...] [--from 2025-01] [--to 2025-06]`
   - 연구 구간만 쓸 수 있고, 봉인 경계에 닿으면 거부합니다.
-  - 자원·온도 게이트에 걸리면 exit 3으로 멈춥니다.
+  - 자원 게이트에 걸리면 exit 3으로 멈춥니다.
 - **조회:** `select stage, status, count(*) from trial group by 1, 2`
 - **원칙:** 모든 평가는 trial입니다(거부·실패 포함). 백테스트 수익률만으로 성공을 판단하지 않습니다(validator는 Phase 5).
 
@@ -114,14 +113,8 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 - **완료 판정 기준:** 설정 후 7일 동안 receive_gap 중 절전 이벤트(506/507)와 겹치는 구간이 0건입니다.
 - **Phase 2 영향:** Phase 2는 벌크 과거 데이터(klines, funding)로 동작하므로 막히지 않습니다. 실시간 데이터로 스프레드를 보정하는 일만 표본이 줄어듭니다.
 
-### OPS-002 SSD 온도 감시 작업 등록
-- **상태:** BLOCKED(사용자 승인). 관리자 권한(UAC)이 필요합니다. 스크립트 `tools/register_ssd_monitor_task.ps1`와 `tools/ssd_temp_monitor.ps1`(읽기 전용)은 준비돼 있습니다.
-- **영향 범위:** 고부하 작업(컴팩션, 백업, 벌크, 30일 지표 재수집)의 온도 차단이 동작하지 않습니다. 상태 파일이 없으면 허용으로 처리합니다(thermal.py).
-- **위험도:** 중간~높음. 이 SSD는 유휴 시 80°C, BSOD 이력이 있습니다(메모리 ssd-overheat-bsod).
-- **임시 대응책:** 모니터 incident `ssd_monitor`(warn)가 계속 열려 있습니다. 벌크는 한 번에 파일 하나만 받고, BelowNormal 우선순위로 돌립니다.
-- **해결 계획:** 사용자가 관리자 권한으로 등록 스크립트를 실행합니다.
-- **완료 판정 기준:** `run/ssd_state.json`이 30분 안에 갱신되고, `ssd_monitor` incident가 닫힙니다.
-- **Phase 2 영향:** Phase 2 연구 작업도 고부하이므로 같은 thermal 게이트를 적용합니다. 등록 전에는 온도 보호가 없습니다.
+### OPS-002 SSD 온도 감시 (폐지)
+- **폐지(2026-12-21):** 리눅스 서버에는 해당하지 않아 장치를 제거했습니다(task `ssdremove`, ADR-012 폐지). 온도 관문, 모니터의 `ssd_monitor`·`ssd_temp` 점검, Windows 감시 스크립트가 없어졌습니다. 메모리·디스크·RAM 관문은 그대로입니다.
 
 ### OPS-003 작업 스케줄러 등록과 재부팅 후 자동 복구 검증
 - **결정(2026-11-10):** 등록을 진행합니다. 등록 명령은 사용자가 실행합니다.
@@ -129,8 +122,8 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 
   | 작업 | 동시 실행 제한 | 자원 영향 | 확인 |
   |---|---|---|---|
-  | `qr-upbit-backfill` | 작업 `IgnoreNew`, 잠금 `run/upbit-backfill.lock`(두 번째 실행은 exit 2) | 초당 6회 이하(candle 그룹 한도 10회/IP), 페이지마다 자원·온도 게이트, Upbit 418이면 즉시 exit 5. 수집기는 candle 그룹을 쓰지 않습니다. 파일럿 실측 메모리 76MB | `-WhatIf` 정상, PSScriptAnalyzer 경고 0 |
-  | `qr-bulk-extras` | 작업 `IgnoreNew`, klines 다운로드와 같은 잠금 `run/bulk.lock`(klines가 끝날 때까지 exit 2로 대기) | 한 번에 파일 하나, 자원·온도 게이트. 파일럿 bookDepth 월 묶음의 메모리 530MB | `-WhatIf` 정상 |
+  | `qr-upbit-backfill` | 작업 `IgnoreNew`, 잠금 `run/upbit-backfill.lock`(두 번째 실행은 exit 2) | 초당 6회 이하(candle 그룹 한도 10회/IP), 페이지마다 자원 게이트, Upbit 418이면 즉시 exit 5. 수집기는 candle 그룹을 쓰지 않습니다. 파일럿 실측 메모리 76MB | `-WhatIf` 정상, PSScriptAnalyzer 경고 0 |
+  | `qr-bulk-extras` | 작업 `IgnoreNew`, klines 다운로드와 같은 잠금 `run/bulk.lock`(klines가 끝날 때까지 exit 2로 대기) | 한 번에 파일 하나, 자원 게이트. 파일럿 bookDepth 월 묶음의 메모리 530MB | `-WhatIf` 정상 |
 
   - 두 작업 모두 일반 사용자 권한, 우선순위 7(BelowNormal)입니다.
   - 수집기 supervisor와 잠금이 겹치지 않습니다(`supervisor.lock`, `rest.lock`, `ws.lock`과 별개).
@@ -405,7 +398,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
    - `qr-collector-supervisor` Running / S4U(트리거 Boot + 시간 반복). 12-11 23:31 업데이트 재시작에서 로그온(23:33:13)보다 먼저 23:31:30에 시작, T0 공백 1.0분(catalog gap 28475·28476). 로그오프 상태 확인(4번 셋째 줄)과 `docs/measurements/` 결과 문서는 아직이다(백로그 #16, 기한 2026-12-31).
    - 덮개 LIDACTION AC 0 / DC 0, 대기 AC·DC 0, 최대 절전 꺼짐. OPS-001 완료 판정은 7일 관찰 뒤(2026-12-21, 백로그 #12).
    - w32tm `SpecialPollInterval` 900(`w32tm /query /configuration`은 1024로 표시, 이유 미확인), 서버 `time.windows.com,0x9 time.google.com,0x9`, 예약 `qr-timesync`(매시간)·`qr-timesync-boot`(부팅 2분 뒤) SYSTEM 등록, 첫 실행 전(백로그 #13).
-   - `CrashDumpEnabled` 3, `AutoReboot` 1. SSD 감시 `qr-ssd-temp-monitor` 등록·실행 결과 0(OPS-002 표 갱신은 incident 닫힘 확인 뒤).
+   - `CrashDumpEnabled` 3, `AutoReboot` 1.
    - Windows Update 일시 중지 `PauseUpdatesExpiryTime` 2027-01-18T01:36Z(만료 전 재연장: 백로그 #274). 사용 시간은 아직 7~23시(D1 문서 값 6~0시 미반영, 백로그 #11).
 
 ## 24. 하네스 v2 측정 실행 (2026-12-06, ADR-070~077 등록 보강 2·3·4, 하네스 v2.1, 설정 해시 v2 `e4cade98…`; 이전 `6bc34831…`·`5a44b345…`·`abb55d3b…`는 대체됨)

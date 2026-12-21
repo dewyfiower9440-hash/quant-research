@@ -63,6 +63,6 @@ def test_the_research_loop_does_not_import_the_collectors() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
         and (node.module or "").startswith("quant_research.capture.")
-        and node.module not in ("quant_research.capture.lock", "quant_research.capture.thermal")
+        and node.module != "quant_research.capture.lock"
     ]
     assert offenders == []

@@ -10,7 +10,7 @@ S3 listing so regenerated upstream files are fetched as new versions; files alre
 Safety (2026-11-09 decision on the resumed run):
 - one file at a time (no concurrency), Polars limited to POLARS_MAX_THREADS (default 2);
 - single instance (`run/bulk.lock`); a second start exits 2;
-- before every file: SSD thermal state (ADR-012) + free disk, bulk lake cap, available RAM and this
+- before every file: free disk, bulk lake cap, available RAM and this
   process's private memory (`quant_research.bulk.guard`); a blocked gate stops the run with exit 3 and
   a rerun resumes;
 - progress in `run/bulk.progress.json`, timestamped log lines in --log-file;
@@ -60,10 +60,9 @@ def main() -> int:
 
     from quant_research.adapters.jobhost import Log, memory_sample, write_json
     from quant_research.bulk.download import BulkTarget, download_targets
-    from quant_research.bulk.guard import Limits, Sample, combine, resource_gate
+    from quant_research.bulk.guard import Limits, Sample, resource_gate
     from quant_research.bulk.s3 import listing, wanted_months
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
-    from quant_research.capture.thermal import heavy_work_allowed, read_state
     from quant_research.catalog.bootstrap import bootstrap
     from quant_research.catalog.store import Catalog
     from quant_research.config import load_settings
@@ -98,7 +97,6 @@ def main() -> int:
     limits = Limits()
     lake_dirs = [root / "lake" / d for d in KINDS.values()]
     bulk_bytes = sum(dir_bytes(d) for d in lake_dirs)
-    state_path = root / "run" / "ssd_state.json"
 
     def sample() -> tuple[Sample, dict[str, int]]:
         mem = memory_sample()
@@ -107,7 +105,7 @@ def main() -> int:
 
     def gate() -> tuple[bool, str]:
         s, _mem = sample()
-        return combine(heavy_work_allowed(read_state(state_path), now_ns=time.time_ns()), resource_gate(s, limits))
+        return resource_gate(s, limits)
 
     totals = {"downloaded": 0, "already": 0, "rows": 0, "bytes": 0, "gaps": 0, "failed": 0}
     started = time.time()
