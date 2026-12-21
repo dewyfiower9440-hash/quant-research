@@ -772,14 +772,18 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 
 ## 29. E3·E2 측정 도구 (2026-12-18, ADR-083 구현 메모, task `powerplan` P3c) — 등록 전, 절차의 뼈대
 - **아직 등록되지 않았다.** 두 도구의 `REGISTRATION_SHA256`·`SETUP_SHA256`이 비어 있고 E3의 후보_v1(`e3_decompose.CANDIDATES_V1`), E2의 ρ̄(`e2_effective_n.RHO_BAR`)가 미정이다. 시험이 아닌 호출은 모두 exit 3이다. 아래 순서는 등록 커밋과 고정 작업 트리가 생긴 뒤의 것이고, 그때 이 절을 등록 문서에 맞춰 고친다.
-- E3 (`tools/measure_e3.py`, 상태 `qr-data/run/e3-cost-prior`):
+- **E3는 2026-12-21에 등록됐다**(ADR-083 보강 7, `docs/measurements/2026-12-21-e3-registration.md`). 이 절 첫 줄의 "등록되지 않았다"는 이제 E2에만 해당한다.
+- E3 (`tools/measure_e3.py`, 상태 `qr-data/run/e3-cost-prior`). 고정 작업 트리 `/home/csh/dev/auto/code-e3`에서 csh로 돌리고, 모든 호출에 `--root`를 붙인다:
   ```
-  uv run python tools/measure_e3.py --check-only
-  uv run python tools/measure_e3.py signal --alpha slow_reversion
-  uv run python tools/measure_e3.py signal --alpha cross
-  uv run python tools/measure_e3.py null
-  uv run python tools/measure_e3.py --report
+  cd /home/csh/dev/auto/code-e3
+  uv run python tools/measure_e3.py --check-only --root /home/csh/dev/qr-data
+  uv run python tools/measure_e3.py signal --alpha slow_reversion --root /home/csh/dev/qr-data --max-hours 6
+  uv run python tools/measure_e3.py signal --alpha cross --root /home/csh/dev/qr-data --max-hours 6
+  uv run python tools/measure_e3.py null --root /home/csh/dev/qr-data --max-hours 6
+  uv run python tools/measure_e3.py --report --root /home/csh/dev/qr-data
   ```
+  - 표준 출력은 `run/e3-cost-prior/stdout-*.log`로 보내고 `--report` 전에 읽지 않는다. 진행은 행 수와 `seconds`·`peak_mb`·`free_mb`로만 본다.
+  - 예상 약 5~10시간(리눅스 시험 2026-12-21). 15시간을 넘으면 멈추고 보고한다.
 - E2 (`tools/measure_e2.py`, 상태 `qr-data/run/e2-effective-n`):
   ```
   uv run python tools/measure_e2.py --check-only

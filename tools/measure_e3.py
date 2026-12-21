@@ -10,9 +10,10 @@ adoption verdict: research keeps costing max(calibrated, prior) whatever it says
     uv run python tools/measure_e3.py --report
     (trials: add --trial [--seed S] [--limit N]; never a registered seed 56..90, never read as E3)
 
-NOT REGISTERED: `REGISTRATION_SHA256` and `SETUP_SHA256` are empty and the cost share's reference count 후보_v1
-(`e3_decompose.CANDIDATES_V1`) is not set, so every non-trial call exits 3. They are set, with the registration
-document, by the registration commit.
+REGISTERED 2026-12-21 (ADR-083 addendum 7, `docs/measurements/2026-12-21-e3-registration.md`): `REGISTRATION_SHA256`
+pins that document, `SETUP_SHA256` the harness v2.1 setup file, and the cost share's reference count 후보_v1 is 50
+(`e3_decompose.CANDIDATES_V1`). A non-trial call starts only in the fixed work tree at the registration commit
+(`/home/csh/dev/auto/code-e3`), always with `--root /home/csh/dev/qr-data` (the default below is the Windows path).
 
 One signal pair = one synthetic market (shaped like w2 and w1, the alpha planted at z 4) on which both arms run one
 campaign batch of the alpha's rule cell (`<family>@1d|top100|w2`; space v5, raw N, `selection_sr` residual,
@@ -118,8 +119,8 @@ DATA_ROOT = Path("C:/dev/qr-data")
 # sha256 of E3's registration document and of the harness setup file it registers (start N, strengths, volumes: they
 # decide the R0 bar and the planted signal and are in no settings digest). Empty = not registered yet: every
 # non-trial call exits 3. Both are pinned by the registration commit, with `e3_decompose.CANDIDATES_V1`
-REGISTRATION_SHA256 = ""
-SETUP_SHA256 = ""
+REGISTRATION_SHA256 = "d181f70c1907fc390a10ab66f6b9c7369af0aee5caf6e097e373a21e3c1490d1"
+SETUP_SHA256 = "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
 RECORD_KEEP = True  # tests only: False runs the pairs without the keep record (the decision fields must not move)
 ARM_C = ArmSpec("c", "funnel", "residual", "calibrated")
 ARM_P = ArmSpec("p", "funnel", "residual", "prior")

@@ -11,8 +11,8 @@ The validator judges both at max(calibrated, prior). Signal: slow_reversion and 
 
 What is read:
   cost share  S = (cand_P - cand_C) / (cand_v1 - cand_C), candidates = stage-1 R0 candidates among the 258 signal
-              pairs; cand_v1 (후보_v1) = the reference count converted from m1a, a registered constant that is NOT
-              set here (`CANDIDATES_V1` None until registration). S >= 0.5: cost is the main cause of the recovery
+              pairs; cand_v1 (후보_v1) = the reference count converted from m1a, the registered constant
+              `CANDIDATES_V1` = 50 (ADR-083 addendum 7). S >= 0.5: cost is the main cause of the recovery
               loss; S <= 0.2: it is not; between: mixed. Denominator <= 0 (or no reference): S is not computed,
               "비용 몫 판정 불가", recorded as mixed (addendum 1).
   keep loss   (ADR-084 decision 2) over arm C's 258 signal pairs. Every t = daily SR x sqrt(days) on the two
@@ -53,7 +53,7 @@ Band = Literal["main", "minor", "mixed", "undefined"]
 PickBy = Literal["raw", "residual"]
 
 ADR = "ADR-083 decision 3 (addendum 1), ADR-084 decision 2"
-REGISTRATION_DOC = "docs/measurements/e3-registration.md"  # a placeholder: the document is named at registration
+REGISTRATION_DOC = "docs/measurements/2026-12-21-e3-registration.md"  # registered by ADR-083 addendum 7
 STATE_DIR = "e3-cost-prior"
 ALPHAS: tuple[str, ...] = ("slow_reversion", "cross")
 CELL_FAMILY: dict[str, str] = {"slow_reversion": "mean_reversion", "cross": "low_vol"}
@@ -74,9 +74,11 @@ CANDIDATE_RULE = "r0"  # the stage-1 rule S counts its candidates at
 JUDGED_ON: tuple[str, ...] = ("r1",)  # the flags a batch is judged by the validator on (an R0 candidate is one)
 S_MAIN = Fraction(1, 2)
 S_MINOR = Fraction(1, 5)
-# 후보_v1: the reference count of the cost share, converted from m1a's same alphas at z 4. Its value and the way it
-# is converted are decided at registration; until then no registered call starts and S reads "undefined"
-CANDIDATES_V1: Fraction | None = None
+# 후보_v1: the reference count of the cost share, m1a's R0 candidates of the same alphas at z 4: 50 of 258 (22
+# slow_reversion + 28 cross, docs/measurements/2026-12-05-m1-ab-verdict.md); E3 has 258 pairs too, so the count
+# converts 1 to 1 (registered by ADR-083 addendum 7). None = not registered: no registered call starts and S
+# reads "undefined"
+CANDIDATES_V1: Fraction | None = Fraction(50)
 KEEP_FIELDS: tuple[str, ...] = ("t_o", "t_g_star", "t_n_pstar", "t_s_raw", "t_s", "days", "s2_points", "oracle_stage")
 T_FIELDS: tuple[str, ...] = KEEP_FIELDS[:5]
 SHARES: tuple[str, ...] = ("expression", "cost", "s3_noise", "residual_selection")

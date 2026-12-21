@@ -37,7 +37,8 @@ from quant_research.validator.e3_decompose import (
 )
 from quant_research.validator.funnel_power import E3_SEEDS, REGISTERED_SEEDS, STAGES
 
-DIGEST = "b0e891040e437e26afdf5f44e880c21d7e8efee4868a8f7c1e7f8cd1e2455af5"
+DIGEST = "11eb1d51d8b2d84ffd323d7295bc7d72b2e924e80f5ff71cb31330e0c1a5eec3"  # registered: 후보_v1 = 50
+UNREGISTERED_DIGEST = "b0e891040e437e26afdf5f44e880c21d7e8efee4868a8f7c1e7f8cd1e2455af5"  # the frame of P3c
 
 
 def test_e3_seeds_are_75_and_76() -> None:
@@ -71,7 +72,7 @@ def test_the_e3_digest_is_pinned() -> None:
     assert digest_e3() == DIGEST
     assert s["arms"] == ARMS and s["min_free_mb"] == 3_000
     cost = cast(Mapping[str, object], s["cost_share"])
-    assert isinstance(cost, Mapping) and cost["reference_candidates"] is None  # 후보_v1: set at registration
+    assert isinstance(cost, Mapping) and cost["reference_candidates"] == "50/1"  # 후보_v1 = 50
     assert cost["main"] == 0.5 and cost["minor"] == 0.2 and "denominator" in str(cost["undefined"])
     keep = cast(Mapping[str, object], s["keep"])
     assert isinstance(keep, Mapping) and keep["fields"] == list(KEEP_FIELDS) and keep["shares"] == list(SHARES)
@@ -89,13 +90,21 @@ def test_the_e3_digest_is_pinned() -> None:
     }
     assert s["harness"] == {"version": "v2.1", "source": "neutral", "cost": "cost-cal-v1:ecb38effb8f1"}
     assert str(s["validator_rule"]).startswith("cd87ba40")
-    assert digest_e3(candidates_v1=Fraction(50)) != DIGEST  # the reference count is part of the registration
+    assert digest_e3(candidates_v1=Fraction(50)) == DIGEST  # the reference count is part of the registration
+    assert digest_e3(candidates_v1=None) == UNREGISTERED_DIGEST != DIGEST
     assert settings_e3(candidates_v1=Fraction(101, 2))["cost_share"] != cost
 
 
-def test_an_unregistered_e3_has_no_reference_count() -> None:
-    assert e3.CANDIDATES_V1 is None
-    assert any("후보_v1" in p for p in registration_problems())
+def test_e3_is_registered_with_the_reference_count_50() -> None:
+    """ADR-083 addendum 7: 후보_v1 = m1a's z 4 R0 candidates, 50 of 258 (22 slow_reversion + 28 cross)."""
+    reference = e3.CANDIDATES_V1
+    assert reference == Fraction(50)
+    assert registration_problems() == []
+    assert e3.REGISTRATION_DOC == "docs/measurements/2026-12-21-e3-registration.md"
+
+
+def test_an_e3_without_a_reference_count_is_not_registered() -> None:
+    assert any("후보_v1" in p for p in registration_problems(None))
     assert registration_problems(Fraction(50)) == []
 
 

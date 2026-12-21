@@ -4,6 +4,7 @@ temporary data root, never on the real one."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import runpy
@@ -24,6 +25,7 @@ from quant_research.validator.e3_decompose import (
     KEEP_FIELDS,
     NULL_MARKETS,
     PAIRS_PER_ALPHA,
+    REGISTRATION_DOC,
     digest_e3,
     null_key,
     report_problems,
@@ -97,15 +99,32 @@ def trial(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 # ---- refusals
 
 
-def test_an_unregistered_e3_run_is_refused(tool: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """No registration document sha256 and no 후보_v1: every non-trial call exits 3 before anything is read."""
-    assert MAIN.__globals__["REGISTRATION_SHA256"] == "" and MAIN.__globals__["CANDIDATES_V1"] is None
+def test_an_unregistered_e3_run_is_refused(
+    tool: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No registration document sha256 and no 후보_v1: every non-trial call exits 3 before anything is read. E3 is
+    registered since ADR-083 addendum 7, so the unregistered state is put back by hand."""
+    monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", "")
+    monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", "")
+    monkeypatch.setitem(MAIN.__globals__, "CANDIDATES_V1", None)
     assert MAIN(["--check-only", "--root", str(tool)]) == 3
     assert MAIN(["signal", "--alpha", "cross", "--limit", "1", "--root", str(tool)]) == 3
     assert MAIN(["null", "--limit", "1", "--root", str(tool)]) == 3
     out = capsys.readouterr().out
     assert "not registered yet" in out and "후보_v1" in out and "SETUP_SHA256" in out
     assert not (tool / "run").exists()
+
+
+def test_e3_is_registered_on_its_document_and_the_harness_setup() -> None:
+    """ADR-083 addendum 7: the tool pins the registration document as it is in the repository, the harness v2.1
+    setup file E1 ran on, and the reference count 50."""
+    doc = Path(__file__).resolve().parents[2] / REGISTRATION_DOC
+    assert hashlib.sha256(doc.read_bytes()).hexdigest() == MAIN.__globals__["REGISTRATION_SHA256"]
+    assert (
+        str(MAIN.__globals__["SETUP_SHA256"]).startswith("70a0df42c08a6175")
+        and len(MAIN.__globals__["SETUP_SHA256"]) == 64
+    )
+    assert MAIN.__globals__["CANDIDATES_V1"] == Fraction(50)
 
 
 def _no_problems(*_a: object, **_k: object) -> list[str]:
@@ -121,6 +140,7 @@ def test_a_pinned_document_alone_does_not_register_e3(
     monkeypatch.setitem(MAIN.__globals__, "setup_problems", _no_problems)
     monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", "0" * 64)
     monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", "1" * 64)
+    monkeypatch.setitem(MAIN.__globals__, "CANDIDATES_V1", None)
     assert MAIN(["--check-only", "--root", str(tool)]) == 3
     out = capsys.readouterr().out
     assert "후보_v1" in out and "SETUP_SHA256" not in out
@@ -168,7 +188,7 @@ def test_one_trial_pair_runs_end_to_end(trial: Path) -> None:
     assert row["key"] == "signal|cross|0" and row["kind"] == "signal" and row["trial"] is True
     assert row["seed"] == seed_of(9, "signal", "cross", 0)
     assert row["settings_digest"] == digest_e3() and len(str(row["code_sha"]).removesuffix("+dirty")) == 40
-    assert row["registration_sha256"] == ""  # no registration document yet
+    assert row["registration_sha256"] == MAIN.__globals__["REGISTRATION_SHA256"]  # the row names the document
     for arm in ("c", "p"):
         side = row[arm]
         assert {"cause", "r0", "r1", "r2", "pooled_sr", "pooled_threshold", "pooled_days"} <= set(side)
@@ -327,10 +347,11 @@ def test_the_report_is_a_decomposition_not_a_verdict(tool: Path, monkeypatch: py
     assert chr(13) not in text
 
 
-def test_the_report_without_a_reference_count_says_so(tool: Path) -> None:
+def test_the_report_without_a_reference_count_says_so(tool: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Rows under the unregistered settings (no 후보_v1): S is not computed, the keep reading stands."""
+    monkeypatch.setitem(MAIN.__globals__, "CANDIDATES_V1", None)
     sd = tool / "run" / "e3-cost-prior"
-    _write(sd, _whole(digest_e3()))
+    _write(sd, _whole(digest_e3(None)))
     assert MAIN(["--report", "--root", str(tool)]) == 0
     text = (sd / "report.md").read_bytes().decode("utf-8")
     assert "비용 몫 판정 불가" in text and "S = " not in text and "후보_v1 미정" in text
