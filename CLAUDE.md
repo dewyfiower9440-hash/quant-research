@@ -239,7 +239,11 @@ Stack: Python (uv)
   the harness-only bundle `HARNESS_BUNDLE` "mf" (momentum + funding_carry, equal weights, points exactly as the t5-r1 list writes them; per batch the baseline reads 1 plant, a2 2, a3 all, so a gain includes that; not a
   v6 bundle), one ridge alpha 10.0, seeds 81..85 per market group, 12,750 arm-stage batches;
   `HARNESS_SETUP_SHA256` = `70a0df42…`. Setup values `--draws 256 --iters 20 --zero-draws 4000`; always
-  `--root /home/csh/dev/qr-data`. The lines below that say `SPEC` is None describe the state before this
+  `--root /home/csh/dev/qr-data`. The lines below that say `SPEC` is None describe the state before this.
+  **This spec is NOT to be registered** (timing trial, `docs/measurements/2026-12-22-e7-timing-trial.md`): time is
+  fine (arm stage about 16 to 19 h, setup 20 min), but planted together the xs_momentum oracle is negative (annual SR
+  -4.74 at weak-c0) and the others 1.3 to 3.6 instead of 0.75 each (`calibrate_plants_scale` only brings the MEAN
+  ratio to 1; slow_reversion works against momentum). Next plan: plant mix and a setup tolerance, a new `SPEC`, a new trial
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

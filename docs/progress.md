@@ -1527,3 +1527,6 @@
 - E7 사양을 고정했다(`e7_realistic.SPEC`, digest `11dd7e49…`; "ADR-085 보강: E7 사양 고정"). 신호 4개(연 SR 0.75), 팔 5개(baseline / c1 / c1_defect / a2 / a3), 하네스 전용 묶음 `mf`, ridge alpha 10.0, 씨앗 81..85.
 - 코드로 확인한 것: 묶음과 두 후보 팔을 하네스가 받아들인다(`bundle_problems` 없음, `arm_family_problem` 없음), 하네스 setup 파일의 sha256이 `70a0df42…`다.
 - 등록은 하지 않았다(`REGISTRATION_SHA256`·`SETUP_SHA256` 빈 값). 다음은 시험 setup과 실행 시간 시험이다.
+- 사양 커밋 `d3b5bf2`(CI run 51068805906). 시험 setup 19분 30초 / 834 MB, 실행 시간 시험 1분 45초 / 346 MB(20행). 팔 단계 추정 16~19시간.
+- **시험 setup의 적합이 사양의 뜻과 어긋났다**: 함께 심은 시장에서 `xs_momentum` 오라클이 음수(weak-c0 연 SR -4.74), 나머지는 1.3~3.6. 이 사양(digest `11dd7e49…`)으로는 등록하지 않는다. 기록 `docs/measurements/2026-12-22-e7-timing-trial.md`. 다음 계획: 신호 구성과 setup 허용 폭 → 새 `SPEC` → 새 시험.
+- 계획과 다른 점: 9단계와 10단계(계획 닫기)를 한 커밋으로 묶었다.
