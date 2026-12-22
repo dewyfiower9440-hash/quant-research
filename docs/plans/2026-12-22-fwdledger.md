@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: fwdledger
 ---
 
@@ -88,7 +88,7 @@ task: fwdledger
 - [x] 7. 게이트(선언 명령 그대로, 전경) → `code-reviewer`(이 diff, 특히 "완화가 숨어 있지 않은가"와 인용의 정확성) →
   지적 수정 → 게이트 → 커밋 → push → CI.
 - [x] 8. 사용자에게 ADR-086 제안을 보고한다(채택은 사용자의 말로만; 채택되면 "제안"을 "채택"으로 바꾸는 것은 다음 계획의 첫 단계).
-- [ ] 9. 계획을 닫는다(`status: done`, 커밋과 CI가 끝난 뒤 마지막 편집) → 커밋 → push → CI.
+- [x] 9. 계획을 닫는다(`status: done`, 커밋과 CI가 끝난 뒤 마지막 편집) → 커밋 → push → CI.
 
 이 계획의 push(7, 9단계)는 승인에 포함된다. 리뷰 보고가 오면 승인이 끊기므로, 그 뒤의 수정과 9단계는 첫 줄 `task:fwdledger`로 이어 간다.
 
