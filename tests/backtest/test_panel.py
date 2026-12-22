@@ -8,14 +8,17 @@ import polars as pl
 import pytest
 
 from quant_research.backtest.panel import (
+    SELECTION_CACHE_SIZE,
     Panel,
     PanelConfig,
     assemble,
     bars,
+    compute_top_liquidity,
     decision_grid,
     funding_feature,
     load_panel,
     select_top_liquidity,
+    selection_cache_info,
     settlement_prices,
     settlements,
 )
@@ -567,3 +570,68 @@ def test_a_non_finite_volume_counts_as_zero_and_does_not_poison_later_days() -> 
     )
     chosen = select_top_liquidity(frame, 1, window_days=3).filter(pl.col("selected"))
     assert set(chosen["symbol"].to_list()) == {"B"}  # B always trades more; A's NaN day never makes A "largest"
+
+
+def _liquidity_frame() -> pl.DataFrame:
+    day = 86_400 * 10**9
+    cfg = PanelConfig(day)
+    frames = [
+        minutes(sym, 3 * 1_440).with_columns((pl.col("quote_volume") * 0 + base).alias("quote_volume"))
+        for sym, base in (("A", 1.0), ("B", 5.0), ("C", 3.0))
+    ]
+    return assemble(decision_grid(T0, T0 + day, cfg), ["A", "B", "C"], pl.concat(frames), cfg)
+
+
+def test_top_liquidity_selection_of_the_same_frame_is_computed_once() -> None:
+    """perf1: one batch asked for the same selection of the same panel frame 170 times."""
+    frame = _liquidity_frame()
+    fresh = compute_top_liquidity(frame, 2)
+    before = selection_cache_info()
+    first = select_top_liquidity(frame, 2)
+    again = select_top_liquidity(frame, 2)
+    after = selection_cache_info()
+    assert first.equals(fresh) and first.columns == fresh.columns and first.schema == fresh.schema
+    assert again is first  # the very frame, not a second computation
+    assert (after.misses - before.misses, after.hits - before.hits) == (1, 1)
+
+
+def test_top_liquidity_selection_is_computed_again_for_another_frame_n_or_window() -> None:
+    frame = _liquidity_frame()
+    twin = frame.clone()  # equal content, another object: identity is the key, never content
+    before = selection_cache_info()
+    one = select_top_liquidity(frame, 1)
+    two = select_top_liquidity(frame, 2)
+    short = select_top_liquidity(frame, 2, window_days=1)
+    other = select_top_liquidity(twin, 1)
+    after = selection_cache_info()
+    assert after.misses - before.misses == 4 and after.hits == before.hits
+    assert one.equals(compute_top_liquidity(frame, 1)) and two.equals(compute_top_liquidity(frame, 2))
+    assert short.equals(compute_top_liquidity(frame, 2, window_days=1)) and other.equals(one)
+    assert one["selected"].sum() < two["selected"].sum()  # precondition: n changes the selection here
+
+
+def test_top_liquidity_selection_cache_is_bounded_and_drops_the_oldest() -> None:
+    frames = [_liquidity_frame() for _ in range(SELECTION_CACHE_SIZE + 1)]
+    for f in frames:
+        select_top_liquidity(f, 1)
+    assert selection_cache_info().size == SELECTION_CACHE_SIZE
+    before = selection_cache_info()
+    select_top_liquidity(frames[-1], 1)  # still held
+    select_top_liquidity(frames[0], 1)  # the oldest was dropped: computed again
+    after = selection_cache_info()
+    assert (after.hits - before.hits, after.misses - before.misses) == (1, 1)
+    assert after.size == SELECTION_CACHE_SIZE
+
+
+def test_top_liquidity_selection_cache_lets_go_of_a_frame_nobody_holds() -> None:
+    """Review of perf1: a campaign keeps one panel in memory at a time; the cache must not keep the others alive."""
+    import gc
+
+    frame = _liquidity_frame()
+    select_top_liquidity(frame, 1)
+    select_top_liquidity(frame, 2)
+    held = selection_cache_info().size
+    assert held >= 2
+    del frame
+    gc.collect()
+    assert selection_cache_info().size == held - 2  # both entries of the dropped frame are gone, results included

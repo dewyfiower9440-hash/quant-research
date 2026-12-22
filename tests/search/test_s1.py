@@ -333,3 +333,35 @@ def test_s1_score_needs_30_events_and_shrinks_small_samples() -> None:
     assert result(30, 30, 4.0).score() == pytest.approx(4.0 * 30 / 60)
     assert result(970, 1_000, 4.0).score() == pytest.approx(4.0 * 970 / 1_000)
     assert result(500, 500, None).score() == -math.inf
+
+
+def test_the_selection_does_not_depend_on_the_row_order_of_the_frame(rw_panel: Panel) -> None:
+    """perf1: S1 reads the selection of the panel's own frame object, not of its re-ordered copy."""
+    from quant_research.backtest.panel import compute_top_liquidity
+    from quant_research.strategy.compile import order
+
+    keys = ["symbol", "decision_ns"]
+    for n in (3, 8):
+        held = compute_top_liquidity(rw_panel.frame, n).filter(pl.col("selected")).select(keys).sort(keys)
+        ordered = compute_top_liquidity(order(rw_panel.frame), n).filter(pl.col("selected")).select(keys).sort(keys)
+        shuffled = (
+            compute_top_liquidity(rw_panel.frame.sample(fraction=1.0, shuffle=True, seed=n), n)
+            .filter(pl.col("selected"))
+            .select(keys)
+            .sort(keys)
+        )
+        assert held.height > 0 and held.equals(ordered) and held.equals(shuffled)
+
+
+def test_the_candidates_of_a_batch_share_one_selection(rw_panel: Panel) -> None:
+    from quant_research.backtest.panel import selection_cache_info
+
+    panel = Panel(rw_panel.frame.clone(), rw_panel.funding, rw_panel.files, rw_panel.config)  # a frame of its own
+    spec = _sized("equal", 3, 1.0)
+    before = selection_cache_info()
+    first = evaluate_s1(spec, panel, S1Config(horizon_bars=6))
+    second = evaluate_s1(_sized("vol_target", 3, 1.0), panel, S1Config(horizon_bars=6))
+    again = evaluate_s1(spec, panel, S1Config(horizon_bars=6))
+    after = selection_cache_info()
+    assert (after.misses - before.misses, after.hits - before.hits) == (1, 2)
+    assert again == first and second.exposure_proxy is not None

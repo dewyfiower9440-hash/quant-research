@@ -136,7 +136,30 @@ def portfolio_weights(
     return w * scale[:, None]
 
 
-def _matrix(frame: pl.DataFrame, column: str, decisions: list[int], symbols: list[str]) -> F64:
+def _is_grid(frame: pl.DataFrame, decisions: list[int], symbols: list[str]) -> bool:
+    """True when the rows of `frame` are exactly the decisions x symbols grid in (decision, symbol) order: every
+    decision of the increasing `decisions` with every symbol of `symbols`, once each, in that order."""
+    t, n = len(decisions), len(symbols)
+    if t == 0 or n == 0 or frame.height != t * n or frame["decision_ns"].null_count() > 0:
+        return False
+    wanted = np.array(decisions, dtype=np.int64)
+    if t > 1 and not bool(np.all(wanted[1:] > wanted[:-1])):
+        return False
+    got = frame["decision_ns"].cast(pl.Int64).to_numpy()
+    return bool(np.array_equal(got, np.repeat(wanted, n))) and frame["symbol"].to_list() == symbols * t
+
+
+def _matrix(
+    frame: pl.DataFrame, column: str, decisions: list[int], symbols: list[str], *, grid: bool | None = None
+) -> F64:
+    """`column` as a (decision, symbol) matrix, NaN where there is no row or no value. `grid` says whether the rows
+    are already the full grid in order (`_is_grid`; None = check here): then the column is the matrix read row by
+    row, the same values the pivot gives (perf1: 14 pivots per backtest were a third of `prepare`)."""
+    if _is_grid(frame, decisions, symbols) if grid is None else grid:
+        flat = frame[column].cast(pl.Float64).to_numpy()
+        # column-major, as the pivot's `to_numpy` is: numpy sums a row-major array in another order, and the last
+        # digits of every SR moved (1e-13 relative) when this returned the same values row-major
+        return np.array(flat.reshape(len(decisions), len(symbols)), dtype=np.float64, order="F")
     wide = (
         frame.select("decision_ns", "symbol", pl.col(column).cast(pl.Float64))
         .pivot(on="symbol", index="decision_ns", values=column)
@@ -191,30 +214,38 @@ def prepare(
             * bars_per_day
         ).alias("_adv"),
     ).sort(["decision_ns", "symbol"])
+    grid = _is_grid(frame, decisions, symbols)  # once: every matrix below reads the same rows in the same order
     price_col = "close" if fidelity == "L0" else "exec_open"
-    raw_price = _matrix(frame, price_col, decisions, symbols)
+    raw_price = _matrix(frame, price_col, decisions, symbols, grid=grid)
     observed = ~np.isnan(raw_price)
-    complete = _matrix(frame.with_columns(pl.col("complete").cast(pl.Float64)), "complete", decisions, symbols) == 1.0
+    complete = (
+        _matrix(frame.with_columns(pl.col("complete").cast(pl.Float64)), "complete", decisions, symbols, grid=grid)
+        == 1.0
+    )
     tradable = observed & (complete if fidelity == "L1" else True)
-    price = raw_price.copy()
-    for i in range(price.shape[1]):  # carry the last observed price over missing data (no trading there)
-        last = math.nan
-        for t in range(price.shape[0]):
-            if np.isnan(price[t, i]):
-                price[t, i] = last
-            else:
-                last = price[t, i]
-    sd = _matrix(frame, "_sd", decisions, symbols)
+    # carry the last observed price over missing data (no trading there); NaN until a symbol's first price
+    rows: npt.NDArray[np.int64] = np.arange(raw_price.shape[0], dtype=np.int64)
+    cols: npt.NDArray[np.int64] = np.arange(raw_price.shape[1], dtype=np.int64)
+    seen: npt.NDArray[np.int64] = np.maximum.accumulate(
+        np.asarray(np.where(observed, rows[:, None], -1), dtype=np.int64), axis=0
+    )
+    price: F64 = np.array(  # row-major, as the copy this replaced was (the layout decides numpy's summing order)
+        np.where(seen >= 0, raw_price[np.maximum(seen, 0), cols[None, :]], np.nan), dtype=np.float64, order="C"
+    )
+    sd = _matrix(frame, "_sd", decisions, symbols, grid=grid)
     sigma_daily = sd * math.sqrt(bars_per_day)
     sigma_ann = sd * math.sqrt(bars_per_year)
     # desire: long wins only when short is not also true; eligibility from the universe
-    long_ = _matrix(frame.with_columns(pl.col("long").cast(pl.Float64)), "long", decisions, symbols) == 1.0
-    short_ = _matrix(frame.with_columns(pl.col("short").cast(pl.Float64)), "short", decisions, symbols) == 1.0
+    long_ = _matrix(frame.with_columns(pl.col("long").cast(pl.Float64)), "long", decisions, symbols, grid=grid) == 1.0
+    short_ = (
+        _matrix(frame.with_columns(pl.col("short").cast(pl.Float64)), "short", decisions, symbols, grid=grid) == 1.0
+    )
     eligible_col = (
         "selected" if spec.universe.selector == "pit_top_liquidity" and "selected" in frame.columns else "member"
     )
     eligible = (
-        _matrix(frame.with_columns(pl.col(eligible_col).cast(pl.Float64)), eligible_col, decisions, symbols) == 1.0
+        _matrix(frame.with_columns(pl.col(eligible_col).cast(pl.Float64)), eligible_col, decisions, symbols, grid=grid)
+        == 1.0
     )
     if spec.universe.selector == "fixed":
         eligible &= np.array([s in spec.universe.symbols for s in symbols])[None, :]
@@ -223,9 +254,12 @@ def prepare(
     lev, n = spec.sizing.max_leverage, spec.universe.n
     if spec.sizing.method == "portfolio_vol_target":  # ADR-059: the names with a signal share the target
         with np.errstate(divide="ignore", invalid="ignore"):
-            standardised = _matrix(frame, "_lr", decisions, symbols) / sd
+            standardised = _matrix(frame, "_lr", decisions, symbols, grid=grid) / sd
         if "member" in frame.columns:
-            member = _matrix(frame.with_columns(pl.col("member").cast(pl.Float64)), "member", decisions, symbols) == 1.0
+            member = (
+                _matrix(frame.with_columns(pl.col("member").cast(pl.Float64)), "member", decisions, symbols, grid=grid)
+                == 1.0
+            )
         else:
             member = np.ones(price.shape, dtype=np.bool_)
         rho = mean_pairwise_correlation(standardised, member, spec.sizing.vol_window)
@@ -253,14 +287,20 @@ def prepare(
         col = {s: i for i, s in enumerate(symbols)}
         sourced = "price_source" in funding_events.columns  # real data only (ADR-080 addendum)
         source_col = pl.col("price_source") if sourced else pl.lit(None, dtype=pl.String).alias("price_source")
-        rows = funding_events.select("symbol", "event_ns", "rate", "mark", source_col).iter_rows()
-        for sym, event_ns, rate, mark, source in rows:
-            if sym not in col:
-                continue
-            t = int(np.searchsorted(starts, int(event_ns), side="right")) - 1
-            if t < 0 or t >= len(decisions) - 1:
-                continue  # before the first or after the last interval
-            funding_input += 1
+        held = funding_events.select("symbol", "event_ns", "rate", "mark", source_col).filter(
+            pl.col("symbol").is_in(symbols)
+        )
+        if held["event_ns"].null_count() > 0:  # the row loop stopped here too; as floats the search would be wrong
+            raise ValueError(f"funding: {held['event_ns'].null_count()} settlement without a time")
+        # the interval of every settlement in one search (perf1: one search per row was 1.1 million calls a pair);
+        # the rows keep their order, so each cell's sum adds its settlements in the order it always did
+        interval: npt.NDArray[np.int64] = np.asarray(
+            np.searchsorted(starts, held["event_ns"].cast(pl.Int64).to_numpy(), side="right") - 1, dtype=np.int64
+        )
+        inside = (interval >= 0) & (interval < len(decisions) - 1)  # not before the first or after the last interval
+        funding_input = int(np.count_nonzero(inside))
+        paid = held.filter(pl.Series(inside)).with_columns(pl.Series("_t", interval[inside], dtype=pl.Int64))
+        for sym, _, rate, mark, source, t in paid.iter_rows():
             if rate is None or mark is None:
                 continue  # unpaid: counted by the recurrence check (ADR-080)
             funding_applied += 1
@@ -270,7 +310,7 @@ def prepare(
             events.setdefault((t, i), []).append((float(rate), float(mark)))
             if not np.isnan(price[t, i]):
                 fund[t, i] += float(rate) * float(mark) / price[t, i]
-    adv = _matrix(frame, "_adv", decisions, symbols)
+    adv = _matrix(frame, "_adv", decisions, symbols, grid=grid)
     half_spread: F64 | None = None
     impact_k: F64 | None = None
     if calibration is not None:  # D4-1: the table's value per decision and symbol (NaN = the prior)
@@ -282,11 +322,11 @@ def prepare(
         symbols=symbols,
         price=price,
         tradable=tradable,
-        high=_matrix(frame, "exec_high", decisions, symbols),
-        low=_matrix(frame, "exec_low", decisions, symbols),
-        mark_high=_matrix(frame, "mark_exec_high", decisions, symbols),
-        mark_low=_matrix(frame, "mark_exec_low", decisions, symbols),
-        atr=_matrix(frame, "_atr", decisions, symbols),
+        high=_matrix(frame, "exec_high", decisions, symbols, grid=grid),
+        low=_matrix(frame, "exec_low", decisions, symbols, grid=grid),
+        mark_high=_matrix(frame, "mark_exec_high", decisions, symbols, grid=grid),
+        mark_low=_matrix(frame, "mark_exec_low", decisions, symbols, grid=grid),
+        atr=_matrix(frame, "_atr", decisions, symbols, grid=grid),
         funding=fund,
         funding_events=events,
         sigma_daily=sigma_daily,

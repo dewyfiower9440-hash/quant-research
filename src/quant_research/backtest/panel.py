@@ -12,6 +12,8 @@ Funding settlements are returned separately: they are cash flows, not informatio
 
 from __future__ import annotations
 
+import weakref
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -267,7 +269,56 @@ def _join_market(out: pl.DataFrame, market: Mapping[str, pl.DataFrame] | None) -
     return out
 
 
+SELECTION_CACHE_SIZE = 4  # a batch reads one or two panel frames with one or two n; each entry holds a frame copy
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionCacheInfo:
+    hits: int
+    misses: int
+    size: int
+
+
+# (id(frame), n, window_days) -> (a WEAK reference to the frame, its selection), oldest first. The entry never keeps
+# a frame alive: when the last holder lets go of it (a campaign keeps one panel in memory at a time), the reference's
+# callback drops the entry and the selection (a full copy of the frame) with it. A hit is checked with `is`, so an id
+# reused by a later frame cannot be mistaken for the old one.
+_selection_cache: OrderedDict[tuple[int, int, int], tuple[weakref.ref[pl.DataFrame], pl.DataFrame]] = OrderedDict()
+_selection_counts = {"hits": 0, "misses": 0}
+
+
+def selection_cache_info() -> SelectionCacheInfo:
+    return SelectionCacheInfo(_selection_counts["hits"], _selection_counts["misses"], len(_selection_cache))
+
+
 def select_top_liquidity(frame: pl.DataFrame, n: int, *, window_days: int = 30) -> pl.DataFrame:
+    """`compute_top_liquidity`, computed once per frame OBJECT, n and window (perf1: a batch asked for the same
+    selection of the same panel frame 170 times, 12 % of its time). The key is the frame's identity, never its
+    content: an equal frame that is another object is computed again. Frames are never changed in place in this
+    code base, so the shared result is safe to hand out; the cache keeps the last `SELECTION_CACHE_SIZE` entries
+    and none of a frame that is no longer held anywhere else."""
+    key = (id(frame), n, window_days)
+    held = _selection_cache.get(key)
+    if held is not None and held[0]() is frame:
+        _selection_counts["hits"] += 1
+        _selection_cache.move_to_end(key)
+        return held[1]
+    _selection_counts["misses"] += 1
+    out = compute_top_liquidity(frame, n, window_days=window_days)
+
+    def forget(dead: weakref.ref[pl.DataFrame]) -> None:
+        entry = _selection_cache.get(key)
+        if entry is not None and entry[0] is dead:  # not the entry of a later frame that got the same id
+            del _selection_cache[key]
+
+    _selection_cache[key] = (weakref.ref(frame, forget), out)
+    _selection_cache.move_to_end(key)
+    while len(_selection_cache) > SELECTION_CACHE_SIZE:
+        _selection_cache.popitem(last=False)
+    return out
+
+
+def compute_top_liquidity(frame: pl.DataFrame, n: int, *, window_days: int = 30) -> pl.DataFrame:
     """Daily point-in-time selection: at the first decision of each UTC day, the n members with the largest
     quote volume over the previous `window_days` days of AVAILABLE bars; held for that day."""
     with_day = frame.sort(["symbol", "decision_ns"]).with_columns(

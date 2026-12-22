@@ -184,10 +184,15 @@ def expected_weight(spec: StrategySpec, sigma_ann: pl.Expr) -> pl.Expr:
     return pl.when(sigma_ann.is_finite() & (sigma_ann > 0)).then(size).otherwise(0.0)
 
 
-def _gross_per_decision(spec: StrategySpec, full: pl.DataFrame, rows: pl.DataFrame) -> list[float]:
+def _gross_per_decision(
+    spec: StrategySpec, full: pl.DataFrame, rows: pl.DataFrame, held: pl.DataFrame | None = None
+) -> list[float]:
     """Per evaluated decision of `rows` (the S1 rows: member, after warm-up), the expected gross S2 would hold: only
     the names S2 can trade count (the daily top-n by liquidity for `pit_top_liquidity`, the listed symbols for
-    `fixed`), each with `expected_weight`; long and short at once is no position (as S2's desire)."""
+    `fixed`), each with `expected_weight`; long and short at once is no position (as S2's desire). `held` is the
+    panel's own frame object (the rows of `full` in the panel's order): the selection reads only which
+    (symbol, decision) pairs are chosen, which does not depend on the row order, and `select_top_liquidity` keeps
+    one result per frame object, so every candidate of a batch shares it (perf1)."""
     tf = TIMEFRAME_NS[spec.timeframe]
     sigma = (
         full.sort(["symbol", "decision_ns"])
@@ -202,7 +207,7 @@ def _gross_per_decision(spec: StrategySpec, full: pl.DataFrame, rows: pl.DataFra
     )
     tradable = rows
     if spec.universe.selector == "pit_top_liquidity":
-        chosen = select_top_liquidity(full, spec.universe.n).filter(pl.col("selected"))
+        chosen = select_top_liquidity(full if held is None else held, spec.universe.n).filter(pl.col("selected"))
         tradable = rows.join(chosen.select("symbol", "decision_ns"), on=["symbol", "decision_ns"], how="semi")
     elif spec.universe.selector == "fixed":
         tradable = rows.filter(pl.col("symbol").is_in(list(spec.universe.symbols)))
@@ -299,7 +304,8 @@ def evaluate_s1(spec: StrategySpec, panel: Panel, cfg: S1Config) -> S1Result:
         rows = rows.filter(pl.col("decision_ns") >= panel.evaluate_from_ns)
     ic_mean, ic_t, ic_n = _ic_stats(rows.select("decision_ns", "signal", "label"), cfg)
     pos = pl.col("long").cast(pl.Int8) - pl.col("short").cast(pl.Int8)
-    proxy = exposure_proxy(spec, _gross_per_decision(spec, full, rows))  # labelled or not: S2 trades them all
+    # labelled or not: S2 trades them all
+    proxy = exposure_proxy(spec, _gross_per_decision(spec, full, rows, panel.frame))
     gross = pl.col("pos").cast(pl.Float64) * pl.col("label")
     held = rows.filter(_finite("label")).with_columns(pos.alias("pos")).filter(pl.col("pos") != 0)
     if cfg.round_trip_by_symbol is None:  # the scalar prior, exactly as before D4-1
