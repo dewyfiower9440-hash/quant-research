@@ -180,6 +180,12 @@ Stack: Python (uv)
   selection 0.70, expression 0.29, cost 0.09, residual selection -0.08; neutral null 0 / 0. E1's verdict 아니오 is
   no longer provisional. Next is E2. The measurement tools' `POLARS_MAX_THREADS` setdefault runs after Polars is
   imported and has no effect (E3 ran on 8 threads, measured; E1 has the same defect, not measured; three trial pairs gave equal rows on 2 and 8)
+- E2 registered (e2reg, 2026-12-22, ADR-083 addendum 9, `docs/measurements/2026-12-22-e2-registration.md`, fixed after
+  E1's and E3's results): `e2_effective_n.RHO_BAR` = 0.09191609165990049 (once from `tools/compute_rho_bar.py` on c1 /
+  c2: 466 S3 runs, 54,092 pairs; the M-rho bar is 0.953 x the R0 bar), settings digest `a1cd6d64…`, `tools/measure_e2.py`
+  pins the document and the setup file `70a0df42…`; runs only in the fixed tree `/home/csh/dev/auto/code-e2` as csh with
+  `--root /home/csh/dev/qr-data`, 2 Polars threads set by the tool itself, stdout to a file nobody reads before
+  `--report`. The lines below that call E2 unregistered describe the state before this
 - Speed without changing results (perf1, 2026-12-22, "perf1 구현 메모" in `docs/decisions.md`, measurement
   `docs/measurements/2026-12-22-perf1-before-after.md`): `backtest/market.py` `prepare` reads a full grid without
   pivots (`_is_grid`, `_matrix(..., grid=)`; the arrays keep their old memory layout, column-major from `_matrix`,

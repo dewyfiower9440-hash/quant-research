@@ -39,6 +39,7 @@ from quant_research.validator.funnel_power import E2_SEEDS, REGISTERED_SEEDS, mc
 
 N, DAYS = 481, 454  # the pooled N of a pair's one batch and the joined confirmation days of the registered shapes
 RHO = 0.5
+REGISTERED_DIGEST = "a1cd6d64ed9f8c5cd14069b25a0b9d757cce4cf78f5bb1f4aaac7f2f137457b4"  # rho-bar 0.0919... in it
 Arm = dict[str, object]
 
 
@@ -143,17 +144,21 @@ def test_the_registered_keys_are_258_pairs_and_two_nulls_of_888() -> None:
 
 
 def test_the_digest_is_pinned_and_rho_bar_is_in_it() -> None:
-    """The frame's digest (no rho-bar yet) is pinned; any rho-bar gives another digest, so rows written under one
-    value are not read under another."""
-    assert e2.RHO_BAR is None
-    assert digest_e2() == digest_e2(None) == "8034d5089c63ed30c2ee1ec00a726cb5a83814050c78d5fce59e15594cee92a4"
-    assert len({digest_e2(None), digest_e2(0.4), digest_e2(0.5), digest_e2(0.5000001)}) == 4
-    assert settings_e2(0.5)["rho_bar"] == 0.5 and settings_e2()["rho_bar"] is None
+    """The registered digest (ADR-083 addendum 9: rho-bar from c1 / c2) and the frame's (no rho-bar) are both
+    pinned; any rho-bar gives another digest, so rows written under one value are not read under another."""
+    assert e2.RHO_BAR == 0.09191609165990049
+    assert e2.REGISTRATION_DOC == "docs/measurements/2026-12-22-e2-registration.md"
+    assert digest_e2() == digest_e2(e2.RHO_BAR) == REGISTERED_DIGEST
+    assert digest_e2(None) == "8034d5089c63ed30c2ee1ec00a726cb5a83814050c78d5fce59e15594cee92a4"
+    assert len({digest_e2(None), digest_e2(0.4), digest_e2(0.5), digest_e2(0.5000001), digest_e2()}) == 5
+    assert settings_e2(0.5)["rho_bar"] == 0.5 and settings_e2()["rho_bar"] == e2.RHO_BAR
+    assert settings_e2(None)["rho_bar"] is None
     assert settings_e2(0.5)["arm"] == {"selection_rule": "funnel", "selection_sr": "residual", "cost": "calibrated"}
 
 
-def test_rho_bar_is_not_set_so_nothing_is_registered() -> None:
-    assert any("RHO_BAR" in p for p in registration_problems())
+def test_without_a_rho_bar_nothing_is_registered() -> None:
+    assert registration_problems() == []  # registered
+    assert any("RHO_BAR" in p for p in registration_problems(None))
     assert registration_problems(0.5) == [] and registration_problems(0.0) == [] and registration_problems(0.95) == []
     for bad in (-0.01, 0.951, 1.0, math.nan):
         assert any("[0, 0.95]" in p for p in registration_problems(bad))

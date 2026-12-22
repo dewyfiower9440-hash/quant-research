@@ -11,9 +11,11 @@ the funnel under the residual selection at the calibrated costs) on the syntheti
     uv run python tools/measure_e2.py --report
     (trials: add --trial --rho-bar R [--seed S] [--limit N]; never a registered seed 56..90, never judged)
 
-NOT REGISTERED: `REGISTRATION_SHA256` and `SETUP_SHA256` are empty and rho-bar (`e2_effective_n.RHO_BAR`) is not
-set, so every non-trial call exits 3. They are set, with the registration document, by the registration commit
-(rho-bar from `tools/compute_rho_bar.py` on c1 / c2, run by the user). A trial names its own `--rho-bar`.
+REGISTERED 2026-12-22 (ADR-083 addendum 9, `docs/measurements/2026-12-22-e2-registration.md`): rho-bar
+0.09191609165990049 (`e2_effective_n.RHO_BAR`, once from `tools/compute_rho_bar.py` on c1 / c2), the document and the
+harness setup file pinned below. A registered call runs only in the fixed work tree `/home/csh/dev/auto/code-e2` at
+the registration commit, as csh, with `--root /home/csh/dev/qr-data`; stdout goes to a file nobody reads before
+`--report`. A trial names its own `--rho-bar`.
 
 One signal batch = one synthetic market (shaped like w2 and w1, the alpha planted at z 4) on which the arm runs one
 campaign batch of the alpha's rule cell (`<family>@1d|top100|w2`; space v5, raw N, `selection_sr` residual,
@@ -104,10 +106,10 @@ from quant_research.validator.paired_harness import (
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path("C:/dev/qr-data")
 # sha256 of E2's registration document and of the harness setup file it registers (start N, strengths, volumes: they
-# decide the bars and the planted signal and are in no settings digest). Empty = not registered yet: every non-trial
-# call exits 3. Both are pinned by the registration commit, with `e2_effective_n.RHO_BAR`
-REGISTRATION_SHA256 = ""
-SETUP_SHA256 = ""
+# decide the bars and the planted signal and are in no settings digest). Empty would mean "not registered": every
+# non-trial call exits 3. Both were pinned by the registration commit, with `e2_effective_n.RHO_BAR`
+REGISTRATION_SHA256 = "53acc60f92cc79d393f3a6ddd7aeab54fed2efb23ed22aa881b52c44c51080ea"
+SETUP_SHA256 = "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
 ARM = ArmSpec("e2", "funnel", "residual", "calibrated")
 STATE_FILES: tuple[str, ...] = ("signal", *(f"null-{kind}" for kind in NULLS))
 

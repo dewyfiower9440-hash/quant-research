@@ -4,6 +4,7 @@ one."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import runpy
@@ -25,6 +26,7 @@ from quant_research.validator.e2_effective_n import (
     NULL_MARKETS,
     NULLS,
     PAIRS_PER_ALPHA,
+    REGISTRATION_DOC,
     arm_flags,
     digest_e2,
     m_rho_bar,
@@ -104,9 +106,24 @@ def trial(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 # ---- refusals
 
 
-def test_an_unregistered_e2_run_is_refused(tool: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """No registration document sha256 and no rho-bar: every non-trial call exits 3 before anything is read."""
-    assert MAIN.__globals__["REGISTRATION_SHA256"] == "" and MAIN.__globals__["RHO_BAR"] is None
+def test_e2_is_registered_on_its_document_the_harness_setup_and_rho_bar() -> None:
+    """ADR-083 addendum 9: the tool pins the registration document as it is in the repository, the harness v2.1
+    setup file E1 and E3 ran on, and the rho-bar computed once from c1 / c2."""
+    doc = REPO / REGISTRATION_DOC
+    assert REGISTRATION_DOC == "docs/measurements/2026-12-22-e2-registration.md"
+    assert hashlib.sha256(doc.read_bytes()).hexdigest() == MAIN.__globals__["REGISTRATION_SHA256"]
+    assert MAIN.__globals__["SETUP_SHA256"] == "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
+    assert MAIN.__globals__["RHO_BAR"] == 0.09191609165990049
+
+
+def test_an_unregistered_e2_run_is_refused(
+    tool: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No registration document sha256 and no rho-bar: every non-trial call exits 3 before anything is read. (E2 is
+    registered now; the constants are emptied here so the refusal stays tested.)"""
+    monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", "")
+    monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", "")
+    monkeypatch.setitem(MAIN.__globals__, "RHO_BAR", None)
     assert MAIN(["--check-only", "--root", str(tool)]) == 3
     assert MAIN(["signal", "--alpha", "cross", "--limit", "1", "--root", str(tool)]) == 3
     for kind in NULLS:
@@ -127,6 +144,7 @@ def test_a_pinned_document_alone_does_not_register_e2(
     monkeypatch.setitem(MAIN.__globals__, "setup_problems", _no_problems)
     monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", "0" * 64)
     monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", "1" * 64)
+    monkeypatch.setitem(MAIN.__globals__, "RHO_BAR", None)
     assert MAIN(["--check-only", "--root", str(tool)]) == 3
     out = capsys.readouterr().out
     assert "RHO_BAR" in out and "SETUP_SHA256" not in out
@@ -182,7 +200,8 @@ def test_help_names_the_calls(tool: Path, capsys: pytest.CaptureFixture[str]) ->
         MAIN(["--help"])
     assert stop.value.code == 0
     out = capsys.readouterr().out
-    assert "--rho-bar" in out and "NOT REGISTERED" in out and "--report" in out
+    assert "--rho-bar" in out and "--report" in out
+    assert "REGISTERED 2026-12-22" in out and "NOT REGISTERED" not in out
 
 
 # ---- one trial batch, end to end
@@ -194,7 +213,7 @@ def test_one_trial_batch_runs_end_to_end(trial: Path) -> None:
     assert row["key"] == "signal|cross|0" and row["kind"] == "signal" and row["trial"] is True
     assert row["seed"] == seed_of(9, "signal", "cross", 0) and row["rho_bar"] == RHO
     assert row["settings_digest"] == digest_e2(RHO) and len(str(row["code_sha"]).removesuffix("+dirty")) == 40
-    assert row["registration_sha256"] == ""  # no registration document yet
+    assert row["registration_sha256"] == MAIN.__globals__["REGISTRATION_SHA256"]  # the row names the document
     arm = row[ARM_KEY]
     assert {"cause", "r0", "r1", "r2", "pooled_sr", "pooled_threshold", "pooled_days", "cross_sr"} <= set(arm)
     assert arm["pooled_n"] == 220 + 219 + 13 + 2 and arm["pooled_days"] == 120  # this market reached the pooled bar

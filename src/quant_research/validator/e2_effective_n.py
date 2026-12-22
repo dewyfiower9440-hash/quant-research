@@ -10,8 +10,8 @@ two stage-1 bars:
 An M-rho candidate has the reach conditions of R0 / R1 (`funnel_power.rule_candidates`: cause candidate or
 below_bar, a positive cross SR, the cell's best) and a pooled SR over the M-rho bar. `rho_bar` (the mean pairwise
 correlation of the daily pnl of S3 runs judged on the same confirmation split, `tools/compute_rho_bar.py`) is a
-registered constant that is NOT set here: `RHO_BAR` is None until registration, and a registered call does not
-start without it. It is in the settings digest, so rows written under one value are never read under another.
+registered constant: `RHO_BAR` was set at registration (2026-12-22, ADR-083 addendum 9) and a registered call does
+not start without it. It is in the settings digest, so rows written under one value are never read under another.
 
 Signal: slow_reversion and cross at z 4, 129 markets each = 258 batches (seed 73). Nulls: `neutral` (seed 73) and
 `bootstrap` (seed 74), 444 markets x the two rule families = 888 batches each. `tools/measure_e2.py` writes one JSON
@@ -51,7 +51,7 @@ Verdict = Literal["예", "아니오", "구분 불가"]
 NullName = Literal["neutral", "bootstrap"]
 
 ADR = "ADR-083 decision 4 (addendum 1)"
-REGISTRATION_DOC = "docs/measurements/e2-registration.md"  # a placeholder: the document is named at registration
+REGISTRATION_DOC = "docs/measurements/2026-12-22-e2-registration.md"
 STATE_DIR = "e2-effective-n"
 ALPHAS: tuple[str, ...] = ("slow_reversion", "cross")
 CELL_FAMILY: dict[str, str] = {"slow_reversion": "mean_reversion", "cross": "low_vol"}
@@ -65,9 +65,10 @@ TRIAL_SEED = 9
 MIN_FREE_MB = 3_000
 ARM: dict[str, str] = {"selection_rule": "funnel", "selection_sr": "residual", "cost": "calibrated"}
 ARM_KEY = "arm"  # the row field of the one arm's record
-# rho-bar: the registered mean pairwise correlation. Its value (and the fixing of its definition) is decided at
-# registration from c1 / c2; until then no registered call starts and nothing is judged. Trials pass their own
-RHO_BAR: float | None = None
+# rho-bar: the registered mean pairwise correlation, computed once by `tools/compute_rho_bar.py` from c1 / c2
+# (466 S3 runs, 54,092 pairs, none left out; ADR-083 addendum 9) and never recomputed. None would mean "not
+# registered": no registered call starts and nothing is judged. Trials pass their own
+RHO_BAR: float | None = 0.09191609165990049
 RHO_STEP = 0.1  # the sensitivity readings, and the margin of the verdict coverage
 RHO_MIN, RHO_MAX = 0.0, 0.95  # the range of rho-bar and of its sensitivity values (addendum 1)
 COVER_FLAG = "m_cover"
