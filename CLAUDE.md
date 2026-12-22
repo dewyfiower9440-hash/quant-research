@@ -252,7 +252,11 @@ Stack: Python (uv)
   and weak condition), `zero_tolerance` 0.15 x target z (|mean| + 2.576 se), all in the digest;
   `e7_realistic.setup_fit_problems`; the setup writes `problems` and exits 3 with any (a fit that cannot be made
   writes nothing), and `read_strengths` recomputes them. The tolerances are not widened after a trial; no automatic
-  change of the plant mix
+  change of the plant mix. The second trial setup (`docs/measurements/2026-12-23-e7-timing-trial-2.md`, commit
+  `c2857dc`) could not make the fit and wrote nothing (exit 3): funding_tilt stays at 1.56 x its target with its own
+  strength near 0 (the tool's reading: the other plants pay its oracle; strength 0 and other mixes of strengths were
+  not measured, so "no solution exists" is an inference), the other three met theirs; this spec is not to be registered
+  either, the plant mix is the next decision (own plan)
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
