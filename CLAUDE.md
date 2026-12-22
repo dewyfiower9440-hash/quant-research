@@ -192,17 +192,19 @@ Stack: Python (uv)
   are done; next is E7 (its `SPEC`'s gain baseline is funnel and `stage1` r0; the candidate arms A2 / A3 / C1 are
   decided at E7's registration). The run took 169 minutes as the csh user unit
   `qr-e2-measure` (script `/home/csh/dev/e2-measure.sh`, outside the repository)
-- Forward ledger (fwdledger, 2026-12-22, ADR-086 **proposal, not confirmed by the user**; docs only, runbook frame
-  `docs/operations.md` §37, power statement `docs/measurements/2026-12-22-fwdledger-power.md`): beside the trunk
-  (E7 -> v6, unchanged) up to 4 fully fixed strategies (2 literature composites in `PrefixedBundle` form, 2 v6
-  near-misses) are fixed once before 2027-03-08 and judged once each on the J-block forward holdout after 600 days
-  (2029-07-25) by the unchanged rule, inside the one budget of 20 queries; no interim look, nobody computes their
-  holdout pnl before the verdict, no paper branch. Power from assumptions: about 0.40 at a true SR of 2. Open for
-  the user: whether the ledger is acceptable at all, since EVERY slot gets a query without passing R0 (an exception
-  to ADR-073 decision 5 / ADR-085 A2; near-misses failed it) and bulk strategies get a forward-only verdict (an
-  exception to ADR-066); SR_in of a literature item; post-hoc items (recommended: not allowed). A spec is never in
-  both v6 and the ledger. Fixed after 2027-01-07 the holdout is exactly 600 days, zero margin (rows per block
-  unverified). No J-block validator path exists yet
+- Forward ledger (fwdledger / fwdadopt, 2026-12-22, ADR-086 **adopted with the scope of its addendum 1**; docs only,
+  runbook `docs/operations.md` §37, power statement `docs/measurements/2026-12-22-fwdledger-power.md`): beside the
+  trunk (E7 -> v6, unchanged) at most 2 fully fixed literature composites (`PrefixedBundle` form, `source_doc`
+  written before the c3 results; no v6 near-miss slot, no post-hoc item, an unfilled slot stays empty) are fixed
+  once before 2027-03-08 (target 2027-02-28) and judged once each on the J-block forward holdout after 600 days
+  (2029-07-25) by the unchanged rule, inside the one budget of 20 queries (18 left for H_hist); no interim look,
+  nobody computes their holdout pnl before the verdict, no paper branch. Fixing = the commit of the ledger
+  registration document; SR_in = one research-window run AFTER that commit (a trial, counted in N), its value added
+  by a second commit that changes no spec line. Power from assumptions: about 0.40 at a true SR of 2. Exceptions
+  that remain, among those ADR-086 lists: both slots get a query without passing R0 (ADR-073 decision 5 / ADR-085
+  A2) and bulk strategies get a forward-only verdict (ADR-066, ADR-041). A spec is never in both v6 and the ledger. Fixed after
+  2027-01-07 the holdout is exactly 600 days, zero margin (rows per block unverified). No J-block validator path
+  exists yet; the composites are not selected yet (own plan)
 - Speed without changing results (perf1, 2026-12-22, "perf1 구현 메모" in `docs/decisions.md`, measurement
   `docs/measurements/2026-12-22-perf1-before-after.md`): `backtest/market.py` `prepare` reads a full grid without
   pivots (`_is_grid`, `_matrix(..., grid=)`; the arrays keep their old memory layout, column-major from `_matrix`,
