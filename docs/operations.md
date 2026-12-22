@@ -772,7 +772,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 
 ## 29. E3·E2 측정 도구 (2026-12-18, ADR-083 구현 메모, task `powerplan` P3c) — 절차 (E3 2026-12-21, E2 2026-12-22 등록)
 - **(등록 전의 기록, 지금은 둘 다 등록됐다.)** 그때는 두 도구의 `REGISTRATION_SHA256`·`SETUP_SHA256`이 비어 있고 E3의 후보_v1(`e3_decompose.CANDIDATES_V1`), E2의 ρ̄(`e2_effective_n.RHO_BAR`)가 미정이다. 시험이 아닌 호출은 모두 exit 3이다. 아래 순서는 등록 커밋과 고정 작업 트리가 생긴 뒤의 것이고, 그때 이 절을 등록 문서에 맞춰 고친다.
-- **E3는 2026-12-21에 등록됐다**(ADR-083 보강 7, `docs/measurements/2026-12-21-e3-registration.md`). 이 절 첫 줄의 "등록되지 않았다"는 이제 E2에만 해당한다.
+- **E3는 2026-12-21에 등록됐다**(ADR-083 보강 7, `docs/measurements/2026-12-21-e3-registration.md`). (E2도 2026-12-22에 등록됐다: 아래 E2 항목.)
 - E3 (`tools/measure_e3.py`, 상태 `qr-data/run/e3-cost-prior`). 고정 작업 트리 `/home/csh/dev/auto/code-e3`에서 csh로 돌리고, 모든 호출에 `--root`를 붙인다:
   ```
   cd /home/csh/dev/auto/code-e3
@@ -788,6 +788,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 도구의 `POLARS_MAX_THREADS` 설정은 Polars 로드 뒤에 실행돼 효과가 없다. 제한하려면 실행하는 셸에서 `POLARS_MAX_THREADS=2`를 먼저 내보낸다(고칠 때까지). E3는 8스레드로 돌았다(도는 중에 잰 값). E1도 같은 결함이라 8스레드였을 것이다(잰 값은 아니다). 2스레드와 8스레드의 행이 같다는 근거는 시험 3짝(cross)뿐이다. E2부터는 쓴 스레드 수를 등록 문서에 적는다.
   - 2026-12-22(perf1): `measure_e2`·`measure_e7`·`measure_source5`·`measure_cost_defect`는 변수가 없으면 스스로 2스레드로 다시 시작한다(`limit_polars_threads`; 물려받은 변수는 그대로 따른다). `measure_e3`·`measure_f1b_confirm`은 고치지 않았으니 다시 돌릴 때는 변수를 내보낸다. 전후 실측은 `docs/measurements/2026-12-22-perf1-before-after.md`.
 - **E2는 2026-12-22에 등록됐다**(ADR-083 보강 9, `docs/measurements/2026-12-22-e2-registration.md`, ρ̄ 0.09191609165990049). 이 절 첫 줄의 "등록되지 않았다"는 이제 어느 도구에도 해당하지 않는다.
+- **E2 실측과 판정(2026-12-22)**: 15:21~18:10 KST, 벽시계 169분(신호 258배치 26분, 귀무 888배치 각 71분; 배치당 신호 약 6.0초, 귀무 약 4.6초), 여유 메모리 최저 4,041 MB, 프로세스 최대 349 MB, exit 3 없음. 실행은 csh 사용자 유닛 `qr-e2-measure`(`systemd-run --user`, 스크립트 `/home/csh/dev/e2-measure.sh`: 네 부분을 차례로, exit 3이면 10분 뒤 재시도, 7.5시간에 정지; 두 분기는 실행된 적이 없다). 판정 **구분 불가**, raw N 유지(`docs/measurements/2026-12-22-e2-verdict.md`, ADR-083 보강 10).
 - E2 (`tools/measure_e2.py`, 상태 `qr-data/run/e2-effective-n`). 고정 작업 트리 `/home/csh/dev/auto/code-e2`에서 csh로 돌리고, 모든 호출에 `--root`를 붙인다:
   ```
   cd /home/csh/dev/auto/code-e2

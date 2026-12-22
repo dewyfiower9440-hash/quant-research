@@ -186,6 +186,11 @@ Stack: Python (uv)
   pins the document and the setup file `70a0df42…`; runs only in the fixed tree `/home/csh/dev/auto/code-e2` as csh with
   `--root /home/csh/dev/qr-data`, 2 Polars threads set by the tool itself, stdout to a file nobody reads before
   `--report`. The lines below that call E2 unregistered describe the state before this
+- E2 verdict (2026-12-22, ADR-083 addendum 10, `docs/measurements/2026-12-22-e2-verdict.md`): **구분 불가**: over 258
+  signal batches M-rho added 6 stage-1 candidates (53 -> 59) and no pass (21 / 21, gain 0); null false candidates
+  1 -> 2 in both nulls. Raw N stays, C2 (M-rho) does not enter v6, rho-bar is not re-measured. ADR-083's E1 / E3 / E2
+  are done; next is E7 (its `SPEC` can only take funnel + r0). The run took 169 minutes as the csh user unit
+  `qr-e2-measure` (script `/home/csh/dev/e2-measure.sh`, outside the repository)
 - Speed without changing results (perf1, 2026-12-22, "perf1 구현 메모" in `docs/decisions.md`, measurement
   `docs/measurements/2026-12-22-perf1-before-after.md`): `backtest/market.py` `prepare` reads a full grid without
   pivots (`_is_grid`, `_matrix(..., grid=)`; the arrays keep their old memory layout, column-major from `_matrix`,
