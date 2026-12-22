@@ -51,13 +51,26 @@ def test_memory_sample_reports_this_process() -> None:
     assert mem["peak_working_set"] >= mem["working_set"] > 0
 
 
+GROWTH = (
+    "from quant_research.adapters.jobhost import memory_sample\n"
+    "before = memory_sample()['private']\n"
+    "block = bytearray(64 * 2**20)  # zero-filled: the pages are touched, so they count\n"
+    "after = memory_sample()['private']\n"
+    "print(after - before)\n"
+    "del block\n"
+)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc exists on Linux only")
 def test_memory_sample_private_grows_with_an_allocation() -> None:
-    before = memory_sample()["private"]
-    block = bytearray(64 * 2**20)  # zero-filled: the pages are touched, so they count
-    after = memory_sample()["private"]
-    assert after - before >= 48 * 2**20
-    del block
+    """In a child process of its own: inside a long-lived test worker the allocator hands memory that earlier tests
+    freed back to the kernel in the background, and `private` fell by 3 to 17 MB between the two samples (the
+    gate failed three times at 31.6 to 41.9 MB of growth; `docs/failures.md`). A fresh process has nothing to
+    give back."""
+    said = subprocess.run(  # noqa: S603 - this interpreter with a fixed script
+        [sys.executable, "-c", GROWTH], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert int(said.stdout) >= 48 * 2**20
 
 
 MEMINFO = "MemTotal:        8000000 kB\nMemFree:          100000 kB\nMemAvailable:    5000000 kB\n"
