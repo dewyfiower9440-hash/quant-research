@@ -730,7 +730,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 
 ## 28. E1: F1b + R0 측정 (2026-12-18, ADR-083 결정 5·보강 1~3, task `powerplan` P2)
 
-- **측정 끝남(2026-12-21).** 판정은 "아니오"(잠정, `docs/measurements/2026-12-21-e1-verdict.md`, ADR-083 보강 4)다. 아래 Windows 절차와 예상 시간은 기록이고, 실제 실행은 "리눅스 실행" 항목을 따랐다.
+- **측정 끝남(2026-12-21).** 판정은 "아니오"(잠정, `docs/measurements/2026-12-21-e1-verdict.md`, ADR-083 보강 4)다. 2026-12-22 E3가 끝나 "잠정"이 풀렸다(보강 8). 아래 Windows 절차와 예상 시간은 기록이고, 실제 실행은 "리눅스 실행" 항목을 따랐다.
 - 등록 문서: `docs/measurements/2026-12-18-e1-registration.md`. 도구는 F1b 확인 측정과 같은 `tools/measure_f1b_confirm.py`이고, **모든 호출에 `--experiment e1`을 붙인다**(빼면 F1b다).
 - **고정 작업 트리에서만 돈다**: `C:/dev/auto/code-e1`(등록 커밋, `git worktree add --detach` 뒤 그 폴더에서 `uv sync --frozen`). 작업 트리에 파일을 만들거나 고치면 시작 확인에서 exit 3이다.
 - 시작 확인(`--check-only`)이 보는 것: 작업 트리가 깨끗함, HEAD가 등록 커밋, 등록 문서 sha256, 설정 파일 `qr-data/run/funnel-power-m4v21.setup.json`의 sha256.
@@ -784,6 +784,8 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   ```
   - 표준 출력은 `run/e3-cost-prior/stdout-*.log`로 보내고 `--report` 전에 읽지 않는다. 진행은 행 수와 `seconds`·`peak_mb`·`free_mb`로만 본다.
   - 예상 약 5~10시간(리눅스 시험 2026-12-21). 15시간을 넘으면 멈추고 보고한다.
+  - 실측(2026-12-21~22, 기록 `docs/measurements/2026-12-22-e3-record.md`): 약 5시간 14분. 신호 짝 평균 25.0초, 귀무 배치 평균 13.5초, 최대 메모리 437 MB. E3는 끝났다(ADR-083 보강 8).
+  - 도구의 `POLARS_MAX_THREADS` 설정은 Polars 로드 뒤에 실행돼 효과가 없다. 제한하려면 실행하는 셸에서 `POLARS_MAX_THREADS=2`를 먼저 내보낸다(고칠 때까지). E1과 E3는 8스레드로 돌았다. 2스레드와 8스레드의 행이 같다는 근거는 시험 3짝(cross)뿐이다. E2부터는 쓴 스레드 수를 등록 문서에 적는다.
 - E2 (`tools/measure_e2.py`, 상태 `qr-data/run/e2-effective-n`):
   ```
   uv run python tools/measure_e2.py --check-only

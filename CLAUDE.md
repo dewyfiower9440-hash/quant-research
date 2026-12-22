@@ -168,12 +168,18 @@ Stack: Python (uv)
   run the tool's stdout (it prints each arm's cause) goes to a file nobody reads before `--report`
 - E1 verdict (2026-12-21, ADR-083 addendum 4, `docs/measurements/2026-12-21-e1-verdict.md`): **아니오**, provisional
   until E3: the bootstrap null gave arm B 8 / 888 R0 candidates (limit 3) although the gain was +0.136 (A 10 / B 45 of
-  258). F1b (A1) is not adopted and E7 drops the A1 arm; next is E3
+  258). F1b (A1) is not adopted and E7 drops the A1 arm; next is E3 (E3 ended 2026-12-22: no longer provisional,
+  addendum 8)
 - E3 registered (e3reg, 2026-12-21, ADR-083 addendum 7, `docs/measurements/2026-12-21-e3-registration.md`, fixed after
   E1's result): `e3_decompose.CANDIDATES_V1` = 50 (m1a z 4), settings digest `11eb1d51…`, `tools/measure_e3.py` pins the
   document and the setup file `70a0df42…`; runs only in the fixed tree `/home/csh/dev/auto/code-e3` as csh with
   `--root /home/csh/dev/qr-data`, stdout to a file nobody reads before `--report`. The lines below that call E3
   unregistered describe the state before this
+- E3 record (2026-12-22, ADR-083 addendum 8, `docs/measurements/2026-12-22-e3-record.md`): R0 candidates arm C 51 /
+  arm P 51 against 후보_v1 50, so the cost share S is "판정 불가" (recorded as mixed); keep loss shares of L: S3 noise
+  selection 0.70, expression 0.29, cost 0.09, residual selection -0.08; neutral null 0 / 0. E1's verdict 아니오 is
+  no longer provisional. Next is E2. The measurement tools' `POLARS_MAX_THREADS` setdefault runs after Polars is
+  imported and has no effect (E1 and E3 ran on 8 threads; three trial pairs gave equal rows on 2 and 8)
 - E3 / E2 tools (powerplan P3c, 2026-12-18, "ADR-083 구현 메모: E3·E2 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §29; NOT registered, nothing measured): `validator/paired_harness.py` (the shared paired
   harness: `ArmSpec`, `run_arm(..., record=)`; the registered `tools/measure_f1b_confirm.py` is untouched and a test
