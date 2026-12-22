@@ -31,6 +31,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.search.campaign import choice_count
 from quant_research.search.campaign_runner import pooled_n
 from quant_research.validator.defect_cost import (
@@ -248,7 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if a.what is None:
         ap.error("name run (or --check-only / --report)")
-    os.environ.setdefault("POLARS_MAX_THREADS", "2")
+    limit_polars_threads(2, program=__file__)  # Polars is loaded by now: the variable alone would change nothing
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
     guard()  # before the inputs are read: nothing starts on a machine that is already short
     sd = state_dir(a.root, a.trial)

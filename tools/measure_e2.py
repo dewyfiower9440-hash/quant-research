@@ -42,6 +42,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.validator.e2_effective_n import (
     ALPHAS,
     ARM_KEY,
@@ -346,7 +347,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rho = a.rho_bar if a.trial else RHO_BAR
     if rho is None:
         ap.error("a trial names its --rho-bar (the registered one is not a trial's)")
-    os.environ.setdefault("POLARS_MAX_THREADS", "2")
+    limit_polars_threads(2, program=__file__)  # Polars is loaded by now: the variable alone would change nothing
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
     prov = provenance(REPO, REGISTRATION_DOC, digest_e2(rho), trial=a.trial)
     sd = state_dir(a.root, a.trial)

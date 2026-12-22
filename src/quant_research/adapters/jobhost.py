@@ -119,6 +119,33 @@ def proc_memory(meminfo: str, status: str) -> dict[str, int]:
     }
 
 
+THREADS_VARIABLE = "POLARS_MAX_THREADS"
+
+
+def limit_polars_threads(n: int, *, program: str) -> bool:
+    """Make a job CLI run with at most `n` Polars threads. Polars sizes its pool once, when it is imported, so a
+    tool whose own imports already load it cannot set the variable in `main` (the measurement tools did, with no
+    effect: E3 ran on 8 threads). When the variable is unset and the pool is larger than `n`, this sets it and starts
+    the same program again with the same arguments (`os.execv`: same process id, same standard streams, the exit
+    status is the new run's); the new run finds the variable and goes on. An inherited variable is respected
+    whatever its value. Nothing restarts unless `program` (the tool's `__file__`) is the program this interpreter
+    is running: a test or another tool that calls the tool's `main` is never replaced. True = the pool is within
+    `n` or the caller's variable decides; False = the pool is larger and this was not the running program."""
+    if THREADS_VARIABLE in os.environ:
+        return True
+    import polars as pl  # here, not at module level: the collectors' job CLIs import this module without Polars
+
+    if pl.thread_pool_size() <= n:
+        return True
+    running = getattr(sys.modules.get("__main__"), "__file__", None)
+    if running is None or Path(running).resolve() != Path(program).resolve():
+        return False
+    os.environ[THREADS_VARIABLE] = str(n)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606 - this interpreter, its own arguments
+
+
 class Log:
     def __init__(self, path: Path | None) -> None:
         self._file: TextIO | None = None
