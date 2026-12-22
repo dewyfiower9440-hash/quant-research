@@ -60,8 +60,9 @@ ADR-084 (~2419) applies instead. The a2 / a3 gains compare a bundle / ridge batc
 same markets (a substitution, not the v6 effect of adding cells to a campaign); an interpretation to be confirmed in
 the registration document.
 
-NOT REGISTERED: `SPEC` is None (the signal spec, the arms, the seeds and the bundles are the registration's), so no
-registered call starts and nothing is judged."""
+SPEC FIXED, NOT REGISTERED (task e7spec, 2026-12-22): `SPEC` holds the signal spec, the arms, the seeds and the
+harness bundle, so a trial can run; the tool's registration sha256 constants are still empty, so no registered call
+starts and nothing is judged."""
 
 from __future__ import annotations
 
@@ -78,6 +79,8 @@ from quant_research.brain.power_statement import NULL_RATES, SwitchPowerTable, n
 from quant_research.search.campaign_runner import RIDGE_SPACE_FAMILY
 from quant_research.search.prefixed import PrefixedBundle, bundle_spec, check_registry, family_of
 from quant_research.strategy.canonical import canonical_spec, spec_hash
+from quant_research.strategy.space import Choice, Point, build_point, space_of
+from quant_research.strategy.spec import Combiner, StrategySpec
 from quant_research.validator import null_pipeline as npl
 from quant_research.validator import paired_harness as ph
 from quant_research.validator.e2_effective_n import (
@@ -364,8 +367,70 @@ class E7Spec:
         return self.z4_pairs if condition == Z4 else self.signal_pairs
 
 
-# the registered spec: None until the registration commit sets it (with the tool's sha256 constants)
-SPEC: E7Spec | None = None
+# the structural choices the t5-r1 list gives every ingredient
+_T5_R1_STRUCT: dict[str, Choice] = {
+    "side": "long_short",
+    "smooth": 0,
+    "universe_n": 20,
+    "sizing": "portfolio_vol_target:40",
+    "time_stop": 0,
+    "rebalance": 7,
+    "band": 200,
+}
+
+
+def _t5_r1_point(space: str, params: dict[str, float]) -> StrategySpec:
+    """An ingredient exactly as the t5-r1 list writes it: its space, its parameters, the list's structure."""
+    return build_point(space_of(space), Point.of(space, params, _T5_R1_STRUCT))
+
+
+# The harness-only bundle of the a2 arm (ADR-085 A2): two ingredients of different sources under equal weights, so
+# no weight is chosen. The ingredients are the entries `px-momentum` and `dv-funding-carry` of the t5-r1 list,
+# parameters and structure copied as written (a test holds them to the file), a document committed on 2026-12-08,
+# before the c3 results. It runs on synthetic markets only: it is NOT a bundle of v6
+# (`search.prefixed.REGISTERED_BUNDLES` stays empty).
+HARNESS_BUNDLE = PrefixedBundle(
+    id="mf",
+    components=(
+        _t5_r1_point("momentum@1d/v5", {"lookback": 48, "quantile": 0.8}),
+        _t5_r1_point("funding_carry@1d/v5", {"window": 16, "quantile": 0.8}),
+    ),
+    sources=("price", "derivatives"),
+    combiner=Combiner(kind="equal"),
+    timeframe="1d",
+    top_m=100,
+    window=ph.OWN_WINDOW,
+    source_doc="docs/precheck-lists/2026-12-08-t5-r1.json (ingredients px-momentum, dv-funding-carry; commit d17802f)",
+)
+_FUNNEL = ("funnel", "residual", "calibrated")  # the rule in force: E1 = no (no f1b arm), E2 undetermined (R0)
+
+# The spec fixed by task e7spec (2026-12-22, "ADR-085 보강: E7 사양 고정"), chosen after the c3, E1, E3 and E2
+# results and before any E7 run. NOT REGISTERED yet: the tool's REGISTRATION_SHA256 / SETUP_SHA256 are empty, so only
+# trials run. Changing anything here changes the digest (a new timing trial; after a registered setup, a new fit).
+#   plants  four shapes of ONE size (annual SR 0.75): slow_reversion and cross are what the baseline's two families
+#           read, xs_momentum and funding_tilt what the bundle reads; one size leaves no allocation to pick. Per
+#           batch the arms do NOT read the same number of plants: a baseline batch reads one (one family), the
+#           bundle two, the ridge cell (every feature) can read all four, so a gain includes that difference
+#   arms    baseline, C1 with its leakage-defect arm, A2 (the bundle above), A3 (one ridge alpha, every feature:
+#           nothing is chosen in selection, nothing joins N)
+#   seeds   one per market group, 81..85 (ADR-085 decision 4)
+SPEC: E7Spec | None = E7Spec(
+    plants=(
+        PlantTarget("slow_reversion", 0.75),
+        PlantTarget("cross", 0.75),
+        PlantTarget("xs_momentum", 0.75),
+        PlantTarget("funding_tilt", 0.75),
+    ),
+    arms=(
+        ArmPlan(ArmSpec("baseline", *_FUNNEL), BASE_FAMILIES),
+        ArmPlan(ArmSpec("c1", *_FUNNEL, cross_span="evaluation"), BASE_FAMILIES),
+        ArmPlan(ArmSpec("c1_defect", *_FUNNEL, cross_span="evaluation", cross_defect="own_span"), BASE_FAMILIES),
+        ArmPlan(ArmSpec("a2", *_FUNNEL, prefixed=(HARNESS_BUNDLE.id,)), (family_of(HARNESS_BUNDLE.id),)),
+        ArmPlan(ArmSpec("a3", *_FUNNEL, ridge_alphas=(10.0,)), (RIDGE_SPACE_FAMILY,)),
+    ),
+    seeds={"weak-c0": 81, "weak-c0.5": 82, "z4": 83, "neutral": 84, "bootstrap": 85},
+    bundles=(HARNESS_BUNDLE,),
+)
 
 
 def baselines(spec: E7Spec) -> tuple[str, ...]:

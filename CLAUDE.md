@@ -233,6 +233,13 @@ Stack: Python (uv)
   `CampaignConfig.ridge_alphas` / `model_terms` / `model_choice_n` ("candidates" adds the points a ridge batch
   compared at S2 to N: `BatchSummary.choice_n`, counted by the `n_cap` stop too; `run_campaign.py --ridge-alphas
   --model-terms --model-choice-n`)
+- E7 spec fixed (e7spec, 2026-12-22, "ADR-085 보강: E7 사양 고정" in `docs/decisions.md`; NOT registered, nothing
+  measured): `e7_realistic.SPEC` digest `11dd7e49…` = four plants of annual SR 0.75 (slow_reversion, cross,
+  xs_momentum, funding_tilt), arms baseline / c1 / c1_defect / a2 / a3 (no f1b arm, gain baseline funnel, stage 1 R0),
+  the harness-only bundle `HARNESS_BUNDLE` "mf" (momentum + funding_carry, equal weights, points exactly as the t5-r1 list writes them; per batch the baseline reads 1 plant, a2 2, a3 all, so a gain includes that; not a
+  v6 bundle), one ridge alpha 10.0, seeds 81..85 per market group, 12,750 arm-stage batches;
+  `HARNESS_SETUP_SHA256` = `70a0df42…`. Setup values `--draws 256 --iters 20 --zero-draws 4000`; always
+  `--root /home/csh/dev/qr-data`. The lines below that say `SPEC` is None describe the state before this
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

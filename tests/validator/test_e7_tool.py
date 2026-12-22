@@ -140,7 +140,10 @@ def test_an_unregistered_e7_run_is_refused(
 ) -> None:
     _patch(monkeypatch, spec=None)
     assert MAIN.__globals__["REGISTRATION_SHA256"] == "" and MAIN.__globals__["SETUP_SHA256"] == ""
-    assert e7.SPEC is None
+    # the spec commit (task e7spec) pins the harness setup E1 / E3 / E2 read; the registration constants stay empty
+    assert (
+        MAIN.__globals__["HARNESS_SETUP_SHA256"] == "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
+    )
     for argv in (
         ["--check-only"],
         SETUP,
@@ -164,7 +167,10 @@ def test_a_set_spec_alone_does_not_register_e7(
     for argv in (["--check-only"], ["signal", "--condition", "z4"], ["null", "--kind", "bootstrap"]):
         assert MAIN([*argv, "--root", str(root)]) == 3
     assert "not registered yet" in capsys.readouterr().out
-    assert MAIN([*SETUP, "--root", str(root)]) == 3  # the registered setup needs the pinned harness setup
+    assert MAIN([*SETUP, "--root", str(root)]) == 3  # the pinned harness setup file is not in this empty root
+    assert "funnel-power-m4v21.setup.json is missing" in capsys.readouterr().out
+    monkeypatch.setitem(MAIN.__globals__, "HARNESS_SETUP_SHA256", "")
+    assert MAIN([*SETUP, "--root", str(root)]) == 3  # and an unpinned one is refused by name
     assert "HARNESS_SETUP_SHA256" in capsys.readouterr().out
     _register(monkeypatch)
     assert MAIN(["--check-only", "--root", str(root)]) == 0

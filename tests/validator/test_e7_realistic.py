@@ -8,12 +8,15 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from fractions import Fraction
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from quant_research.brain.power_statement import null_gate_pass, switch_power
+from quant_research.search.precheck import parse_list, plan
 from quant_research.search.prefixed import PrefixedBundle
+from quant_research.strategy.canonical import spec_hash
 from quant_research.strategy.space import build_point, signal_grid, space_of
 from quant_research.strategy.spec import Combiner, StrategySpec
 from quant_research.validator import e7_realistic as e7
@@ -94,10 +97,79 @@ def test_the_e7_seeds_are_the_reserved_ranges_of_adr_085() -> None:
     assert not set(E7_ARM_SEEDS) & set(E7_COMBINED_SEEDS)
 
 
-def test_nothing_is_registered_and_the_example_spec_is_whole() -> None:
-    assert e7.SPEC is None
+def test_a_missing_spec_is_a_registration_problem_and_the_example_spec_is_whole() -> None:
     assert any("SPEC" in p for p in e7.registration_problems(None))
     assert e7.registration_problems(example()) == []
+
+
+# ---- the fixed spec (task e7spec, 2026-12-22: fixed before the timing trial, not yet registered)
+
+T5_R1 = Path(__file__).resolve().parents[2] / "docs" / "precheck-lists" / "2026-12-08-t5-r1.json"
+SPEC_DIGEST = "11dd7e495f6512a39e7df25aefe8d2e0719fedab8ec52a30f9cb7ce6e467d860"
+
+
+def _fixed() -> E7Spec:
+    assert e7.SPEC is not None
+    return e7.SPEC
+
+
+def test_the_fixed_spec_is_whole_and_its_digest_is_pinned() -> None:
+    spec = _fixed()
+    assert e7.registration_problems(spec) == []
+    assert e7.digest(spec) == SPEC_DIGEST
+
+
+def test_the_fixed_spec_plants_four_signals_of_one_size() -> None:
+    spec = _fixed()
+    assert [(p.shape, p.annual_sr) for p in spec.plants] == [
+        ("slow_reversion", 0.75),
+        ("cross", 0.75),
+        ("xs_momentum", 0.75),
+        ("funding_tilt", 0.75),
+    ]
+    assert spec.corr_levels == (0.0, 0.5) and spec.pooled is True
+    assert spec.signal_pairs == 258 and spec.z4_pairs == 258
+
+
+def test_the_fixed_spec_has_the_five_arms_on_the_rule_in_force() -> None:
+    spec = _fixed()
+    assert [(p.arm.name, p.families) for p in spec.arms] == [
+        ("baseline", BASE_FAMILIES),
+        ("c1", BASE_FAMILIES),
+        ("c1_defect", BASE_FAMILIES),
+        ("a2", ("a2.mf",)),
+        ("a3", ("ridge",)),
+    ]
+    assert spec.gain_baseline == "baseline" and spec.stage1 == "r0" and spec.rho_bar is None
+    assert e7.candidate_arms(spec) == ("c1", "a2", "a3")
+    by_name = {p.arm.name: p.arm for p in spec.arms}
+    # A3: one ridge alpha fixed before any result, every registered feature: nothing is chosen, nothing joins N
+    assert by_name["a3"].ridge_alphas == (10.0,) and by_name["a3"].model_terms is None
+    assert by_name["a3"].model_choice_n == "s3"
+    assert by_name["c1_defect"].cross_defect == "own_span" and by_name["c1"].cross_span == "evaluation"
+
+
+def test_the_fixed_spec_uses_one_seed_per_market_group() -> None:
+    spec = _fixed()
+    assert dict(spec.seeds) == {"weak-c0": 81, "weak-c0.5": 82, "z4": 83, "neutral": 84, "bootstrap": 85}
+    assert len(e7.registered_keys(spec)) == 5 * (3 * 258 + 2 * 888) == 12_750
+
+
+def test_the_fixed_spec_has_one_harness_bundle_from_a_document_older_than_c3() -> None:
+    spec = _fixed()
+    (bundle,) = spec.bundles
+    assert bundle.id == "mf" and bundle.sources == ("price", "derivatives")
+    assert [c.family for c in bundle.components] == ["momentum", "funding_carry"]
+    # the ingredients are the list's own points (parameters and structure), not points picked for E7
+    listed = {p.entry.id: p.spec for p in plan(parse_list(T5_R1.read_bytes()))}
+    assert [spec_hash(c) for c in bundle.components] == [
+        spec_hash(listed["px-momentum"]),
+        spec_hash(listed["dv-funding-carry"]),
+    ]
+    assert "px-momentum" in bundle.source_doc and "dv-funding-carry" in bundle.source_doc
+    assert bundle.combiner.kind == "equal"  # no weight is chosen
+    assert (bundle.timeframe, bundle.top_m) == ("1d", 100)
+    assert bundle.source_doc.startswith("docs/precheck-lists/2026-12-08-t5-r1.json")
 
 
 # ---- the spec
@@ -230,7 +302,7 @@ def test_the_combined_configuration_turns_every_adopted_arm_on() -> None:
 # ---- settings and digest
 
 # moved from 7361c0a6... by powerplan P4b-2: the stable_beta plant shape joined TILT_SHAPES / INPUT_SHAPES /
-# PLANT_WARMUP / PLANT_ORDER, which `plant_constants` hashes (E7 is not registered: SPEC is None)
+# PLANT_WARMUP / PLANT_ORDER, which `plant_constants` hashes (this is the example spec of the tests, not `e7.SPEC`)
 PINNED = "7295d92c24301e2ee0ddc2fc3723363145c28c3a511e8f103a3dd9331bd1f8c8"
 
 

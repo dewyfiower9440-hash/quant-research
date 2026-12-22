@@ -11,9 +11,9 @@ the per-arm null gates, the gain over the baseline, C1's leakage-defect arm, the
     uv run python tools/measure_e7.py combined --round N --arms a2,a3,c1
     (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..90, never judged)
 
-NOT REGISTERED: `e7_realistic.SPEC` is None and `REGISTRATION_SHA256`, `SETUP_SHA256` (E7's own setup file) and
-`HARNESS_SETUP_SHA256` (the harness v2.1 setup it reads) are empty, so every non-trial call exits 3. A trial needs a
-spec too (ADR-085: the trial runs after the spec is fixed).
+SPEC FIXED, NOT REGISTERED (task e7spec, 2026-12-22): `e7_realistic.SPEC` and `HARNESS_SETUP_SHA256` (the harness
+v2.1 setup it reads) are set, so a trial and the registered `setup` can run; `REGISTRATION_SHA256` and `SETUP_SHA256`
+(E7's own setup file) are empty, so every other non-trial call exits 3.
 
 setup: fits the plant strengths (`null_pipeline.calibrate_plant` alone, then `calibrate_plants_scale` per weak
 condition), and records `plant_zero` and `planted_check`, into E7's OWN setup file `run/e7-realistic.setup.json`
@@ -143,7 +143,7 @@ DATA_ROOT = Path("C:/dev/qr-data")
 # setup it reads (start N, z4 strengths, volumes). Empty = not registered yet: every non-trial call exits 3
 REGISTRATION_SHA256 = ""
 SETUP_SHA256 = ""
-HARNESS_SETUP_SHA256 = ""
+HARNESS_SETUP_SHA256 = "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"  # as E1 / E3 / E2 pin it
 TRIAL_LIMIT = 20  # ADR-085 decision 3: the trial after the spec is fixed is one run of 20 batches (its timing)
 COMBINED_PARTS: tuple[str, ...] = (Z4, *NULLS)
 
