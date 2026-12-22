@@ -626,12 +626,16 @@ def test_top_liquidity_selection_cache_is_bounded_and_drops_the_oldest() -> None
 def test_top_liquidity_selection_cache_lets_go_of_a_frame_nobody_holds() -> None:
     """Review of perf1: a campaign keeps one panel in memory at a time; the cache must not keep the others alive."""
     import gc
+    import weakref
 
+    gc.collect()  # entries of frames that earlier tests left in reference cycles go now, not between the two counts
     frame = _liquidity_frame()
+    alive = weakref.ref(frame)
     select_top_liquidity(frame, 1)
     select_top_liquidity(frame, 2)
     held = selection_cache_info().size
     assert held >= 2
     del frame
     gc.collect()
+    assert alive() is None  # nothing in the cache kept the frame
     assert selection_cache_info().size == held - 2  # both entries of the dropped frame are gone, results included
