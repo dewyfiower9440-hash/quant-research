@@ -101,6 +101,8 @@ ArmName = Literal["baseline", "f1b", "a2", "a3", "c1", "c1_defect"]
 GainBaseline = Literal["baseline", "f1b"]
 Stage1 = Literal["r0", "m_rho"]  # the adopted stage-1 rule: R0, or E2's M-rho when E2 adopted it
 CombinedStatus = Literal["adopted", "none", "pending"]
+PlantFit = Literal["each", "scale"]  # `null_pipeline.calibrate_plants_each` / `calibrate_plants_scale`
+ZERO_QUANTILE = 2.576  # the two-sided 99 % normal quantile of the strength-0 check (as harness v2.1)
 
 ADR = "ADR-085 decision 3 (seeds: decision 4; run rules: ADR-083 common block)"
 REGISTRATION_DOC = "docs/measurements/e7-registration.md"  # a placeholder: the document is named at registration
@@ -199,10 +201,17 @@ class E7Spec:
     z4_pairs: int = SIGNAL_PAIRS  # batches of the z4 condition per arm
     stage1: Stage1 = "r0"  # the adopted stage-1 rule of the combined configuration (see the module text)
     rho_bar: float | None = None  # E2's registered rho_bar; set exactly when stage1 is "m_rho"
+    # how the setup fits the plants planted together, and what a setup must hold (`setup_fit_problems`):
+    fit: PlantFit = "each"  # "each": every plant to its own target; "scale": one common multiplier (mean ratio 1)
+    fit_tolerance: float = 0.05  # "each": how near its target every plant is brought on the fit's own markets
+    fit_steps: int = 80  # "each": the most damped steps one condition's fit may take (not the setup's --iters)
+    ratio_tolerance: float = 0.25  # the check sample: |mean z / target z - 1| of every plant and condition
+    zero_tolerance: float = 0.15  # strength 0: |mean| + ZERO_QUANTILE se of every plant, as a fraction of target z
     _by_name: dict[str, ArmPlan] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._check_stage1()
+        self._check_fit()
         if not self.plants:
             raise ValueError("a spec plants one or more signals")
         shapes = [p.shape for p in self.plants]
@@ -236,6 +245,27 @@ class E7Spec:
             raise ValueError(f"seeds: one per market group {sorted(groups)}, got {sorted(self.seeds)}")
         if bad := {k: v for k, v in self.seeds.items() if v not in E7_ARM_SEEDS}:
             raise ValueError(f"seeds: the arm measurements use {E7_ARM_SEEDS[0]}..{E7_ARM_SEEDS[-1]}, got {bad}")
+
+    def _check_fit(self) -> None:
+        if self.fit not in get_args(PlantFit):
+            raise ValueError(f"fit must be one of {get_args(PlantFit)}, got {self.fit!r}")
+        for name in ("ratio_tolerance", "zero_tolerance", "fit_tolerance"):
+            value = cast(object, getattr(self, name))  # boundary: a caller's literal
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not (math.isfinite(value) and value > 0)
+            ):
+                raise ValueError(f"{name} must be a finite number > 0, got {value!r}")
+        steps = cast(object, self.fit_steps)
+        if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+            raise ValueError(f"fit_steps must be an integer >= 1, got {steps!r}")
+        if not self.fit_tolerance < 1:
+            raise ValueError(f"fit_tolerance must be below 1, got {self.fit_tolerance!r}")
+        if self.fit_tolerance > self.ratio_tolerance:
+            raise ValueError(
+                f"fit_tolerance {self.fit_tolerance!r} may not be looser than ratio_tolerance {self.ratio_tolerance!r}"
+            )
 
     def _check_stage1(self) -> None:
         if self.stage1 not in get_args(Stage1):
@@ -430,6 +460,12 @@ SPEC: E7Spec | None = E7Spec(
     ),
     seeds={"weak-c0": 81, "weak-c0.5": 82, "z4": 83, "neutral": 84, "bootstrap": 85},
     bundles=(HARNESS_BUNDLE,),
+    # task e7fit (2026-12-23), fixed before the second trial setup and not to be widened after it: every plant is
+    # fitted to its OWN target and a setup outside these tolerances is refused
+    fit="each",
+    fit_tolerance=0.05,
+    ratio_tolerance=0.25,
+    zero_tolerance=0.15,
 )
 
 
@@ -591,6 +627,55 @@ def harness_constants() -> dict[str, object]:
     }
 
 
+def _number(body: object, *path: str) -> float | None:
+    """The finite number at `path` of a parsed setup file, or None (missing, another type, not finite)."""
+    for key in path:
+        if not isinstance(body, Mapping):
+            return None
+        body = cast(Mapping[str, object], body).get(key)
+    if isinstance(body, bool) or not isinstance(body, int | float) or not math.isfinite(body):
+        return None
+    return float(body)
+
+
+def setup_fit_problems(spec: E7Spec, setup: Mapping[str, object]) -> list[str]:
+    """Why E7's setup file may not be used, or []: every plant's mean oracle z on the CHECK sample (markets of
+    other seeds than the fit's) within `ratio_tolerance` of its target in every weak condition, and every plant's
+    strength-0 check within `zero_tolerance` of its target z. A missing or unreadable number is a problem, never a
+    pass. Why: the first trial setup (2026-12-22) brought only the mean of the ratios to 1, with three plants far
+    above their target and one losing, and nothing stopped it."""
+    problems: list[str] = []
+    shapes = sorted(p.shape for p in spec.plants)
+    targets: dict[str, float] = {}
+    for cond in spec.weak_conditions():
+        for shape in shapes:
+            z = _number(setup, "conditions", cond, "check", "mean_z", shape)
+            target = _number(setup, "conditions", cond, "target_z", shape)
+            if z is None or target is None or target <= 0:
+                problems.append(f"{cond}: {shape}: the check sample's mean z or the target z is missing")
+                continue
+            targets.setdefault(shape, target)
+            ratio = z / target
+            if abs(ratio - 1.0) > spec.ratio_tolerance:
+                problems.append(
+                    f"{cond}: {shape}: mean z / target z = {ratio:.2f} on the check sample "
+                    f"(mean z {z:.2f}, target {target:.2f}); the tolerance is 1 -+ {spec.ratio_tolerance:g}"
+                )
+    for shape in shapes:
+        mean, se = _number(setup, "zero", shape, "mean"), _number(setup, "zero", shape, "se")
+        target = targets.get(shape)
+        if mean is None or se is None or se < 0 or target is None:
+            problems.append(f"strength 0: {shape}: the check's mean, its se or the target z is missing")
+            continue
+        reach, limit = abs(mean) + ZERO_QUANTILE * se, spec.zero_tolerance * target
+        if reach > limit:
+            problems.append(
+                f"strength 0: {shape}: |mean| + {ZERO_QUANTILE:g} se = {reach:.3f} is above "
+                f"{spec.zero_tolerance:g} x target z = {limit:.3f}"
+            )
+    return problems
+
+
 def settings(spec: E7Spec) -> dict[str, object]:
     """What E7 is run and judged by, hashed by `digest` (changing one needs a new registration)."""
     return {
@@ -621,6 +706,18 @@ def settings(spec: E7Spec) -> dict[str, object]:
             "drop_order": list(DROP_ORDER),
             "finding_floor": f"{FINDING_FLOOR.numerator}/{FINDING_FLOOR.denominator}",
             "gate_rates": list(GATE_RATES),
+        },
+        "fit": {
+            "method": spec.fit,
+            "fit_tolerance": spec.fit_tolerance,
+            "ratio_tolerance": spec.ratio_tolerance,
+            "zero_tolerance": spec.zero_tolerance,
+            "zero_quantile": ZERO_QUANTILE,
+            "fit_steps": spec.fit_steps,
+            "each_step": npl.PLANT_EACH_STEP,
+            "each_damp": npl.PLANT_EACH_DAMP,
+            "rule": "check sample: |mean z / target z - 1| <= ratio_tolerance for every plant and weak condition; "
+            "strength 0: |mean| + zero_quantile x se <= zero_tolerance x target z; a setup outside is refused",
         },
         "planting": plant_constants(),
         "harness": harness_constants(),

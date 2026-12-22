@@ -105,7 +105,7 @@ def test_a_missing_spec_is_a_registration_problem_and_the_example_spec_is_whole(
 # ---- the fixed spec (task e7spec, 2026-12-22: fixed before the timing trial, not yet registered)
 
 T5_R1 = Path(__file__).resolve().parents[2] / "docs" / "precheck-lists" / "2026-12-08-t5-r1.json"
-SPEC_DIGEST = "11dd7e495f6512a39e7df25aefe8d2e0719fedab8ec52a30f9cb7ce6e467d860"
+SPEC_DIGEST = "c1ff540416673ff40748fd5411b4432b3979053aa9c518a349939cb7e1deb5c3"
 
 
 def _fixed() -> E7Spec:
@@ -302,8 +302,9 @@ def test_the_combined_configuration_turns_every_adopted_arm_on() -> None:
 # ---- settings and digest
 
 # moved from 7361c0a6... by powerplan P4b-2: the stable_beta plant shape joined TILT_SHAPES / INPUT_SHAPES /
-# PLANT_WARMUP / PLANT_ORDER, which `plant_constants` hashes (this is the example spec of the tests, not `e7.SPEC`)
-PINNED = "7295d92c24301e2ee0ddc2fc3723363145c28c3a511e8f103a3dd9331bd1f8c8"
+# PLANT_WARMUP / PLANT_ORDER, which `plant_constants` hashes (this is the example spec of the tests, not `e7.SPEC`);
+# moved from 7295d92c... by e7fit (2026-12-23): the settings carry the fit method and the setup tolerances
+PINNED = "e61e3e837290fd50d6ab5fed1eaf8e0d8b62361fd96a5626737879a4b3910aa9"
 
 
 def test_the_settings_digest_of_the_example_is_pinned() -> None:
@@ -759,3 +760,114 @@ def test_the_finding_floor_counts_the_configuration_s_stage_1_candidates() -> No
         rows[k][e7.ARM_KEY] = _m_rho_rec(True)
     assert e7.finding_floor(rows).recovered == 0  # under R0 they are no candidates
     assert e7.finding_floor(rows, m_rho).recovered == 3 and e7.finding_floor(rows, m_rho).passed
+
+
+# ---- the fit of the plants and what a setup has to hold (task e7fit, 2026-12-23)
+
+TARGET_Z = 1.0386371470767215  # annual SR 0.75 over 700 days
+
+
+def _setup(check: dict[str, dict[str, float]], zero: dict[str, tuple[float, float]]) -> dict[str, object]:
+    """A setup file's judged parts: the check sample's mean z per condition and shape, the strength-0 check."""
+    return {
+        "conditions": {
+            cond: {"target_z": dict.fromkeys(zs, TARGET_Z), "check": {"mean_z": zs}} for cond, zs in check.items()
+        },
+        "zero": {shape: {"mean": mean, "se": se} for shape, (mean, se) in zero.items()},
+    }
+
+
+# the first trial setup (2026-12-22, common multiplier): docs/measurements/2026-12-22-e7-timing-trial.md
+FIRST_CHECK = {
+    "weak-c0": {"cross": 1.84, "funding_tilt": 4.05, "slow_reversion": 5.02, "xs_momentum": -6.40},
+    "weak-c0.5": {"cross": 1.31, "funding_tilt": 2.40, "slow_reversion": 2.15, "xs_momentum": -1.48},
+}
+FIRST_ZERO = {
+    "cross": (-0.0028, 0.0158),
+    "funding_tilt": (-0.0059, 0.0156),
+    "slow_reversion": (0.0154, 0.0160),
+    "xs_momentum": (0.0029, 0.0157),
+}
+
+
+def test_the_fixed_spec_fits_each_plant_and_names_its_tolerances() -> None:
+    spec = _fixed()
+    assert (spec.fit, spec.fit_tolerance, spec.ratio_tolerance, spec.zero_tolerance) == ("each", 0.05, 0.25, 0.15)
+    fit = cast(dict[str, object], e7.settings(spec)["fit"])
+    assert fit["method"] == "each" and fit["ratio_tolerance"] == 0.25 and fit["zero_tolerance"] == 0.15
+    assert fit["fit_tolerance"] == 0.05 and fit["zero_quantile"] == e7.ZERO_QUANTILE == 2.576
+    for change in (
+        {"fit": "scale"},
+        {"ratio_tolerance": 0.3},
+        {"zero_tolerance": 0.2},
+        {"fit_tolerance": 0.1},
+        {"fit_steps": 40},
+    ):
+        assert e7.digest(replace(spec, **cast(dict[str, Any], change))) != e7.digest(spec), change
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"fit": "mean"},
+        {"ratio_tolerance": 0.0},
+        {"ratio_tolerance": math.nan},
+        {"zero_tolerance": -0.1},
+        {"zero_tolerance": math.inf},
+        {"fit_tolerance": 0.0},
+        {"fit_tolerance": 1.0},
+        {"fit_tolerance": 0.3, "ratio_tolerance": 0.25},  # the fit may not be looser than the check
+        {"fit_steps": 0},
+        {"fit_steps": 2.5},
+        {"fit_steps": True},
+    ],
+)
+def test_a_spec_refuses_a_fit_it_cannot_hold_a_setup_to(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"fit|tolerance"):
+        example(**bad)
+
+
+def test_the_first_trial_setup_is_outside_the_tolerance_for_every_plant() -> None:
+    """The setup of 2026-12-22 would have been refused: every plant, in both conditions, is further than 0.25 from
+    its target (the momentum oracle loses), while the strength-0 check holds."""
+    problems = e7.setup_fit_problems(_fixed(), _setup(FIRST_CHECK, FIRST_ZERO))
+    assert len(problems) == 8
+    for cond in ("weak-c0", "weak-c0.5"):
+        for shape in ("cross", "funding_tilt", "slow_reversion", "xs_momentum"):
+            assert sum(cond + ":" in p and shape in p for p in problems) == 1, (cond, shape)
+    assert any("xs_momentum" in p and "-6.16" in p for p in problems)  # -6.40 / 1.0386: the ratio is printed
+    assert not any("strength 0" in p for p in problems)
+
+
+def test_a_setup_inside_the_tolerances_has_no_problem_and_the_edges_are_inside() -> None:
+    spec = _fixed()
+    good = {c: dict.fromkeys(FIRST_CHECK[c], TARGET_Z) for c in FIRST_CHECK}
+    assert e7.setup_fit_problems(spec, _setup(good, FIRST_ZERO)) == []
+    edge = {c: dict(good[c]) for c in good}
+    edge["weak-c0"]["cross"] = TARGET_Z * 1.25
+    edge["weak-c0.5"]["xs_momentum"] = TARGET_Z * 0.75
+    assert e7.setup_fit_problems(spec, _setup(edge, FIRST_ZERO)) == []
+    edge["weak-c0"]["cross"] = TARGET_Z * 1.2501
+    assert len(e7.setup_fit_problems(spec, _setup(edge, FIRST_ZERO))) == 1
+
+
+def test_a_setup_is_held_to_the_strength_zero_check_and_to_being_whole() -> None:
+    spec = _fixed()
+    good = {c: dict.fromkeys(FIRST_CHECK[c], TARGET_Z) for c in FIRST_CHECK}
+    limit = 0.15 * TARGET_Z
+    inside = FIRST_ZERO | {"cross": (limit - 2.576 * 0.016, 0.016)}
+    assert e7.setup_fit_problems(spec, _setup(good, inside)) == []
+    for mean in (limit - 2.576 * 0.016 + 0.001, -(limit - 2.576 * 0.016 + 0.001)):  # either side
+        outside = FIRST_ZERO | {"cross": (mean, 0.016)}
+        (problem,) = e7.setup_fit_problems(spec, _setup(good, outside))
+        assert "strength 0" in problem and "cross" in problem
+    # a missing condition, plant or zero entry is a problem, never a pass
+    assert any("weak-c0.5" in p for p in e7.setup_fit_problems(spec, _setup({"weak-c0": good["weak-c0"]}, FIRST_ZERO)))
+    # a missing plant: both conditions and the zero check (it has no target)
+    short = {c: {s: z for s, z in good[c].items() if s != "cross"} for c in good}
+    assert sum("cross" in p for p in e7.setup_fit_problems(spec, _setup(short, FIRST_ZERO))) == 3
+    no_zero = {s: v for s, v in FIRST_ZERO.items() if s != "funding_tilt"}
+    assert any("funding_tilt" in p for p in e7.setup_fit_problems(spec, _setup(good, no_zero)))
+    assert e7.setup_fit_problems(spec, {}) != []
+    bad = _setup(good, FIRST_ZERO | {"cross": (math.nan, 0.016)})
+    assert any("cross" in p for p in e7.setup_fit_problems(spec, bad))

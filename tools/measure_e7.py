@@ -15,8 +15,11 @@ SPEC FIXED, NOT REGISTERED (task e7spec, 2026-12-22): `e7_realistic.SPEC` and `H
 v2.1 setup it reads) are set, so a trial and the registered `setup` can run; `REGISTRATION_SHA256` and `SETUP_SHA256`
 (E7's own setup file) are empty, so every other non-trial call exits 3.
 
-setup: fits the plant strengths (`null_pipeline.calibrate_plant` alone, then `calibrate_plants_scale` per weak
-condition), and records `plant_zero` and `planted_check`, into E7's OWN setup file `run/e7-realistic.setup.json`
+setup: fits the plant strengths (`null_pipeline.calibrate_plant` alone, then per weak condition the spec's `fit`:
+`calibrate_plants_each`, every plant to its own target, or `calibrate_plants_scale`), and records `plant_zero` and
+`planted_check`. The file carries `problems` (`e7_realistic.setup_fit_problems`: a plant outside the spec's
+tolerances); with any, the setup exits 3 and no run reads the file. A fit that cannot be made writes nothing and
+exits 3. The file is E7's OWN setup file `run/e7-realistic.setup.json`
 (trials: `run/e7-realistic-trial/setup.json`); it never overwrites one and never writes the harness setup
 `run/funnel-power-m4v21.setup.json`, which every call only reads. A registered setup needs the spec and the pinned
 harness setup (it is what SETUP_SHA256 later pins).
@@ -86,6 +89,7 @@ from quant_research.validator.e7_realistic import (
     oracle_rho,
     registration_problems,
     report_problems,
+    setup_fit_problems,
     signal_key,
     z4_alpha,
     z4_family,
@@ -100,9 +104,11 @@ from quant_research.validator.funnel_power import (
 from quant_research.validator.null_pipeline import (
     DAY_NS,
     Plant,
+    PlantFitError,
     PlantShape,
     SyntheticSpec,
     calibrate_plant,
+    calibrate_plants_each,
     calibrate_plants_scale,
     hourly_closes,
     parse_alpha,
@@ -168,7 +174,14 @@ def registered_call_problems(root: Path, spec: E7Spec | None) -> list[str]:
     if not SETUP_SHA256:
         out.append("SETUP_SHA256 is empty: E7's setup file is not pinned yet")
     else:
-        out += setup_problems(root, SETUP_SHA256, setup_name=SETUP_NAME)
+        pinned = setup_problems(root, SETUP_SHA256, setup_name=SETUP_NAME)
+        out += pinned
+        file = setup_path(root, False)
+        # a pinned file outside the tolerances stops every run, not only the weak signal ones (a missing or other
+        # file is already a problem above)
+        if not pinned and spec is not None and file.is_file():
+            raw = cast(dict[str, object], json.loads(file.read_bytes().decode("utf-8")))
+            out += [f"{SETUP_NAME}: {p}" for p in setup_fit_problems(spec, raw)]
     return out + harness_problems(root)
 
 
@@ -196,8 +209,10 @@ def fit_setup(
     inputs: Inputs, spec: E7Spec, *, days: int, draws: int, iters: int, zero_draws: int, base_seed: int
 ) -> dict[str, object]:
     """The plant strengths of every weak condition: each plant fitted alone to its annual SR on `days` daily bars,
-    then one common multiplier per correlation level with all plants together; beside them the strength-0 check and
-    the planted check of every condition. Neutral null, the harness blocks, prefix-stable markets."""
+    then per correlation level, with all plants together, the spec's `fit` ("each": every plant to its own target;
+    "scale": one common multiplier); beside them the strength-0 check and the planted check of every condition on
+    markets of other seeds. Neutral null, the harness blocks, prefix-stable markets. A fit that cannot be made
+    raises ValueError (`calibrate_plants_each`: cannot reach / did not converge)."""
     closes = hourly_closes(inputs.base)[2]
     common: dict[str, Any] = {"block_len": BLOCK_DAYS, "null": "neutral", "prefix_stable": True, "timeframe_ns": DAY_NS}
     alone: dict[PlantShape, float] = {
@@ -225,10 +240,32 @@ def fit_setup(
             plants=tuple(Plant(s, alone[s]) for s in shapes),
             plant_corr=level,
         )
-        scale = calibrate_plants_scale(
-            bare, targets, closes, draws=draws, seed=seed_of(base_seed, "scale", cond), iters=iters, timeframe_ns=DAY_NS
-        )
-        strengths = {s: alone[s] * scale.multiplier for s in shapes}
+        fit_seed = seed_of(base_seed, "scale", cond)
+        fitted: dict[str, object]
+        if spec.fit == "each":
+            each = calibrate_plants_each(
+                bare,
+                targets,
+                closes,
+                draws=draws,
+                seed=fit_seed,
+                iters=spec.fit_steps,
+                tolerance=spec.fit_tolerance,
+                timeframe_ns=DAY_NS,
+            )
+            strengths = dict(each.strengths)
+            fitted = {
+                "iterations": each.iterations,
+                "mean_z": each.mean_z,
+                "target_z": each.target_z,
+                "trace": [{"step": t.step, "ratios": t.ratios, "over_start": t.over_start} for t in each.trace],
+            }
+        else:
+            scale = calibrate_plants_scale(
+                bare, targets, closes, draws=draws, seed=fit_seed, iters=iters, timeframe_ns=DAY_NS
+            )
+            strengths = {s: alone[s] * scale.multiplier for s in shapes}
+            fitted = {"multiplier": scale.multiplier, "mean_z": scale.mean_z, "target_z": scale.target_z}
         check = planted_check(
             closes,
             replace(bare, plants=tuple(Plant(s, strengths[s]) for s in shapes)),
@@ -239,10 +276,10 @@ def fit_setup(
         )
         conditions[cond] = {
             "plant_corr": level,
-            "multiplier": scale.multiplier,
+            "fit": spec.fit,
+            **fitted,
             "strengths": strengths,
-            "mean_z": scale.mean_z,
-            "target_z": scale.target_z,
+            "over_alone": {s: strengths[s] / alone[s] for s in shapes},  # how far the mixed market moved each one
             "check": {
                 "mean_z": check.mean_z,
                 "se_z": check.se_z,
@@ -273,6 +310,9 @@ def read_strengths(path: Path, spec: E7Spec, *, trial: bool) -> dict[str, tuple[
     raw = cast(dict[str, Any], json.loads(path.read_bytes().decode("utf-8")))
     if raw.get("spec_digest") != digest(spec) or raw.get("trial") is not trial:
         print(f"refused: {path.name} was fitted for another spec or run kind", flush=True)
+        raise SystemExit(EXIT_REFUSED)
+    if problems := setup_fit_problems(spec, raw):  # recomputed: what the file says of itself is not trusted
+        print(f"refused: {path.name} is outside the spec's tolerances: " + "; ".join(problems), flush=True)
         raise SystemExit(EXIT_REFUSED)
     conds = cast(Mapping[str, Mapping[str, Any]], raw["conditions"])
     return {
@@ -704,7 +744,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, dest="round_n", help="combined: the round, 1..5")
     ap.add_argument("--arms", help="combined: the configuration, comma separated (the rule's; refused otherwise)")
     ap.add_argument("--draws", type=int, help="setup: markets per strength fit (no default)")
-    ap.add_argument("--iters", type=int, help="setup: halvings of each fit (no default)")
+    ap.add_argument(
+        "--iters",
+        type=int,
+        help="setup: halvings of each bisection fit (no default; the fit of each plant takes the spec's fit_steps)",
+    )
     ap.add_argument("--zero-draws", type=int, help="setup: markets of the strength-0 check (no default)")
     ap.add_argument("--root", type=Path, default=DATA_ROOT)
     ap.add_argument("--check-only", action="store_true", help="the start checks only")
@@ -774,18 +818,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_REFUSED
         days = SMALL_HOLDOUT if a.small else HOLDOUT_DAYS
         base_seed = a.seed if a.trial else spec.seeds[spec.weak_conditions()[0]]
-        fitted = fit_setup(
-            load_inputs(a.root),
-            spec,
-            days=days,
-            draws=a.draws,
-            iters=a.iters,
-            zero_draws=a.zero_draws,
-            base_seed=base_seed,
-        )
-        body = {"spec_digest": digest(spec), "trial": a.trial, "seed": base_seed, **fitted}
+        try:
+            fitted = fit_setup(
+                load_inputs(a.root),
+                spec,
+                days=days,
+                draws=a.draws,
+                iters=a.iters,
+                zero_draws=a.zero_draws,
+                base_seed=base_seed,
+            )
+        # a fit that cannot be made: nothing is written; the reason and its path are the result
+        except PlantFitError as e:
+            print(f"setup failed, nothing written: {e}", flush=True)
+            return EXIT_REFUSED
+        body: dict[str, object] = {"spec_digest": digest(spec), "trial": a.trial, "seed": base_seed, **fitted}
+        problems = setup_fit_problems(spec, body)
+        body["problems"] = problems
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((json.dumps(body, sort_keys=True, indent=1) + "\n").encode("utf-8"))
+        if problems:
+            print(f"setup written but REFUSED ({path.name}, no run reads it): " + "; ".join(problems), flush=True)
+            return EXIT_REFUSED
         print(f"setup written: {path.name}", flush=True)
         return 0
     limit = a.limit if a.limit is not None or not a.trial else TRIAL_LIMIT

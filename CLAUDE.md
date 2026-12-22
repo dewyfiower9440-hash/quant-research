@@ -234,16 +234,25 @@ Stack: Python (uv)
   compared at S2 to N: `BatchSummary.choice_n`, counted by the `n_cap` stop too; `run_campaign.py --ridge-alphas
   --model-terms --model-choice-n`)
 - E7 spec fixed (e7spec, 2026-12-22, "ADR-085 보강: E7 사양 고정" in `docs/decisions.md`; NOT registered, nothing
-  measured): `e7_realistic.SPEC` digest `11dd7e49…` = four plants of annual SR 0.75 (slow_reversion, cross,
+  measured): `e7_realistic.SPEC` digest `c1ff5404…` (since e7fit; `11dd7e49…` before) = four plants of annual SR 0.75 (slow_reversion, cross,
   xs_momentum, funding_tilt), arms baseline / c1 / c1_defect / a2 / a3 (no f1b arm, gain baseline funnel, stage 1 R0),
   the harness-only bundle `HARNESS_BUNDLE` "mf" (momentum + funding_carry, equal weights, points exactly as the t5-r1 list writes them; per batch the baseline reads 1 plant, a2 2, a3 all, so a gain includes that; not a
   v6 bundle), one ridge alpha 10.0, seeds 81..85 per market group, 12,750 arm-stage batches;
   `HARNESS_SETUP_SHA256` = `70a0df42…`. Setup values `--draws 256 --iters 20 --zero-draws 4000`; always
   `--root /home/csh/dev/qr-data`. The lines below that say `SPEC` is None describe the state before this.
-  **This spec is NOT to be registered** (timing trial, `docs/measurements/2026-12-22-e7-timing-trial.md`): time is
-  fine (arm stage about 16 to 19 h, setup 20 min), but planted together the xs_momentum oracle is negative (annual SR
-  -4.74 at weak-c0) and the others 1.3 to 3.6 instead of 0.75 each (`calibrate_plants_scale` only brings the MEAN
-  ratio to 1; slow_reversion works against momentum). Next plan: plant mix and a setup tolerance, a new `SPEC`, a new trial
+  The first timing trial (`docs/measurements/2026-12-22-e7-timing-trial.md`, digest `11dd7e49…`): time is fine (arm
+  stage about 16 to 19 h, setup 20 min), but planted together the xs_momentum oracle was negative (annual SR -4.74 at
+  weak-c0) and the others 1.3 to 3.6 instead of 0.75 each (`calibrate_plants_scale` only brings the MEAN ratio to 1;
+  slow_reversion works against momentum): that setup is not to be used
+- E7 fit and setup tolerances (e7fit, 2026-12-23, "ADR-085 보강: E7 신호별 적합과 setup 허용 폭"; NOT registered):
+  `null_pipeline.calibrate_plants_each` fits EVERY plant to its own target in the mixed market (damped steps: the square root of target z /
+  mean z held to [1/2, 2], at most the spec's `fit_steps` 80, not `--iters`; undamped the plants cycle; "cannot
+  reach" / "did not converge" are a `PlantFitError` carrying the trace of every step, nothing outside the tolerance is
+  returned); `E7Spec.fit` "each" | "scale", `fit_tolerance` 0.05, `ratio_tolerance` 0.25 (check sample, every plant
+  and weak condition), `zero_tolerance` 0.15 x target z (|mean| + 2.576 se), all in the digest;
+  `e7_realistic.setup_fit_problems`; the setup writes `problems` and exits 3 with any (a fit that cannot be made
+  writes nothing), and `read_strengths` recomputes them. The tolerances are not widened after a trial; no automatic
+  change of the plant mix
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

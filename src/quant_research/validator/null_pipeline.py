@@ -1082,6 +1082,130 @@ def calibrate_plants_scale(
     return PlantsScale(multiplier, mean_zs(multiplier), target_z)
 
 
+PLANT_EACH_STEP = 2.0  # `calibrate_plants_each`: the most a full step moves a strength (and a losing plant's raise)
+PLANT_EACH_DAMP = 0.5  # the power a full step is taken to: undamped, plants that work on each other cycle
+
+
+@dataclass(frozen=True, slots=True)
+class EachStep:
+    """One evaluation of `calibrate_plants_each`: mean z / target z and strength / start strength per plant."""
+
+    step: int
+    ratios: dict[PlantShape, float]
+    over_start: dict[PlantShape, float]
+
+    def text(self) -> str:
+        cells = ", ".join(f"{s} {self.ratios[s]:.2f} at x{self.over_start[s]:.2f}" for s in self.ratios)
+        return f"step {self.step}: {cells}"
+
+
+class PlantFitError(ValueError):
+    """`calibrate_plants_each` found no strengths (cannot reach / did not converge); `trace` is how it went. A
+    ValueError as the other fits raise, but its own type: a caller can tell a failed fit from a refused input."""
+
+    def __init__(self, reason: str, trace: Sequence[EachStep]) -> None:
+        self.trace: tuple[EachStep, ...] = tuple(trace)
+        path = "; ".join(t.text() for t in self.trace)
+        super().__init__(f"{reason} (z / target at x the start strength: {path})")
+
+
+@dataclass(frozen=True, slots=True)
+class PlantsEach:
+    """`calibrate_plants_each`: every plant's own strength and, at them, its mean oracle z beside its target z;
+    `trace` holds every evaluation, the last one the result."""
+
+    strengths: dict[PlantShape, float]
+    mean_z: dict[PlantShape, float]
+    target_z: dict[PlantShape, float]
+    iterations: int
+    trace: tuple[EachStep, ...]
+
+    def ratios(self) -> dict[PlantShape, float]:
+        """mean z / target z per plant; each within the fit's tolerance of 1."""
+        return {s: self.mean_z[s] / self.target_z[s] for s in self.target_z}
+
+
+def calibrate_plants_each(
+    spec: SyntheticSpec,
+    targets: Mapping[PlantShape, float],
+    closes: F64,
+    *,
+    draws: int,
+    seed: int,
+    iters: int,
+    tolerance: float,
+    timeframe_ns: int,
+) -> PlantsEach:
+    """EVERY plant's own strength, fitted on markets with ALL the plants of `spec` together and its `plant_corr`:
+    the strengths at which each plant's mean oracle z is within `tolerance` (a fraction) of its own target z, the
+    means over `draws` markets (seeds `seed`..`seed + draws - 1`, inputs as `synthetic_panel` draws them on bars of
+    `timeframe_ns`), a target z = `annual_sr_to_z` of the plant's annual SR in `targets` over `spec.hours` - 1 days.
+    Why: `calibrate_plants_scale` moves one multiplier and brings only the MEAN of z / target to 1; when the plants
+    work on each other (the slow reversion against the momentum tilt) one plant can sit far below its target, even
+    negative, and the others far above (E7's first trial setup, 2026-12-22).
+    How: from the spec's strengths (fitted alone), at most `iters` steps on all strengths at once; the full step
+    of a plant is target z / mean z, held to [1 / PLANT_EACH_STEP, PLANT_EACH_STEP] (a plant whose mean z is <= 0:
+    PLANT_EACH_STEP), and the step taken is the full one to the power PLANT_EACH_DAMP: with full steps two plants
+    that work against each other overshoot and cycle between two points although a solution exists.
+    Refused as plain ValueError: bad inputs, a strength of 0. Failed as PlantFitError (with the trace of every
+    evaluation): a strength that leaves [start / PLANT_SCALE_LIMIT, start x PLANT_SCALE_LIMIT] ("cannot reach":
+    above = no strength gives the target, below = the other plants alone already pay this oracle more than its
+    target), no solution within `iters` steps ("did not converge"; the strengths after the last step are evaluated
+    too). Nothing is returned that is outside the tolerance. Memory as `calibrate_plants_scale`. Daily bars only."""
+    if not spec.plants:
+        raise ValueError("calibrate_plants_each: the spec has no plant")
+    planted: set[PlantShape] = {p.shape for p in spec.plants}
+    shapes: tuple[PlantShape, ...] = tuple(s for s in PLANT_ORDER if s in planted)
+    if set(targets) != planted:
+        raise ValueError(f"one target per plant: plants {sorted(planted)}, targets {sorted(targets)}")
+    for shape in shapes:
+        if not (math.isfinite(targets[shape]) and targets[shape] > 0):
+            raise ValueError(f"annual_sr must be finite and > 0, got {targets[shape]} for {shape}")
+    if draws < 1:
+        raise ValueError(f"calibrate_plants_each needs >= 1 draws, got {draws}")
+    if iters < 1:
+        raise ValueError(f"calibrate_plants_each needs >= 1 iters, got {iters}")
+    if not (math.isfinite(tolerance) and 0 < tolerance < 1):
+        raise ValueError(f"tolerance must be in (0, 1), got {tolerance}")
+    if spec.hours is None:
+        raise ValueError("calibrate_plants_each needs the spec's hours (the days of the target z)")
+    _daily_bars("calibrate_plants_each", timeframe_ns)
+    start: dict[PlantShape, float] = {p.shape: p.strength for p in spec.plants}
+    for shape in shapes:
+        if not start[shape] > 0:
+            raise ValueError(f"calibration cannot reach the target of {shape}: its strength is {start[shape]}")
+    target_z: dict[PlantShape, float] = {s: annual_sr_to_z(targets[s], spec.hours - 1) for s in shapes}
+    kept = [_draw(closes, spec, seed + i, timeframe_ns) for i in range(draws)]
+
+    def mean_zs(strengths: Mapping[PlantShape, float]) -> dict[PlantShape, float]:
+        at = replace(spec, plants=tuple(Plant(p.shape, strengths[p.shape]) for p in spec.plants))
+        table = np.array([[zs[s] for s in shapes] for zs in (_oracle_zs(d, at) for d in kept)])
+        return {s: float(table[:, k].mean()) for k, s in enumerate(shapes)}
+
+    strengths = dict(start)
+    trace: list[EachStep] = []
+    for step in range(iters + 1):
+        zs = mean_zs(strengths)
+        ratios: dict[PlantShape, float] = {s: zs[s] / target_z[s] for s in shapes}
+        trace.append(EachStep(step, ratios, {s: strengths[s] / start[s] for s in shapes}))
+        if all(abs(ratios[s] - 1.0) <= tolerance for s in shapes):
+            return PlantsEach(strengths, zs, target_z, step, tuple(trace))
+        if step == iters:
+            break
+        for shape in shapes:
+            full = target_z[shape] / zs[shape] if zs[shape] > 0 else PLANT_EACH_STEP
+            strengths[shape] *= min(max(full, 1.0 / PLANT_EACH_STEP), PLANT_EACH_STEP) ** PLANT_EACH_DAMP
+            if not start[shape] / PLANT_SCALE_LIMIT <= strengths[shape] <= start[shape] * PLANT_SCALE_LIMIT:
+                side = "above" if strengths[shape] > start[shape] else "below"
+                raise PlantFitError(
+                    f"calibration cannot reach z={target_z[shape]:.2f} for {shape} in the mixed market: its strength "
+                    f"went {side} {PLANT_SCALE_LIMIT:g} x the strength it started from (mean z {zs[shape]:.2f}; "
+                    "below = the other plants alone already pay its oracle more than the target)",
+                    trace,
+                )
+    raise PlantFitError(f"the fit of each plant did not converge in {iters} steps", trace)
+
+
 @dataclass(frozen=True, slots=True)
 class PlantZero:
     """The oracle z of `shape` on `draws` markets with nothing planted: its mean and standard error."""

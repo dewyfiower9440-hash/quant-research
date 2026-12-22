@@ -1530,3 +1530,10 @@
 - 사양 커밋 `d3b5bf2`(CI run 51068805906). 시험 setup 19분 30초 / 834 MB, 실행 시간 시험 1분 45초 / 346 MB(20행). 팔 단계 추정 16~19시간.
 - **시험 setup의 적합이 사양의 뜻과 어긋났다**: 함께 심은 시장에서 `xs_momentum` 오라클이 음수(weak-c0 연 SR -4.74), 나머지는 1.3~3.6. 이 사양(digest `11dd7e49…`)으로는 등록하지 않는다. 기록 `docs/measurements/2026-12-22-e7-timing-trial.md`. 다음 계획: 신호 구성과 setup 허용 폭 → 새 `SPEC` → 새 시험.
 - 계획과 다른 점: 9단계와 10단계(계획 닫기)를 한 커밋으로 묶었다.
+
+## e7fit (2026-12-23)
+- 지난 기록 보충(리뷰 low 2건): `docs/measurements/2026-12-22-e7-timing-trial.md`에 표본의 출처와 확인 표본의 신호별 값, 강도 0 한계의 설명.
+- `null_pipeline.calibrate_plants_each`(신호마다 자기 목표에 맞춘다; 닿지 못하거나 수렴하지 않으면 오류), `E7Spec`의 `fit` / `fit_tolerance` / `ratio_tolerance` / `zero_tolerance`, `e7_realistic.setup_fit_problems`, `tools/measure_e7.py`의 setup 거부(파일에 `problems`, exit 3)와 읽을 때의 재계산.
+- `SPEC` digest `c1ff5404…`(앞의 `11dd7e49…` 대체), 예제 digest `e61e3e83…`. F1b·E3·E2의 digest 고정 테스트는 그대로 통과.
+- 계획과 다른 점: 필드가 셋이 아니라 넷이다(`fit_tolerance` 0.05 추가). 첫 시험 수치로는 문제 "네 건"이 아니라 여덟 건(두 조건 x 네 신호)이 잡힌다.
+- 리뷰("fix first") 반영: 걸음의 감쇠(`PLANT_EACH_DAMP` 0.5; 감쇠 없이는 반전과 모멘텀이 서로 넘겨 끝없이 진동), 사양의 걸음 상한 `fit_steps` 80(사용자 선택 A), 실패의 궤적(`PlantFitError.trace`, setup 파일의 `trace`), setup이 `PlantFitError`만 "맞출 수 없다"로 보고, 등록 호출이 고정된 setup 파일의 허용 폭도 다시 검사. 허용 폭 0.25의 근거 문장을 고쳤다(여유는 약 2.3~3 표준편차, 잡음만으로 걸릴 확률 대략 1~9 %; 사용자에게 알렸고 다른 지시가 없어 유지).

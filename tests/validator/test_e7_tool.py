@@ -40,6 +40,11 @@ SPEC = E7Spec(
     seeds={"weak-c0": 81, "weak-c0.5": 82, "z4": 83, "neutral": 84, "bootstrap": 85},
     signal_pairs=3,
     z4_pairs=2,
+    # the fixtures fit on 2 small markets: the common multiplier, and tolerances no such fit can miss (the refusals
+    # of a setup outside its tolerances have their own tests below)
+    fit="scale",
+    ratio_tolerance=1.0e6,
+    zero_tolerance=1.0e6,
 )
 TRIAL_DIR = "e7-realistic-trial"
 SETUP = ["setup", "--draws", "2", "--iters", "4", "--zero-draws", "2"]
@@ -270,6 +275,119 @@ def test_the_trial_setup_writes_e7_s_own_file_and_never_the_harness_setup(
     assert json.loads((sd / "setup.json").read_bytes().decode("utf-8")) == before
     assert harness.read_bytes() == b'{"kept": true}\n'
     harness.unlink()
+
+
+def test_a_setup_outside_the_spec_s_tolerances_is_written_refused_and_never_read(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the first real trial setup lacked (2026-12-22): a fit far from its targets was only recorded."""
+    tight = replace(SPEC, ratio_tolerance=1.0e-6, fit_tolerance=1.0e-6)  # no fit on 2 markets is that near
+    _patch(monkeypatch, spec=tight)
+    assert MAIN([*SETUP, "--trial", "--small", "--root", str(root)]) == 3
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "mean z / target z" in out
+    path = root / "run" / TRIAL_DIR / "setup.json"
+    setup = cast(dict[str, Any], json.loads(path.read_bytes().decode("utf-8")))
+    assert setup["problems"] and setup["problems"] == e7.setup_fit_problems(tight, setup)
+    assert all(
+        c["fit"] == "scale" and set(c["over_alone"]) == {"xs_momentum", "cross"} for c in setup["conditions"].values()
+    )
+    argv = ["signal", "--condition", "weak-c0.5", "--trial", "--small", "--limit", "3", "--root", str(root)]
+    with pytest.raises(SystemExit) as refused:
+        MAIN(argv)
+    assert refused.value.code == 3
+    assert "outside the spec's tolerances" in capsys.readouterr().out
+    assert sorted(p.name for p in path.parent.iterdir()) == ["setup.json"]  # no row was written
+    # a file that hides its problems is recomputed, not believed
+    path.write_bytes(json.dumps(setup | {"problems": []}).encode("utf-8"))
+    with pytest.raises(SystemExit) as again:
+        MAIN(argv)
+    assert again.value.code == 3
+    assert "outside the spec's tolerances" in capsys.readouterr().out
+
+
+def test_a_fit_of_each_plant_that_cannot_be_made_writes_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    each = replace(SPEC, fit="each", fit_tolerance=1.0e-9, fit_steps=3)  # 3 steps on 2 markets never get that near
+    _patch(monkeypatch, spec=each)
+    assert MAIN([*SETUP, "--trial", "--small", "--root", str(root)]) == 3
+    out = capsys.readouterr().out
+    assert "setup failed, nothing written" in out and ("did not converge" in out or "cannot reach" in out)
+    assert not (root / "run" / TRIAL_DIR / "setup.json").exists()
+
+
+def test_a_setup_that_fits_each_plant_records_its_own_strengths(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    each = replace(SPEC, fit="each", fit_tolerance=0.2)
+    _patch(monkeypatch, spec=each)
+    argv = ["setup", "--draws", "24", "--iters", "12", "--zero-draws", "2", "--trial", "--small", "--root", str(root)]
+    assert MAIN(argv) == 0, capsys.readouterr().out
+    setup = cast(dict[str, Any], json.loads((root / "run" / TRIAL_DIR / "setup.json").read_bytes().decode("utf-8")))
+    assert setup["problems"] == [] and setup["spec_digest"] == e7.digest(each)
+    for cond in setup["conditions"].values():
+        assert cond["fit"] == "each" and "multiplier" not in cond and 0 <= cond["iterations"] <= each.fit_steps
+        # the path of the fit is in the file: one entry per evaluation, the last one the result
+        assert [t["step"] for t in cond["trace"]] == list(range(cond["iterations"] + 1))
+        assert cond["trace"][-1]["ratios"] == {s: cond["mean_z"][s] / cond["target_z"][s] for s in cond["mean_z"]}
+        for shape in ("xs_momentum", "cross"):  # every plant near its OWN target on the fit's markets
+            assert cond["mean_z"][shape] / cond["target_z"][shape] == pytest.approx(1.0, abs=0.2)
+            assert cond["over_alone"][shape] == pytest.approx(cond["strengths"][shape] / setup["alone"][shape])
+
+
+def test_the_setup_s_step_cap_is_the_spec_s_and_the_failure_prints_the_path(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    each = replace(SPEC, fit="each", fit_tolerance=1.0e-9, fit_steps=2)
+    _patch(monkeypatch, spec=each)
+    # --iters 12 is the bisections' number: the fit of each plant stops at the spec's 2 steps
+    argv = ["setup", "--draws", "2", "--iters", "12", "--zero-draws", "2", "--trial", "--small", "--root", str(root)]
+    assert MAIN(argv) == 3
+    out = capsys.readouterr().out
+    if "did not converge" in out:
+        assert "did not converge in 2 steps" in out and "step 0:" in out and "step 2:" in out and "step 3:" not in out
+    else:
+        assert "cannot reach" in out and "step 0:" in out
+
+
+def test_a_setup_error_that_is_not_a_failed_fit_is_not_reported_as_one(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding of 2026-12-23: every ValueError of the setup used to end as "setup failed" with exit 3."""
+    _patch(monkeypatch, spec=replace(SPEC, fit="each"))
+
+    def broken(*_a: object, **_k: object) -> None:
+        raise ValueError("a bug somewhere else")
+
+    monkeypatch.setitem(MAIN.__globals__, "planted_check", broken)
+    with pytest.raises(ValueError, match="a bug somewhere else"):
+        MAIN(
+            ["setup", "--draws", "24", "--iters", "12", "--zero-draws", "2", "--trial", "--small", "--root", str(root)]
+        )
+    assert "setup failed" not in capsys.readouterr().out
+    assert not (root / "run" / TRIAL_DIR / "setup.json").exists()
+
+
+def test_a_pinned_setup_outside_the_tolerances_stops_every_registered_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding of 2026-12-23: only the weak signal runs read the strengths, so a refused setup file pinned by
+    mistake would have let the null and z 4 runs go."""
+    tight = replace(SPEC, ratio_tolerance=1.0e-6, fit_tolerance=1.0e-6)
+    _patch(monkeypatch, spec=tight)
+    assert MAIN([*SETUP, "--trial", "--small", "--root", str(root)]) == 3  # written with problems
+    trial_file = root / "run" / TRIAL_DIR / "setup.json"
+    pinned = root / "run" / MAIN.__globals__["SETUP_NAME"]
+    pinned.write_bytes(trial_file.read_bytes())
+    _register(monkeypatch)
+    capsys.readouterr()
+    problems = MAIN.__globals__["registered_call_problems"](root, tight)
+    assert any("mean z / target z" in p and MAIN.__globals__["SETUP_NAME"] in p for p in problems)
+    assert MAIN(["null", "--kind", "neutral", "--root", str(root)]) == 3
+    assert "mean z / target z" in capsys.readouterr().out
+    # the same file under tolerances it meets is no problem
+    assert not [p for p in MAIN.__globals__["registered_call_problems"](root, SPEC) if "mean z" in p]
 
 
 # ---- trial runs

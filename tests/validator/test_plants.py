@@ -20,6 +20,7 @@ from quant_research.validator.null_pipeline import (
     CROSS_VOL_BARS,
     FUNDING_TILT_BARS,
     INPUT_SHAPES,
+    PLANT_EACH_DAMP,
     PLANT_SCALE_LIMIT,
     PLANT_SCALE_START,
     PLANT_STRENGTH_LIMIT,
@@ -32,11 +33,14 @@ from quant_research.validator.null_pipeline import (
     XS_REVERSAL_BARS,
     Alpha,
     Plant,
+    PlantFitError,
     PlantInputs,
+    PlantsEach,
     PlantShape,
     SyntheticSpec,
     annual_sr_to_z,
     calibrate_plant,
+    calibrate_plants_each,
     calibrate_plants_scale,
     combined_oracle_pnl,
     mixing_weight,
@@ -1053,3 +1057,138 @@ def test_the_common_multiplier_scores_the_market_planted_check_builds() -> None:
     assert set(check.mean_z) == set(fit.mean_z)
     for shape in check.shapes:
         assert fit.mean_z[shape] == pytest.approx(check.mean_z[shape], rel=1e-12), shape
+
+
+# ---- the fit of every plant to its own target (task e7fit, 2026-12-23)
+
+
+def _each(spec: SyntheticSpec, targets: dict[PlantShape, float], *, draws: int = 12, iters: int = 80) -> PlantsEach:
+    return calibrate_plants_each(
+        spec, targets, _closes(), draws=draws, seed=700, iters=iters, tolerance=0.05, timeframe_ns=D
+    )
+
+
+def test_the_fit_of_each_plant_brings_every_plant_to_its_own_target() -> None:
+    """The common multiplier only brings the MEAN ratio to 1 (E7's first trial setup: three plants far above their
+    target, one negative). This fit moves every strength by itself until every plant's mean z is within the
+    tolerance of its own target on the fit's markets."""
+    targets = _pair_targets()
+    uneven: dict[PlantShape, float] = {
+        "xs_momentum": 2 * targets["xs_momentum"],
+        "premium_tilt": targets["premium_tilt"],
+    }
+    for wanted in (targets, uneven):
+        fit = _each(_spec(PAIR, corr=0.5), wanted)
+        assert fit.target_z == {s: annual_sr_to_z(wanted[s], 300) for s in wanted}
+        assert set(fit.strengths) == set(fit.mean_z) == set(wanted)
+        for shape, ratio in fit.ratios().items():
+            assert ratio == pytest.approx(1.0, abs=0.05), (shape, wanted)
+        assert 1 <= fit.iterations <= 40  # damped steps
+        # the mean z it reports is what `planted_check` measures on the same markets with the fitted strengths
+        fitted = tuple(Plant(s, fit.strengths[s]) for s in sorted(fit.strengths))
+        weights: dict[PlantShape, float] = {p.shape: 0.5 for p in PAIR}
+        check = planted_check(_closes(), _spec(fitted, corr=0.5), draws=12, seed=700, weights=weights, timeframe_ns=D)
+        for shape in check.shapes:
+            assert fit.mean_z[shape] == pytest.approx(check.mean_z[shape], rel=1e-12), shape
+    # the common multiplier cannot do this: with uneven targets its ratios stay apart
+    common = calibrate_plants_scale(
+        _spec(PAIR, corr=0.5), uneven, _closes(), draws=12, seed=700, iters=12, timeframe_ns=D
+    )
+    assert max(common.ratios().values()) - min(common.ratios().values()) > 0.3
+
+
+def test_the_fit_of_each_plant_refuses_what_it_cannot_fit() -> None:
+    targets: dict[PlantShape, float] = {"xs_momentum": 3.0, "premium_tilt": 3.0}
+    with pytest.raises(ValueError, match="no plant"):
+        _each(_spec(()), {})
+    with pytest.raises(ValueError, match="one target per plant"):
+        _each(_spec(PAIR), {"xs_momentum": 3.0})
+    for bad in (0.0, -1.0, math.nan):
+        with pytest.raises(ValueError, match="annual_sr"):
+            _each(_spec(PAIR), {"xs_momentum": 3.0, "premium_tilt": bad})
+    with pytest.raises(ValueError, match="draws"):
+        _each(_spec(PAIR), targets, draws=0)
+    with pytest.raises(ValueError, match="hours"):
+        _each(SyntheticSpec(block_len=5, null="neutral", plants=PAIR), targets)
+    with pytest.raises(ValueError, match="tolerance"):
+        calibrate_plants_each(_spec(PAIR), targets, _closes(), draws=2, seed=1, iters=2, tolerance=0.0, timeframe_ns=D)
+    with pytest.raises(ValueError, match="cannot reach"):
+        _each(_spec(PAIR), {"xs_momentum": 1.0e9, "premium_tilt": 1.0e9})  # no strength under the limit reaches it
+    with pytest.raises(ValueError, match="cannot reach"):
+        _each(_spec(tuple(Plant(p.shape, 0.0) for p in PAIR)), targets)  # a strength of 0 cannot be moved
+    own = _pair_targets()
+    # mixed at 0.5 the premium plant alone pays the momentum oracle more than the momentum target: no strength of
+    # the momentum plant, however small, brings it down (the finding a setup has to report, not hide)
+    with pytest.raises(ValueError, match=r"cannot reach.*xs_momentum.*below"):
+        _each(_spec(PAIR, corr=0.5), {"xs_momentum": own["xs_momentum"], "premium_tilt": 2 * own["premium_tilt"]})
+    with pytest.raises(ValueError, match="did not converge in 2 steps"):
+        _each(
+            _spec(PAIR, corr=0.5), {"xs_momentum": 2 * own["xs_momentum"], "premium_tilt": own["premium_tilt"]}, iters=2
+        )
+    parameters = inspect.signature(calibrate_plants_each).parameters
+    for name in ("draws", "iters", "seed", "timeframe_ns", "tolerance"):  # no default, as the other fits
+        assert parameters[name].default is inspect.Parameter.empty, name
+
+
+CLASH: tuple[PlantShape, ...] = ("slow_reversion", "xs_momentum")  # the reversion works against the momentum tilt
+
+
+def _clash_spec() -> SyntheticSpec:
+    """Both plants at the strength fitted ALONE to an annual SR of 2 (16 markets of 300 bars)."""
+    alone = {
+        s: calibrate_plant(
+            s,
+            2.0,
+            _closes(),
+            days=300,
+            draws=16,
+            seed=40,
+            block_len=5,
+            null="neutral",
+            prefix_stable=False,
+            timeframe_ns=D,
+            iters=14,
+        )
+        for s in CLASH
+    }
+    return _spec(tuple(Plant(s, alone[s]) for s in CLASH))
+
+
+def test_the_fit_of_each_plant_is_damped_so_two_plants_that_work_against_each_other_still_meet() -> None:
+    """Review finding of 2026-12-23: with full steps on all strengths at once the slow reversion and the momentum
+    tilt overshoot each other and cycle between two points for ever (ratios 2.06 / 0.21 and -0.40 / 2.32 here),
+    although a solution exists. The damped step (the square root of the full one) reaches it."""
+    targets: dict[PlantShape, float] = dict.fromkeys(CLASH, 2.0)
+    fit = calibrate_plants_each(
+        _clash_spec(), targets, _closes(), draws=16, seed=700, iters=20, tolerance=0.05, timeframe_ns=D
+    )
+    assert PLANT_EACH_DAMP == 0.5
+    for shape, ratio in fit.ratios().items():
+        assert ratio == pytest.approx(1.0, abs=0.05), shape
+    assert 2 <= fit.iterations <= 12
+    start = {p.shape: p.strength for p in _clash_spec().plants}
+    assert all(fit.strengths[s] > start[s] for s in CLASH)  # each has to pay for what the other takes
+    # the trace: one entry per evaluation, the last one the result
+    assert len(fit.trace) == fit.iterations + 1 and [t.step for t in fit.trace] == list(range(fit.iterations + 1))
+    assert fit.trace[-1].ratios == fit.ratios()
+    assert fit.trace[-1].over_start == {s: fit.strengths[s] / start[s] for s in CLASH}
+    assert fit.trace[0].over_start == dict.fromkeys(CLASH, 1.0)
+
+
+def test_a_fit_of_each_plant_that_fails_says_how_it_went() -> None:
+    targets: dict[PlantShape, float] = dict.fromkeys(CLASH, 2.0)
+    with pytest.raises(PlantFitError, match="did not converge in 2 steps") as failed:
+        calibrate_plants_each(
+            _clash_spec(), targets, _closes(), draws=16, seed=700, iters=2, tolerance=0.05, timeframe_ns=D
+        )
+    assert isinstance(failed.value, ValueError)  # callers that catch the fits' ValueError still do
+    assert [t.step for t in failed.value.trace] == [0, 1, 2]
+    text = str(failed.value)
+    assert "step 0" in text and "step 2" in text and "xs_momentum" in text  # the path, not only its end
+    with pytest.raises(PlantFitError, match="cannot reach") as unreachable:
+        _each(_spec(PAIR), {"xs_momentum": 1.0e9, "premium_tilt": 1.0e9})
+    assert len(unreachable.value.trace) >= 2
+    # a refused input is a plain ValueError: it is not a fit that failed
+    with pytest.raises(ValueError, match="no plant") as plain:
+        _each(_spec(()), {})
+    assert not isinstance(plain.value, PlantFitError)
