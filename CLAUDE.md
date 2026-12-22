@@ -180,6 +180,14 @@ Stack: Python (uv)
   selection 0.70, expression 0.29, cost 0.09, residual selection -0.08; neutral null 0 / 0. E1's verdict 아니오 is
   no longer provisional. Next is E2. The measurement tools' `POLARS_MAX_THREADS` setdefault runs after Polars is
   imported and has no effect (E3 ran on 8 threads, measured; E1 has the same defect, not measured; three trial pairs gave equal rows on 2 and 8)
+- Speed without changing results (perf1, 2026-12-22, "perf1 구현 메모" in `docs/decisions.md`, measurement
+  `docs/measurements/2026-12-22-perf1-before-after.md`): `backtest/market.py` `prepare` reads a full grid without
+  pivots (`_is_grid`, `_matrix(..., grid=)`; the arrays keep their old memory layout, column-major from `_matrix`,
+  because numpy's summing order follows it), `backtest/panel.py` `select_top_liquidity` keeps one result per frame
+  OBJECT, n and window (`compute_top_liquidity` is the computation, 4 entries, the frame held only by a weak reference; frames are never changed in place),
+  `adapters/jobhost.limit_polars_threads(n, program=__file__)` restarts a tool with the variable set (in
+  `measure_e2` / `_e7` / `_source5` / `_cost_defect`; `measure_e3` and `measure_f1b_confirm` keep the defect).
+  `tests/backtest/test_market_equivalence.py` holds the old implementation as the reference: bit-equal, layout too
 - E3 / E2 tools (powerplan P3c, 2026-12-18, "ADR-083 구현 메모: E3·E2 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §29; NOT registered, nothing measured): `validator/paired_harness.py` (the shared paired
   harness: `ArmSpec`, `run_arm(..., record=)`; the registered `tools/measure_f1b_confirm.py` is untouched and a test
