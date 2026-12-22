@@ -854,7 +854,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - **아직 등록되지 않았다.** `validator/source5_recovery.py`의 `SPEC`이 None이고, `tools/measure_source5.py`의 `REGISTRATION_SHA256`·`SETUP_SHA256`·`HARNESS_SETUP_SHA256`이 None이다.
   - `SPEC`이 None인 동안은 시험을 포함해 모든 호출이 exit 3이다.
   - 사용자가 `SPEC` 커밋을 승인하기 전에는 아래 어느 것도 `qr-data`에서 돌리지 않는다.
-  - 측정 순서는 E1 → E3 → E2 → E7 → ⑤다. `SPEC`의 깔때기 팔과 1단 규칙은 E1·E2 채택 뒤에 정한다.
+  - 측정 순서는 E1 → E3 → E2 → E7 → ⑤다. `SPEC`의 깔때기 팔과 1단 규칙은 E1(아니오)·E2(구분 불가)가 끝나 funnel과 r0만 남았다(ADR-083 보강 10; 후보 팔 A2·A3·C1은 E7 등록 때 정한다).
 - 순서(한 번에 하나, §31 E7과 같은 틀):
   1. `SPEC`을 채우는 커밋. 이 커밋은 `HARNESS_SETUP_SHA256`도 채운다(하네스 setup `run/funnel-power-m4v21.setup.json`의 sha, `paired_harness.SETUP_NAME`). 4의 등록용 setup이 이 상수를 요구하기 때문이다(`measure_source5.harness_problems`). `REGISTRATION_SHA256`·`SETUP_SHA256`은 비워 둔다. 시험은 이 상수들을 보지 않는다.
   2. 시험 setup: `uv run python tools/measure_source5.py setup --trial --draws N --iters N --zero-draws N`. 세 값 모두 필수이고 씨앗은 9다.
@@ -887,7 +887,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - `tools/measure_cost_defect.py`의 `REGISTRATION_SHA256`·`HARNESS_SETUP_SHA256`이 None이다.
   - `SPEC`이 None인 동안은 시험을 포함해 모든 호출이 exit 3이다.
   - 사용자가 `SPEC` 커밋을 승인하기 전에는 아래 어느 것도 `qr-data`에서 돌리지 않는다.
-  - 순서는 ⑤(§33) 다음이다. `SPEC`의 깔때기 팔과 1단 규칙은 E1·E2 채택 뒤에 정한다.
+  - 순서는 ⑤(§33) 다음이다. `SPEC`의 깔때기 팔과 1단 규칙은 E1(아니오)·E2(구분 불가)가 끝나 funnel과 r0만 남았다(ADR-083 보강 10; 후보 팔 A2·A3·C1은 E7 등록 때 정한다).
 - 순서(한 번에 하나, §31·§33과 같은 틀):
   1. `SPEC`을 채우는 커밋. 결함 팔(`cost_defect="under"`, `cost_scale`), 계열, 심기 모양과 강도, 배치 수, 1단 규칙을 정한다.
      - 이 커밋은 `HARNESS_SETUP_SHA256`도 채운다. 값은 하네스 setup `run/funnel-power-m4v21.setup.json`의 sha다.
@@ -997,3 +997,16 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - c3 runs hourly from `C:/dev/auto/code-c3` with polars 2 threads for about a week → during c3 no full gate beside it: check free memory first (5,000 MB or more) and run the gate with `-n 2`; never run panel builds, measurements or a second campaign next to it (2026-12-12)
 - `tools/collection_gap.py` reads file names: the D0 1d job compacts the day's parts, after which the D0 gap cannot be measured → after any collector switch-over, measure the gap before the first 1d run (09:17:15 KST) (2026-12-20)
 - Repos copied by `tar | ssh` from Windows to Linux showed every file modified: the Windows checkouts have `core.autocrlf=true` (CRLF working files) → after copying, run `git checkout -- .` on Linux once `git diff --ignore-cr-at-eol --stat` is empty; also delete a copied stale `.git/index.lock` (2026-12-20)
+
+## 37. 전방 장부 일정 (2026-12-22, ADR-086 제안, task `fwdledger`) — 사용자 확정 전
+- ADR-086은 **제안 상태**다. 사용자가 확정하기 전에는 아래 가운데 아무것도 실행하지 않는다. 확정되면 이 절을 그 내용에 맞춰 고친다.
+- 고정 기한: **2027-03-08 10:21:50Z**(J1 holdout 시작, ADR-065) 전. 목표 고정일은 2027-02-28이다. 이 날을 넘기면 등록된 달력(630일, 2029-07-25) 안에서 holdout 600일을 채우지 못한다.
+- **여유 0일**: 2027-01-07 뒤에 고정하면 쓸 수 있는 holdout은 J1~J10의 정확히 600일이고 검증기는 일 손익 행 수로 600을 센다. 고정일 전에 (i) 일봉 전략이 블록당 60행을 내는지 확인하고(지금은 미확인), (ii) 달력 연장(J11~, ADR-084 보강 1 (다))을 다시 판단한다. 수집 공백 하루도 모든 항목을 insufficient로 만들 수 있다.
+- 같은 spec을 v6와 장부에 함께 올리지 않는다(v6에서 통과하면 모의매매가 J holdout 날의 손익을 쌓는다).
+- 고정일까지의 순서(각각 자기 계획과 승인):
+  1. ADR-086의 사용자 판단 세 가지(장부 전체가 R0를 거치지 않는 질의 경로라는 점과 그 범위, 문헌 항목의 SR_in, 사후 표시 항목과 자리 수)를 정하고 확정한다.
+  2. 문헌 근거 조합의 선정 계획: 후보 목록, 근거 문서와 줄, 사후 여부, 재료 간 상관을 잴 데이터와 그 N 회계.
+  3. v6 등록 문서에 유망 후보의 순위 규칙을 결과 전에 적는다(v6 등록은 일정표상 2027-01-19~21 무렵, ADR-084 보강 2).
+  4. 장부 등록 문서(항목별 spec 해시, 방향, 유니버스, 비용 표, 기원, 사후 표시) 한 장을 고정일에 커밋한다. 그 뒤 spec은 바꾸지 않는다.
+- 고정일 뒤 판정(2029-07-25 이후)까지: 장부 항목의 holdout 손익을 계산하지 않는다(백테스트, 모의매매, 보고서 모두). J 블록 검증기 경로와 블록 합산의 귀무 보정은 판정 전에 별도 계획으로 만든다.
+- 검정력: `docs/measurements/2026-12-22-fwdledger-power.md`(참 SR 2에서 약 0.40, 가정에서 계산).

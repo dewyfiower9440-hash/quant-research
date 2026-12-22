@@ -189,8 +189,20 @@ Stack: Python (uv)
 - E2 verdict (2026-12-22, ADR-083 addendum 10, `docs/measurements/2026-12-22-e2-verdict.md`): **구분 불가**: over 258
   signal batches M-rho added 6 stage-1 candidates (53 -> 59) and no pass (21 / 21, gain 0); null false candidates
   1 -> 2 in both nulls. Raw N stays, C2 (M-rho) does not enter v6, rho-bar is not re-measured. ADR-083's E1 / E3 / E2
-  are done; next is E7 (its `SPEC` can only take funnel + r0). The run took 169 minutes as the csh user unit
+  are done; next is E7 (its `SPEC`'s gain baseline is funnel and `stage1` r0; the candidate arms A2 / A3 / C1 are
+  decided at E7's registration). The run took 169 minutes as the csh user unit
   `qr-e2-measure` (script `/home/csh/dev/e2-measure.sh`, outside the repository)
+- Forward ledger (fwdledger, 2026-12-22, ADR-086 **proposal, not confirmed by the user**; docs only, runbook frame
+  `docs/operations.md` §37, power statement `docs/measurements/2026-12-22-fwdledger-power.md`): beside the trunk
+  (E7 -> v6, unchanged) up to 4 fully fixed strategies (2 literature composites in `PrefixedBundle` form, 2 v6
+  near-misses) are fixed once before 2027-03-08 and judged once each on the J-block forward holdout after 600 days
+  (2029-07-25) by the unchanged rule, inside the one budget of 20 queries; no interim look, nobody computes their
+  holdout pnl before the verdict, no paper branch. Power from assumptions: about 0.40 at a true SR of 2. Open for
+  the user: whether the ledger is acceptable at all, since EVERY slot gets a query without passing R0 (an exception
+  to ADR-073 decision 5 / ADR-085 A2; near-misses failed it) and bulk strategies get a forward-only verdict (an
+  exception to ADR-066); SR_in of a literature item; post-hoc items (recommended: not allowed). A spec is never in
+  both v6 and the ledger. Fixed after 2027-01-07 the holdout is exactly 600 days, zero margin (rows per block
+  unverified). No J-block validator path exists yet
 - Speed without changing results (perf1, 2026-12-22, "perf1 구현 메모" in `docs/decisions.md`, measurement
   `docs/measurements/2026-12-22-perf1-before-after.md`): `backtest/market.py` `prepare` reads a full grid without
   pivots (`_is_grid`, `_matrix(..., grid=)`; the arrays keep their old memory layout, column-major from `_matrix`,
