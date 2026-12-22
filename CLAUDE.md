@@ -179,7 +179,7 @@ Stack: Python (uv)
   arm P 51 against 후보_v1 50, so the cost share S is "판정 불가" (recorded as mixed); keep loss shares of L: S3 noise
   selection 0.70, expression 0.29, cost 0.09, residual selection -0.08; neutral null 0 / 0. E1's verdict 아니오 is
   no longer provisional. Next is E2. The measurement tools' `POLARS_MAX_THREADS` setdefault runs after Polars is
-  imported and has no effect (E1 and E3 ran on 8 threads; three trial pairs gave equal rows on 2 and 8)
+  imported and has no effect (E3 ran on 8 threads, measured; E1 has the same defect, not measured; three trial pairs gave equal rows on 2 and 8)
 - E3 / E2 tools (powerplan P3c, 2026-12-18, "ADR-083 구현 메모: E3·E2 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §29; NOT registered, nothing measured): `validator/paired_harness.py` (the shared paired
   harness: `ArmSpec`, `run_arm(..., record=)`; the registered `tools/measure_f1b_confirm.py` is untouched and a test
