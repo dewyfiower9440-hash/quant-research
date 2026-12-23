@@ -105,7 +105,7 @@ def test_a_missing_spec_is_a_registration_problem_and_the_example_spec_is_whole(
 # ---- the fixed spec (task e7spec, 2026-12-22: fixed before the timing trial, not yet registered)
 
 T5_R1 = Path(__file__).resolve().parents[2] / "docs" / "precheck-lists" / "2026-12-08-t5-r1.json"
-SPEC_DIGEST = "9b7c92014b8f4e8e1f346ffca26b19d00c7dee9414f6e7a0ab06e3eecf3ec642"
+SPEC_DIGEST = "baea3c8f06ea8a8892edbab7f8a3dd200908f9f9050a0edfbd522f91d659314a"
 
 
 def _fixed() -> E7Spec:
@@ -502,6 +502,80 @@ def test_separately_judged_levels_split_alpha_and_must_all_pass() -> None:
     assert g.readings[0].passed and not g.readings[1].passed and not g.passed
     both = _signal_hits(spec, "c1", e7.weak_conditions(spec), range(26))
     assert e7.gain(whole(spec, both), spec, "c1").passed
+
+
+def test_separate_levels_with_gain_families_split_alpha_by_levels_only() -> None:
+    """Review of task e7reg: four readings (two levels x two filters); the second reading is a conjunction, so it
+    does not divide the p limit again."""
+    spec = example(signal_pairs=260, pooled=False, gain_families=("low_vol",))
+    g = e7.gain(whole(spec), spec, "c1")
+    assert [(r.conditions, r.families, r.pairs) for r in g.readings] == [
+        (("weak-c0",), (), 260),
+        (("weak-c0",), ("low_vol",), 130),
+        (("weak-c0.5",), (), 260),
+        (("weak-c0.5",), ("low_vol",), 130),
+    ]
+    assert all(r.p_limit == pytest.approx(0.05 / 6, rel=1e-12) for r in g.readings) and not g.passed
+
+
+def test_without_gain_families_the_gain_has_the_one_reading_it_always_had() -> None:
+    spec = example(signal_pairs=260)
+    assert spec.gain_families == () and "gain_families" not in e7.settings(spec)
+    g = e7.gain(whole(spec, _signal_hits(spec, "c1", e7.weak_conditions(spec), range(13))), spec, "c1")
+    assert [(r.families, r.pairs) for r in g.readings] == [((), 520)] and g.passed
+
+
+def test_gain_families_add_a_reading_on_the_pairs_whose_baseline_batch_runs_them() -> None:
+    """Task e7reg: the baseline's batch k runs families[k % 2], so "low_vol" keeps the odd pairs. BOTH readings must
+    pass, each by the unchanged rule (gain >= 0.05, p <= 0.05 / m: a conjunction, so the limit is not split)."""
+    spec = example(signal_pairs=260, gain_families=("low_vol",))
+    weak = e7.weak_conditions(spec)
+    odd, even = range(1, 27, 2), range(0, 26, 2)  # 13 pairs each per condition
+    g = e7.gain(whole(spec, _signal_hits(spec, "c1", weak, [*odd, *even])), spec, "c1")
+    all_pairs, low_vol = g.readings
+    assert (all_pairs.families, all_pairs.pairs, all_pairs.arm_passes) == ((), 520, 52)
+    assert (low_vol.families, low_vol.pairs, low_vol.arm_passes) == (("low_vol",), 260, 26)
+    assert low_vol.conditions == all_pairs.conditions and low_vol.p_limit == all_pairs.p_limit
+    assert all_pairs.passed and low_vol.passed and g.passed
+    # every pass on the pairs whose baseline batch reads no plant: the pooled reading passes, the second does not
+    inflated = e7.gain(whole(spec, _signal_hits(spec, "a2", weak, range(0, 60, 2))), spec, "a2")
+    assert [r.passed for r in inflated.readings] == [True, False] and not inflated.passed
+    assert inflated.readings[1].arm_passes == 0
+    # the second reading alone is not enough either: 13 of 260 low_vol pairs, but 13 of 520 pooled
+    half = _signal_hits(spec, "c1", [weak[0]], range(1, 27, 2))
+    only_second = e7.gain(whole(spec, half), spec, "c1")
+    assert [r.passed for r in only_second.readings] == [False, True] and not only_second.passed
+
+
+def test_the_second_reading_s_gain_boundary_is_exact() -> None:
+    spec = example(gain_families=("low_vol",))  # 258 pairs a condition: 258 low_vol pairs pooled
+    weak = e7.weak_conditions(spec)
+    for odd_passes, ok in ((13, True), (12, False)):  # 13 / 258 >= 0.05 > 12 / 258
+        hits = _merge(
+            _signal_hits(spec, "c1", [weak[0]], range(1, 2 * odd_passes, 2)),
+            _signal_hits(spec, "c1", weak, range(0, 60, 2)),  # the pooled reading passes either way
+        )
+        g = e7.gain(whole(spec, hits), spec, "c1")
+        assert (g.readings[1].pairs, g.readings[1].arm_passes) == (258, odd_passes)
+        assert g.readings[0].passed and g.readings[1].passed is ok and g.passed is ok
+
+
+def test_gain_families_enter_the_digest_and_must_be_the_gain_baseline_s() -> None:
+    spec = example()
+    with_families = replace(spec, gain_families=("low_vol",))
+    assert e7.settings(with_families)["gain_families"] == ["low_vol"]
+    assert e7.digest(with_families) != e7.digest(spec)
+    assert e7.digest(replace(spec, gain_families=("mean_reversion",))) != e7.digest(with_families)
+    for bad in (("ridge",), ("low_vol", "low_vol"), ("low_vol", "mean_reversion")):
+        with pytest.raises(ValueError, match="gain_families"):
+            replace(spec, gain_families=bad)
+
+
+def test_the_fixed_spec_reads_the_gain_twice() -> None:
+    """Task e7reg (the user's decision of 2026-12-24, after E7's oracle records and before any arm result): under
+    the mix K2 a mean_reversion batch of the baseline reads no plant, so the pooled reading alone would count that
+    as an arm's gain."""
+    assert _fixed().gain_families == ("low_vol",)
 
 
 def test_an_f1b_baseline_is_what_the_gain_is_against() -> None:

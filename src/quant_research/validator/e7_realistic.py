@@ -26,7 +26,10 @@ Judgments:
       SUM of the false candidates of the m candidate arms <= 3 + (m - 1) (a failed sum fails every candidate arm).
   (b) `gain`: on the weak conditions' signal pairs, the C4 pass-rate gain over the gain baseline >= 0.05 (exact
       fractions) and the exact one-sided McNemar p <= 0.05 / m. The levels are pooled into one test (default) or
-      judged separately (`pooled` False: each level at 0.05 / (m x levels), all must pass).
+      judged separately (`pooled` False: each level at 0.05 / (m x levels), all must pass). With `gain_families`
+      each of those tests is read a second time on the pairs whose gain-baseline batch runs one of the families
+      named, by the same two numbers, and both readings must pass (the fixed spec: "low_vol", the batches of the
+      baseline that read a plant under the mix K2).
   C1 survives only when the defect arm has no final pass in either null (its candidates are reported); without a
   defect arm C1 cannot be judged (not a pass). The z4 control lists the candidate arms with fewer C4 passes than
   the baseline there (recorded, never judged).
@@ -197,6 +200,8 @@ class E7Spec:
     pooled: bool = True
     bundles: tuple[PrefixedBundle, ...] = ()
     gain_baseline: GainBaseline = "baseline"
+    # (b)'s second reading: the pairs whose gain-baseline batch runs one of these families (`gain`); empty = none
+    gain_families: tuple[str, ...] = ()
     signal_pairs: int = SIGNAL_PAIRS  # batches per weak condition and arm
     z4_pairs: int = SIGNAL_PAIRS  # batches of the z4 condition per arm
     stage1: Stage1 = "r0"  # the adopted stage-1 rule of the combined configuration (see the module text)
@@ -240,11 +245,23 @@ class E7Spec:
         object.__setattr__(self, "_by_name", by_name)
         self._check_arms(by_name)
         self._check_bundles(by_name)
+        self._check_gain_families(by_name)
         groups = {*self.conditions(), *NULLS}
         if set(self.seeds) != groups:
             raise ValueError(f"seeds: one per market group {sorted(groups)}, got {sorted(self.seeds)}")
         if bad := {k: v for k, v in self.seeds.items() if v not in E7_ARM_SEEDS}:
             raise ValueError(f"seeds: the arm measurements use {E7_ARM_SEEDS[0]}..{E7_ARM_SEEDS[-1]}, got {bad}")
+
+    def _check_gain_families(self, by_name: Mapping[str, ArmPlan]) -> None:
+        if not self.gain_families:
+            return
+        of_baseline = by_name[self.gain_baseline].families if self.gain_baseline in by_name else ()
+        given = list(self.gain_families)
+        if len(set(given)) != len(given) or not set(given) < set(of_baseline):
+            raise ValueError(
+                f"gain_families: some, not all, of the gain baseline's families {list(of_baseline)}, each once"
+                f" (all of them is the pooled reading again), got {given}"
+            )
 
     def _check_fit(self) -> None:
         if self.fit not in get_args(PlantFit):
@@ -444,7 +461,8 @@ _FUNNEL = ("funnel", "residual", "calibrated")  # the rule in force: E1 = no (no
 #           reversion pushes the momentum oracle far below zero. Per batch the arms do NOT read the same number of
 #           plants: a low_vol batch of the baseline reads one, a mean_reversion batch NONE in the weak conditions
 #           (the z 4 control still plants slow_reversion and cross), the bundle two, the ridge cell (every feature)
-#           can read all three, so a gain includes that difference; how it is read is decided at registration
+#           can read all three, so a gain includes that difference (the second reading, `gain_families` below,
+#           removes the empty half only)
 #   arms    baseline, C1 with its leakage-defect arm, A2 (the bundle above), A3 (one ridge alpha, every feature:
 #           nothing is chosen in selection, nothing joins N)
 #   seeds   one per market group, 81..85 (ADR-085 decision 4)
@@ -463,6 +481,10 @@ SPEC: E7Spec | None = E7Spec(
     ),
     seeds={"weak-c0": 81, "weak-c0.5": 82, "z4": 83, "neutral": 84, "bootstrap": 85},
     bundles=(HARNESS_BUNDLE,),
+    # task e7reg (2026-12-24, the user's decision; after E7's oracle fit records, no arm result seen): the gain is
+    # read twice and both readings must pass. Under the mix K2 a mean_reversion batch of the baseline reads no
+    # plant, so on the pooled pairs alone that half would count as a gain of a2 / a3
+    gain_families=("low_vol",),
     # task e7fit (2026-12-23), fixed before the second trial setup and not to be widened after it: every plant is
     # fitted to its OWN target and a setup outside these tolerances is refused
     fit="each",
@@ -680,8 +702,10 @@ def setup_fit_problems(spec: E7Spec, setup: Mapping[str, object]) -> list[str]:
 
 
 def settings(spec: E7Spec) -> dict[str, object]:
-    """What E7 is run and judged by, hashed by `digest` (changing one needs a new registration)."""
-    return {
+    """What E7 is run and judged by, hashed by `digest` (changing one needs a new registration). `gain_families`
+    is left out while empty (the specs before task e7reg keep their digests)."""
+    second: dict[str, object] = {"gain_families": sorted(spec.gain_families)} if spec.gain_families else {}
+    return second | {
         "adr": ADR,
         "plants": [{"shape": p.shape, "annual_sr": p.annual_sr} for p in sorted(spec.plants, key=lambda p: p.shape)],
         "corr_levels": list(spec.corr_levels),
@@ -951,6 +975,7 @@ class GainReading:
     p: float
     p_limit: float
     passed: bool
+    families: tuple[str, ...] = ()  # the second reading's `gain_families`; empty = every pair of the conditions
 
 
 @dataclass(frozen=True, slots=True)
@@ -972,17 +997,24 @@ def _passes_by_pair(
 
 
 def gain(rows: Sequence[Mapping[str, object]], spec: E7Spec, arm: str) -> Gain:
-    """(b) for one candidate arm against the gain baseline, on the pairs both have rows for."""
+    """(b) for one candidate arm against the gain baseline, on the pairs both have rows for. With the spec's
+    `gain_families` every group of conditions is read twice, on all its pairs and on the pairs whose gain-baseline
+    batch runs one of those families, and BOTH must pass by the same rule: a conjunction, so the p limit is not
+    split between them (it is never looser than either reading alone)."""
     if arm not in candidate_arms(spec):
         raise ValueError(f"{arm!r} is not a candidate arm of the spec")
     m = len(candidate_arms(spec))
     groups = [spec.weak_conditions()] if spec.pooled else [(c,) for c in spec.weak_conditions()]
     tests = len(groups)
+    base_plan = spec.plan(spec.gain_baseline)
+    filters: list[tuple[str, ...]] = [(), spec.gain_families] if spec.gain_families else [()]
     readings: list[GainReading] = []
-    for conds in groups:
+    for conds, families in ((c, f) for c in groups for f in filters):
         mine = _passes_by_pair(rows, arm, conds)
         base = _passes_by_pair(rows, spec.gain_baseline, conds)
-        both = sorted(set(mine) & set(base))
+        both = sorted(
+            key for key in set(mine) & set(base) if not families or family_of_batch(base_plan, key[1]) in families
+        )
         a = sum(mine[k] for k in both)
         b = sum(base[k] for k in both)
         gained = sum(mine[k] and not base[k] for k in both)
@@ -1001,6 +1033,7 @@ def gain(rows: Sequence[Mapping[str, object]], spec: E7Spec, arm: str) -> Gain:
                 p=float(p),
                 p_limit=float(MCNEMAR_ALPHA / (m * tests)),
                 passed=ok,
+                families=tuple(families),
             )
         )
     return Gain(arm, spec.gain_baseline, tuple(readings), all(r.passed for r in readings))
@@ -1248,7 +1281,8 @@ def power_table(spec: E7Spec, *, base: float, keep: float, sims: int, seed: int)
     """(e): ADR-075 decision 1's table for one candidate arm of `spec` at E7's numbers, as `gain` judges it: gain
     0.05 and the null gate 3 of 888; pooled levels = one test on signal_pairs x levels pairs at McNemar alpha
     0.05 / m, separate levels = each level's signal_pairs pairs at 0.05 / (m x levels). `base` (the gain baseline's
-    pass rate) and `keep` are the registration's inputs."""
+    pass rate) and `keep` are the registration's inputs. The FIRST reading only: with `gain_families` an arm must
+    also pass the second reading, which this table does not hold, so the rule's power is at most what it gives."""
     m = len(candidate_arms(spec))
     levels = len(spec.weak_conditions())
     pairs, tests = (spec.signal_pairs * levels, 1) if spec.pooled else (spec.signal_pairs, levels)

@@ -281,6 +281,13 @@ Stack: Python (uv)
   The third trial setup (`docs/measurements/2026-12-23-e7-timing-trial-3.md`, commit `68a45b5`, seed 9) ended inside
   the tolerances (exit 0, no `problems`; funding_tilt's check ratio 1.18 against the limit 1.25, so a registered seed
   may still exceed it) and the timing trials put the arm stage at about 12 to 16 h (estimate)
+- E7 gain reading (e7reg, 2026-12-24, "ADR-085 보강: E7의 이득 읽기"; the user's decision, post hoc like K2, no arm
+  result seen; NOT registered yet): `E7Spec.gain_families` (fixed spec `("low_vol",)`, digest `baea3c8f…`; the lines
+  above that give `9b7c9201…` describe the spec before this) reads every candidate arm's gain twice, on the 516
+  pooled pairs and on the 258 whose baseline batch is low_vol, and BOTH must pass by the unchanged numbers (0.05,
+  p <= 0.05 / m; a conjunction, so the limit is not split). It closes the K2 open item for a2 / a3; c1 stays bound by
+  the pooled reading. `tools/measure_e7.py` `registered_call_problems` now also refuses a pinned setup file of
+  another spec digest or of a trial
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

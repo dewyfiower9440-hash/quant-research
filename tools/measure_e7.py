@@ -181,6 +181,11 @@ def registered_call_problems(root: Path, spec: E7Spec | None) -> list[str]:
         # file is already a problem above)
         if not pinned and spec is not None and file.is_file():
             raw = cast(dict[str, object], json.loads(file.read_bytes().decode("utf-8")))
+            # the pinned file must be THIS spec's registered fit: only `read_strengths` looked before task e7reg
+            if raw.get("spec_digest") != digest(spec):
+                out.append(f"{SETUP_NAME}: was fitted for another spec (its spec_digest is not this spec's)")
+            if raw.get("trial") is not False:
+                out.append(f"{SETUP_NAME}: is a trial's setup file (trial is not false)")
             out += [f"{SETUP_NAME}: {p}" for p in setup_fit_problems(spec, raw)]
     return out + harness_problems(root)
 
@@ -632,10 +637,14 @@ def render(v: E7Verdict) -> str:
                 f"  - 귀무 {kind}: 배치 {n.batches}, R0 거짓 후보 {n.candidates} "
                 f"(Wilson 상한 {n.wilson_upper:.4f}; <= 3), 최종 통과 {n.passes} (<= 1)"
             )
+        if any(g.families for g in r.gain.readings):
+            lines.append("  - 이득은 아래 두 읽기 모두가 기준을 채워야 한다(같은 기준, p 한계를 나누지 않음)")
         for g in r.gain.readings:
+            only = f", 기준 팔의 계열 {list(g.families)}인 짝만" if g.families else ""
             lines.append(
-                f"  - 이득 {list(g.conditions)}: 짝 {g.pairs}, C4 통과 팔 {g.arm_passes} / 기준({r.gain.baseline}) "
-                f"{g.base_passes} (팔만 {g.gained}, 기준만 {g.lost}), 이득 {g.gain:+.4f} (기준 >= 0.05), "
+                f"  - 이득 {list(g.conditions)}{only}: 짝 {g.pairs}, C4 통과 팔 {g.arm_passes} / "
+                f"기준({r.gain.baseline}) {g.base_passes} (팔만 {g.gained}, 기준만 {g.lost}), "
+                f"이득 {g.gain:+.4f} (기준 >= 0.05), "
                 f"McNemar 단측 p {g.p:.4g} (기준 <= {g.p_limit:.4g}): {_met(g.passed)}"
             )
     if s.defect is None:

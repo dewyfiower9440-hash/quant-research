@@ -421,6 +421,30 @@ def test_a_pinned_setup_outside_the_tolerances_stops_every_registered_run(
     assert not [p for p in MAIN.__globals__["registered_call_problems"](root, SPEC) if "mean z" in p]
 
 
+def test_a_pinned_setup_of_another_spec_or_of_a_trial_stops_every_registered_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Task e7reg: only `read_strengths` (the weak signal runs) looked at the file's spec digest and trial flag, so
+    a pinned file fitted for another spec, or a trial's, would have let the null and z 4 runs go."""
+    _patch(monkeypatch)
+    assert MAIN([*SETUP, "--trial", "--small", "--root", str(root)]) == 0
+    body = cast(dict[str, Any], json.loads((root / "run" / TRIAL_DIR / "setup.json").read_bytes().decode("utf-8")))
+    pinned = root / "run" / MAIN.__globals__["SETUP_NAME"]
+    _register(monkeypatch)
+    problems = MAIN.__globals__["registered_call_problems"]
+
+    def pin(**changes: object) -> list[str]:
+        pinned.write_bytes(json.dumps(body | changes).encode("utf-8"))
+        return [p for p in problems(root, SPEC) if MAIN.__globals__["SETUP_NAME"] in p]
+
+    assert pin(trial=False) == []
+    assert any("trial" in p for p in pin())  # the trial's own file
+    assert any("another spec" in p for p in pin(trial=False, spec_digest="0" * 64))
+    capsys.readouterr()
+    assert MAIN(["null", "--kind", "neutral", "--root", str(root)]) == 3
+    assert "another spec" in capsys.readouterr().out
+
+
 # ---- trial runs
 
 
@@ -548,12 +572,12 @@ def _prov(digest: str, reg: str) -> dict[str, object]:
     return {"code_sha": "c" * 40, "settings_digest": digest, "registration_sha256": reg, "trial": False}
 
 
-def _arm_rows(c1_wins: bool, reg: str = REG) -> dict[str, list[dict[str, object]]]:
+def _arm_rows(c1_wins: bool, reg: str = REG, spec: E7Spec = SPEC) -> dict[str, list[dict[str, object]]]:
     """The whole arm-stage key set as the tool's state files, written under the registration `reg`; c1 passes every
     weak pair when `c1_wins`."""
-    d = e7.digest(SPEC)
+    d = e7.digest(spec)
     files: dict[str, list[dict[str, object]]] = {}
-    for key in sorted(e7.registered_keys(SPEC)):
+    for key in sorted(e7.registered_keys(spec)):
         parts = key.split("|")
         name = f"signal-{parts[1]}" if parts[0] == "signal" else f"null-{parts[1]}"
         arm: dict[str, object] = {"cause": "sparse", "r0": False}
@@ -627,6 +651,24 @@ def test_the_report_refuses_without_the_registration_or_with_rows_of_another(
     assert MAIN(["--report", "--root", str(root)]) == 3
     assert "registration_sha256" in capsys.readouterr().out
     assert not (sd / "report.md").exists()
+
+
+def test_the_report_prints_both_readings_of_a_gain(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Task e7reg: with `gain_families` the second reading (here the odd pair of each condition) is printed too."""
+    twice = replace(SPEC, gain_families=("low_vol",))
+    _patch(monkeypatch, spec=twice)
+    _register(monkeypatch)
+    sd = root / "run" / "e7-realistic"
+    _write(sd, _arm_rows(c1_wins=True, spec=twice))
+    assert MAIN(["--report", "--root", str(root)]) == 0
+    text = (sd / "report.md").read_bytes().decode("utf-8")
+    assert "- 이득 ['weak-c0', 'weak-c0.5']: 짝 6, C4 통과 팔 6 / 기준(baseline) 0" in text
+    assert "- 이득 ['weak-c0', 'weak-c0.5'], 기준 팔의 계열 ['low_vol']인 짝만: 짝 2, C4 통과 팔 2 / " in text
+    # two pairs cannot reach the p limit (McNemar 2 / 0: p 0.25), so the second reading keeps c1 out
+    assert "두 읽기 모두" in text and "- 팔 c1: 채택 후보 예" not in text
+    capsys.readouterr()
 
 
 def test_the_registered_report_needs_the_whole_design_and_names_every_count(
