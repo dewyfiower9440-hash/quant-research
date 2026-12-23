@@ -253,10 +253,13 @@ Stack: Python (uv)
   `e7_realistic.setup_fit_problems`; the setup writes `problems` and exits 3 with any (a fit that cannot be made
   writes nothing), and `read_strengths` recomputes them. The tolerances are not widened after a trial; no automatic
   change of the plant mix. The second trial setup (`docs/measurements/2026-12-23-e7-timing-trial-2.md`, commit
-  `c2857dc`) could not make the fit and wrote nothing (exit 3): funding_tilt stays at 1.56 x its target with its own
-  strength near 0 (the tool's reading: the other plants pay its oracle; strength 0 and other mixes of strengths were
-  not measured, so "no solution exists" is an inference), the other three met theirs; this spec is not to be registered
-  either, the plant mix is the next decision (own plan)
+  `c2857dc`) could not make the fit and wrote nothing (exit 3): in the correlation 0.5 condition (weak-c0.5; the
+  record first said correlation 0, a wrong inference corrected by e7diag) funding_tilt stays at 1.56 x its target with
+  its own strength near 0, the other three met theirs; weak-c0 converges in 5 steps. Diagnosis
+  (`docs/measurements/2026-12-23-e7-fit-diagnosis.md`): at correlation 0.5 an oracle holds the MIXED tilt, so the
+  momentum the slow reversion forces to 3 to 4 x its solo strength pays the other oracles. The setup's failure
+  message names its condition since e7diag. This spec is not to be registered either, the plant mix is the next
+  decision (own plan)
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

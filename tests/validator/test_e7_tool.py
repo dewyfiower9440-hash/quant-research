@@ -21,6 +21,7 @@ from quant_research.search.multiplicity import expected_max_sr
 from quant_research.validator import e7_realistic as e7
 from quant_research.validator.e2_effective_n import m_rho_bar
 from quant_research.validator.e7_realistic import ArmPlan, E7Spec, PlantTarget
+from quant_research.validator.null_pipeline import PlantFitError, SyntheticSpec
 from quant_research.validator.paired_harness import SMALL_HOLDOUT, SMALL_SHAPES, ArmSpec, Inputs, seed_of
 
 REPO = Path(__file__).resolve().parents[2]
@@ -349,6 +350,36 @@ def test_the_setup_s_step_cap_is_the_spec_s_and_the_failure_prints_the_path(
         assert "did not converge in 2 steps" in out and "step 0:" in out and "step 2:" in out and "step 3:" not in out
     else:
         assert "cannot reach" in out and "step 0:" in out
+
+
+def test_a_failed_fit_names_its_condition(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second trial setup (2026-12-23) failed in the SECOND condition and its message did not say so: it was
+    read as the first one's."""
+    each = replace(SPEC, fit="each", fit_tolerance=1.0e-9, fit_steps=2)
+    first, second = each.weak_conditions()
+    _patch(monkeypatch, spec=each)
+    argv = ["setup", "--draws", "2", "--iters", "12", "--zero-draws", "2", "--trial", "--small", "--root", str(root)]
+    assert MAIN(argv) == 3
+    out = capsys.readouterr().out
+    assert f"setup failed, nothing written: condition {first} (plant_corr {each.corr_levels[0]:g}): " in out
+    assert second not in out
+
+    real = MAIN.__globals__["calibrate_plants_each"]
+
+    def second_fails(spec: SyntheticSpec, *a: Any, **k: Any) -> Any:
+        if spec.plant_corr > 0:
+            raise PlantFitError("the fit of each plant did not converge in 1 steps", [])
+        return real(spec, *a, **(k | {"tolerance": 0.2, "iters": 80}))
+
+    monkeypatch.setitem(MAIN.__globals__, "calibrate_plants_each", second_fails)
+    argv = ["setup", "--draws", "24", "--iters", "12", "--zero-draws", "2", "--trial", "--small", "--root", str(root)]
+    assert MAIN(argv) == 3
+    out = capsys.readouterr().out
+    assert f"setup failed, nothing written: condition {second} (plant_corr {each.corr_levels[1]:g}): " in out
+    assert f"condition {first} (" not in out
+    assert not (root / "run" / TRIAL_DIR / "setup.json").exists()
 
 
 def test_a_setup_error_that_is_not_a_failed_fit_is_not_reported_as_one(

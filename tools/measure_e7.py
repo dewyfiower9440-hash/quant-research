@@ -243,16 +243,22 @@ def fit_setup(
         fit_seed = seed_of(base_seed, "scale", cond)
         fitted: dict[str, object]
         if spec.fit == "each":
-            each = calibrate_plants_each(
-                bare,
-                targets,
-                closes,
-                draws=draws,
-                seed=fit_seed,
-                iters=spec.fit_steps,
-                tolerance=spec.fit_tolerance,
-                timeframe_ns=DAY_NS,
-            )
+            try:
+                each = calibrate_plants_each(
+                    bare,
+                    targets,
+                    closes,
+                    draws=draws,
+                    seed=fit_seed,
+                    iters=spec.fit_steps,
+                    tolerance=spec.fit_tolerance,
+                    timeframe_ns=DAY_NS,
+                )
+            except PlantFitError as e:
+                # which condition failed: the second trial setup (2026-12-23) failed in the second one, and its
+                # message, which did not say so, was read as the first one's
+                e.add_note(f"condition {cond} (plant_corr {level:g})")
+                raise
             strengths = dict(each.strengths)
             fitted = {
                 "iterations": each.iterations,
@@ -830,7 +836,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         # a fit that cannot be made: nothing is written; the reason and its path are the result
         except PlantFitError as e:
-            print(f"setup failed, nothing written: {e}", flush=True)
+            where = "".join(f"{note}: " for note in cast(list[str], getattr(e, "__notes__", [])))
+            print(f"setup failed, nothing written: {where}{e}", flush=True)
             return EXIT_REFUSED
         body: dict[str, object] = {"spec_digest": digest(spec), "trial": a.trial, "seed": base_seed, **fitted}
         problems = setup_fit_problems(spec, body)
