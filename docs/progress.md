@@ -1564,3 +1564,4 @@
 - 결과(`docs/measurements/2026-12-23-e7-unmixed-oracle.md`, 평균 z / 목표 z): 상관 0.5에서 섞이지 않은 funding_tilt는 K1 0.80, K2 0.67; K2의 xs_momentum 0.67, cross 0.97; K1의 cross 1.06, slow_reversion 0.94. K1에서 심지 않은 xs_momentum의 오라클은 -2.21(상관 0) / -2.03(상관 0.5)이고 묶음 "mf"의 기준은 -1.24 / -1.27이다. K2에서 심지 않은 slow_reversion은 -0.03 / 0.01이다.
 - 구성은 고르지 않았다(사용자 결정, 다음 계획).
 - 재검산(`result-verifier`): 숫자 불일치 0. 리뷰(`code-reviewer`): 방법과 측정에 결함 없음, "fix first" 문구 넷(구성 탐침 후속 줄의 "보다 나쁘다"에 추론 표시, 구성 탐침 5절의 틀린 인용, 묶음의 가중은 `equal`, K3를 뺀 이유에 a3 미확인). 모두 반영.
+- 커밋 `7cdef48`(CI run 51295352014), 재리뷰 "ok to commit". 계획을 닫는다. 다음: 구성의 결정(새 계획). K2를 권했다(K1은 A2 묶음의 momentum 재료가 음의 신호를 읽을 수 있다: 추론).
