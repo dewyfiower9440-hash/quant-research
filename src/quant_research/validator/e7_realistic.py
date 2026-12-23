@@ -437,16 +437,19 @@ _FUNNEL = ("funnel", "residual", "calibrated")  # the rule in force: E1 = no (no
 # The spec fixed by task e7spec (2026-12-22, "ADR-085 보강: E7 사양 고정"), chosen after the c3, E1, E3 and E2
 # results and before any E7 run. NOT REGISTERED yet: the tool's REGISTRATION_SHA256 / SETUP_SHA256 are empty, so only
 # trials run. Changing anything here changes the digest (a new timing trial; after a registered setup, a new fit).
-#   plants  four shapes of ONE size (annual SR 0.75): slow_reversion and cross are what the baseline's two families
-#           read, xs_momentum and funding_tilt what the bundle reads; one size leaves no allocation to pick. Per
-#           batch the arms do NOT read the same number of plants: a baseline batch reads one (one family), the
-#           bundle two, the ridge cell (every feature) can read all four, so a gain includes that difference
+#   plants  three shapes of ONE size (annual SR 0.75), the mix K2 of task e7k2 (2026-12-23, "ADR-085 보강: E7 신호
+#           구성 K2"; chosen AFTER E7's oracle fit records, no arm result seen): cross is what the baseline's low_vol
+#           family reads, xs_momentum and funding_tilt what the bundle reads; one size leaves no allocation to pick.
+#           The first mix also planted slow_reversion: the four could not be fitted at correlation 0.5, and the slow
+#           reversion pushes the momentum oracle far below zero. Per batch the arms do NOT read the same number of
+#           plants: a low_vol batch of the baseline reads one, a mean_reversion batch NONE in the weak conditions
+#           (the z 4 control still plants slow_reversion and cross), the bundle two, the ridge cell (every feature)
+#           can read all three, so a gain includes that difference; how it is read is decided at registration
 #   arms    baseline, C1 with its leakage-defect arm, A2 (the bundle above), A3 (one ridge alpha, every feature:
 #           nothing is chosen in selection, nothing joins N)
 #   seeds   one per market group, 81..85 (ADR-085 decision 4)
 SPEC: E7Spec | None = E7Spec(
     plants=(
-        PlantTarget("slow_reversion", 0.75),
         PlantTarget("cross", 0.75),
         PlantTarget("xs_momentum", 0.75),
         PlantTarget("funding_tilt", 0.75),

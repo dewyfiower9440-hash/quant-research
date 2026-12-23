@@ -269,7 +269,15 @@ Stack: Python (uv)
   `docs/measurements/2026-12-23-e7-unmixed-oracle.md`, K1 and K2 only, no pass criterion): at correlation 0.5 the
   oracle holding the UNMIXED funding ranks makes 0.80 (K1) / 0.67 (K2) x the target, K2's xs_momentum 0.67; in K1 the
   unplanted xs_momentum oracle is at -2.2 / -2.0 x the target in both conditions (the "mf" bundle's reference is
-  negative there), in K2 the unplanted slow_reversion is at 0. Nothing chosen
+  negative there), in K2 the unplanted slow_reversion is at 0
+- E7 plant mix K2 (e7k2, 2026-12-23, "ADR-085 보강: E7 신호 구성 K2"; a post-hoc choice made after E7's oracle fit
+  records, no arm result seen; NOT registered): `e7_realistic.SPEC` digest `9b7c9201…` = three plants of annual SR
+  0.75 (cross, xs_momentum, funding_tilt; slow_reversion dropped), everything else as e7spec / e7fit fixed it (arms,
+  bundle, seeds, tolerances, 12,750 keys; the z 4 control still plants slow_reversion and cross). The lines above
+  that give `c1ff5404…` and four plants describe the spec before this. Its price: in the weak conditions the
+  mean_reversion batches of baseline / c1 / c1_defect read no plant, so a gain of a2 / a3 over the baseline includes
+  that difference, and c1's gain can only come from the low_vol half of the 516 pooled pairs (the same 0.05 is
+  that much stricter; inference, no arm run); how both gains are read is an open item the registration plan must decide
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

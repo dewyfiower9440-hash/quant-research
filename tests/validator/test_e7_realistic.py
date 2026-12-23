@@ -105,7 +105,7 @@ def test_a_missing_spec_is_a_registration_problem_and_the_example_spec_is_whole(
 # ---- the fixed spec (task e7spec, 2026-12-22: fixed before the timing trial, not yet registered)
 
 T5_R1 = Path(__file__).resolve().parents[2] / "docs" / "precheck-lists" / "2026-12-08-t5-r1.json"
-SPEC_DIGEST = "c1ff540416673ff40748fd5411b4432b3979053aa9c518a349939cb7e1deb5c3"
+SPEC_DIGEST = "9b7c92014b8f4e8e1f346ffca26b19d00c7dee9414f6e7a0ab06e3eecf3ec642"
 
 
 def _fixed() -> E7Spec:
@@ -119,10 +119,11 @@ def test_the_fixed_spec_is_whole_and_its_digest_is_pinned() -> None:
     assert e7.digest(spec) == SPEC_DIGEST
 
 
-def test_the_fixed_spec_plants_four_signals_of_one_size() -> None:
+def test_the_fixed_spec_plants_three_signals_of_one_size() -> None:
+    """Task e7k2: the mix K2. No slow_reversion (with it the four did not fit at correlation 0.5, and without
+    xs_momentum the unplanted momentum oracle sat at -2 x the target)."""
     spec = _fixed()
     assert [(p.shape, p.annual_sr) for p in spec.plants] == [
-        ("slow_reversion", 0.75),
         ("cross", 0.75),
         ("xs_momentum", 0.75),
         ("funding_tilt", 0.75),
@@ -782,6 +783,14 @@ FIRST_CHECK = {
     "weak-c0": {"cross": 1.84, "funding_tilt": 4.05, "slow_reversion": 5.02, "xs_momentum": -6.40},
     "weak-c0.5": {"cross": 1.31, "funding_tilt": 2.40, "slow_reversion": 2.15, "xs_momentum": -1.48},
 }
+FIRST_PLANTS = ("slow_reversion", "cross", "xs_momentum", "funding_tilt")
+
+
+def _first_spec() -> E7Spec:
+    """The fixed spec with the four plants it had at the first trial setup (the mix before task e7k2)."""
+    return replace(_fixed(), plants=tuple(PlantTarget(s, 0.75) for s in FIRST_PLANTS))
+
+
 FIRST_ZERO = {
     "cross": (-0.0028, 0.0158),
     "funding_tilt": (-0.0059, 0.0156),
@@ -830,7 +839,7 @@ def test_a_spec_refuses_a_fit_it_cannot_hold_a_setup_to(bad: dict[str, Any]) -> 
 def test_the_first_trial_setup_is_outside_the_tolerance_for_every_plant() -> None:
     """The setup of 2026-12-22 would have been refused: every plant, in both conditions, is further than 0.25 from
     its target (the momentum oracle loses), while the strength-0 check holds."""
-    problems = e7.setup_fit_problems(_fixed(), _setup(FIRST_CHECK, FIRST_ZERO))
+    problems = e7.setup_fit_problems(_first_spec(), _setup(FIRST_CHECK, FIRST_ZERO))
     assert len(problems) == 8
     for cond in ("weak-c0", "weak-c0.5"):
         for shape in ("cross", "funding_tilt", "slow_reversion", "xs_momentum"):
@@ -840,7 +849,7 @@ def test_the_first_trial_setup_is_outside_the_tolerance_for_every_plant() -> Non
 
 
 def test_a_setup_inside_the_tolerances_has_no_problem_and_the_edges_are_inside() -> None:
-    spec = _fixed()
+    spec = _first_spec()
     good = {c: dict.fromkeys(FIRST_CHECK[c], TARGET_Z) for c in FIRST_CHECK}
     assert e7.setup_fit_problems(spec, _setup(good, FIRST_ZERO)) == []
     edge = {c: dict(good[c]) for c in good}
@@ -852,7 +861,7 @@ def test_a_setup_inside_the_tolerances_has_no_problem_and_the_edges_are_inside()
 
 
 def test_a_setup_is_held_to_the_strength_zero_check_and_to_being_whole() -> None:
-    spec = _fixed()
+    spec = _first_spec()
     good = {c: dict.fromkeys(FIRST_CHECK[c], TARGET_Z) for c in FIRST_CHECK}
     limit = 0.15 * TARGET_Z
     inside = FIRST_ZERO | {"cross": (limit - 2.576 * 0.016, 0.016)}
