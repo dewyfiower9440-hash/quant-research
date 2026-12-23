@@ -11,9 +11,10 @@ the per-arm null gates, the gain over the baseline, C1's leakage-defect arm, the
     uv run python tools/measure_e7.py combined --round N --arms a2,a3,c1
     (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..90, never judged)
 
-SPEC FIXED, NOT REGISTERED (task e7spec, 2026-12-22): `e7_realistic.SPEC` and `HARNESS_SETUP_SHA256` (the harness
-v2.1 setup it reads) are set, so a trial and the registered `setup` can run; `REGISTRATION_SHA256` and `SETUP_SHA256`
-(E7's own setup file) are empty, so every other non-trial call exits 3.
+REGISTERED (task e7reg, 2026-12-24, `docs/measurements/2026-12-24-e7-registration.md`): `REGISTRATION_SHA256` (that
+document), `SETUP_SHA256` (E7's own setup file, fitted once on the spec's seeds) and `HARNESS_SETUP_SHA256` (the
+harness v2.1 setup it reads) are set. A non-trial call runs only in the fixed work tree at the registration commit
+(`/home/csh/dev/auto/code-e7`), as csh, with `--root /home/csh/dev/qr-data`.
 
 setup: fits the plant strengths (`null_pipeline.calibrate_plant` alone, then per weak condition the spec's `fit`:
 `calibrate_plants_each`, every plant to its own target, or `calibrate_plants_scale`), and records `plant_zero` and
@@ -22,7 +23,7 @@ tolerances); with any, the setup exits 3 and no run reads the file. A fit that c
 exits 3. The file is E7's OWN setup file `run/e7-realistic.setup.json`
 (trials: `run/e7-realistic-trial/setup.json`); it never overwrites one and never writes the harness setup
 `run/funnel-power-m4v21.setup.json`, which every call only reads. A registered setup needs the spec and the pinned
-harness setup (it is what SETUP_SHA256 later pins).
+harness setup (its result is what SETUP_SHA256 pins).
 
 signal / null: one market at a time (`e7_realistic.FAMILY_RULE`), every arm of the spec on it, one JSON line per
 key. combined --round n: the configuration the rule gives (`e7_realistic.expected_round`; any other is refused),
@@ -146,9 +147,9 @@ from quant_research.validator.paired_harness import (
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path("C:/dev/qr-data")
 # sha256 of E7's registration document, of E7's own setup file (the fitted plant strengths) and of the harness v2.1
-# setup it reads (start N, z4 strengths, volumes). Empty = not registered yet: every non-trial call exits 3
-REGISTRATION_SHA256 = ""
-SETUP_SHA256 = ""
+# setup it reads (start N, z4 strengths, volumes). Registered 2026-12-24 (task e7reg); empty = a non-trial call exits 3
+REGISTRATION_SHA256 = "516c3a28fd1941d39158121d38ae17a5867d8695b4f73e9537b9b8baf3401199"
+SETUP_SHA256 = "e3795d678ad11d7d304ee438743b6c4943c935d5e0ec78c7d4230c97499f01cd"
 HARNESS_SETUP_SHA256 = "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"  # as E1 / E3 / E2 pin it
 TRIAL_LIMIT = 20  # ADR-085 decision 3: the trial after the spec is fixed is one run of 20 batches (its timing)
 COMBINED_PARTS: tuple[str, ...] = (Z4, *NULLS)
@@ -808,7 +809,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if a.report:
         return report(a.root, spec)
     if a.what == "setup" and not a.trial:
-        if problems := harness_problems(a.root):  # the setup is what SETUP_SHA256 later pins
+        if problems := harness_problems(a.root):  # the setup is what SETUP_SHA256 pins
             print("refused: " + "; ".join(problems), flush=True)
             return EXIT_REFUSED
     elif not a.trial and (problems := registered_call_problems(a.root, spec)):

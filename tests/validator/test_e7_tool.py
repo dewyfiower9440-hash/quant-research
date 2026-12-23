@@ -4,6 +4,7 @@ synthetic inputs under an empty temporary data root, never on the real one."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import runpy
@@ -94,6 +95,21 @@ def _patch(mp: pytest.MonkeyPatch, *, spec: E7Spec | None = SPEC) -> None:
     mp.setitem(MAIN.__globals__, "SPEC", spec)
 
 
+def _unregister(mp: pytest.MonkeyPatch) -> None:
+    """The state before the registration commit (task e7reg, 2026-12-24): both registration constants empty."""
+    mp.setitem(MAIN.__globals__, "REGISTRATION_SHA256", "")
+    mp.setitem(MAIN.__globals__, "SETUP_SHA256", "")
+
+
+def test_e7_is_registered_by_its_document_and_its_own_setup_file() -> None:
+    """Task e7reg: the registration commit names the document and pins its sha256 and the fitted setup file's."""
+    doc = e7.REGISTRATION_DOC
+    assert doc == "docs/measurements/2026-12-24-e7-registration.md"
+    assert hashlib.sha256((REPO / doc).read_bytes()).hexdigest() == MAIN.__globals__["REGISTRATION_SHA256"]
+    assert MAIN.__globals__["SETUP_SHA256"] == "e3795d678ad11d7d304ee438743b6c4943c935d5e0ec78c7d4230c97499f01cd"
+    assert e7.SPEC is not None and e7.digest(e7.SPEC).startswith("baea3c8f")
+
+
 def _register(mp: pytest.MonkeyPatch) -> None:
     """Every registration constant set and every start check passing (as after a registration commit)."""
     mp.setitem(MAIN.__globals__, "start_problems", _no_problems)
@@ -145,7 +161,7 @@ def test_an_unregistered_e7_run_is_refused(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch(monkeypatch, spec=None)
-    assert MAIN.__globals__["REGISTRATION_SHA256"] == "" and MAIN.__globals__["SETUP_SHA256"] == ""
+    _unregister(monkeypatch)
     # the spec commit (task e7spec) pins the harness setup E1 / E3 / E2 read; the registration constants stay empty
     assert (
         MAIN.__globals__["HARNESS_SETUP_SHA256"] == "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
@@ -170,6 +186,7 @@ def test_a_set_spec_alone_does_not_register_e7(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch(monkeypatch)
+    _unregister(monkeypatch)
     for argv in (["--check-only"], ["signal", "--condition", "z4"], ["null", "--kind", "bootstrap"]):
         assert MAIN([*argv, "--root", str(root)]) == 3
     assert "not registered yet" in capsys.readouterr().out
@@ -235,7 +252,7 @@ def test_help_names_the_calls(capsys: pytest.CaptureFixture[str]) -> None:
         MAIN(["--help"])
     assert stop.value.code == 0
     out = capsys.readouterr().out
-    assert "NOT REGISTERED" in out and "combined" in out and "--report" in out and "setup" in out
+    assert "REGISTERED (task e7reg" in out and "combined" in out and "--report" in out and "setup" in out
 
 
 def test_a_trial_without_a_limit_runs_the_20_batches_of_adr_085(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -455,7 +472,8 @@ def test_one_weak_signal_market_runs_every_arm(trial: Path) -> None:
     seed = seed_of(9, "signal", "weak-c0.5", 0)
     for r in rows:
         assert r["seed"] == seed and r["trial"] is True and r["family"] == "mean_reversion"
-        assert r["settings_digest"] == e7.digest(SPEC) and r["registration_sha256"] == ""
+        assert r["settings_digest"] == e7.digest(SPEC)
+        assert r["registration_sha256"] == MAIN.__globals__["REGISTRATION_SHA256"]  # the tool's constant, also a trial
         assert r["plant_corr"] == 0.5 and set(r["plants"]) == {"xs_momentum", "cross"}
         arm = r[e7.ARM_KEY]
         assert {"cause", "r0", "pooled_sr"} <= set(arm)
@@ -643,7 +661,7 @@ def test_the_report_refuses_without_the_registration_or_with_rows_of_another(
     _patch(monkeypatch)
     sd = root / "run" / "e7-realistic"
     _write(sd, _arm_rows(c1_wins=True))
-    assert MAIN.__globals__["REGISTRATION_SHA256"] == ""
+    _unregister(monkeypatch)
     assert MAIN(["--report", "--root", str(root)]) == 3
     assert "REGISTRATION_SHA256 is empty" in capsys.readouterr().out
     _register(monkeypatch)

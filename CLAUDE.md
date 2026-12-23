@@ -288,6 +288,14 @@ Stack: Python (uv)
   p <= 0.05 / m; a conjunction, so the limit is not split). It closes the K2 open item for a2 / a3; c1 stays bound by
   the pooled reading. `tools/measure_e7.py` `registered_call_problems` now also refuses a pinned setup file of
   another spec digest or of a trial
+- E7 registered (e7reg, 2026-12-24, `docs/measurements/2026-12-24-e7-registration.md`, fixed after c3 / E1 / E3 / E2
+  and E7's oracle fit records, no arm result seen): `tools/measure_e7.py` pins the document and E7's own setup file
+  `run/e7-realistic.setup.json` (`e3795d67…`, fitted once at commit `f373ac4` on the spec's seeds, inside the
+  tolerances; its strength-0 check has xs_momentum at -3 se, disclosed); runs only in the fixed tree
+  `/home/csh/dev/auto/code-e7` as csh with `--root /home/csh/dev/qr-data`, stdout to files nobody reads before
+  `--report`. Power from assumptions: c1 is adopted with probability 0.52 at a true low_vol gain of 0.10 (80 % at 0.12; a
+  screening-level reading), a2 / a3 0.88 to 0.95 at 0.075; the summed null gate passes with probability 0.02 per null (0.0004 in both) at a true rate of 0.0045 per arm, 0.31 in both at 0.002. The lines above that call E7 unregistered describe the state
+  before this
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

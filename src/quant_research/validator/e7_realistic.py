@@ -60,12 +60,12 @@ of the combined configuration the F1b selection (`combined_arm`: the gain baseli
 
 When the arm stage adopts nothing there is no combined run, and (d) is not measured in E7: the ability-floor path of
 ADR-084 (~2419) applies instead. The a2 / a3 gains compare a bundle / ridge batch INSTEAD of a rule-cell batch on the
-same markets (a substitution, not the v6 effect of adding cells to a campaign); an interpretation to be confirmed in
-the registration document.
+same markets (a substitution, not the v6 effect of adding cells to a campaign); the registration document names
+what such a gain cannot separate (its section 0).
 
-SPEC FIXED, NOT REGISTERED (task e7spec, 2026-12-22): `SPEC` holds the signal spec, the arms, the seeds and the
-harness bundle, so a trial can run; the tool's registration sha256 constants are still empty, so no registered call
-starts and nothing is judged."""
+REGISTERED (task e7reg, 2026-12-24; the spec was fixed by tasks e7spec / e7fit / e7k2 / e7reg): `SPEC` holds the
+signal spec, the arms, the seeds and the harness bundle; the tool pins the registration document `REGISTRATION_DOC`
+and E7's own setup file, and registered calls run only in the fixed work tree at the registration commit."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ PlantFit = Literal["each", "scale"]  # `null_pipeline.calibrate_plants_each` / `
 ZERO_QUANTILE = 2.576  # the two-sided 99 % normal quantile of the strength-0 check (as harness v2.1)
 
 ADR = "ADR-085 decision 3 (seeds: decision 4; run rules: ADR-083 common block)"
-REGISTRATION_DOC = "docs/measurements/e7-registration.md"  # a placeholder: the document is named at registration
+REGISTRATION_DOC = "docs/measurements/2026-12-24-e7-registration.md"  # outside the digest (`settings`)
 STATE_DIR = "e7-realistic"  # the arm measurements; the combined rounds: `combined_dir(n)`
 SETUP_NAME = "e7-realistic.setup.json"  # E7's own setup (fitted plant strengths); the harness setup is read only
 ARM_KEY = "arm"
@@ -452,8 +452,8 @@ HARNESS_BUNDLE = PrefixedBundle(
 _FUNNEL = ("funnel", "residual", "calibrated")  # the rule in force: E1 = no (no f1b arm), E2 undetermined (R0)
 
 # The spec fixed by task e7spec (2026-12-22, "ADR-085 보강: E7 사양 고정"), chosen after the c3, E1, E3 and E2
-# results and before any E7 run. NOT REGISTERED yet: the tool's REGISTRATION_SHA256 / SETUP_SHA256 are empty, so only
-# trials run. Changing anything here changes the digest (a new timing trial; after a registered setup, a new fit).
+# results and before any E7 run. REGISTERED 2026-12-24 (task e7reg, `REGISTRATION_DOC`): nothing here changes any
+# more. Changing anything would change the digest, and the pinned setup file and every row would be refused.
 #   plants  three shapes of ONE size (annual SR 0.75), the mix K2 of task e7k2 (2026-12-23, "ADR-085 보강: E7 신호
 #           구성 K2"; chosen AFTER E7's oracle fit records, no arm result seen): cross is what the baseline's low_vol
 #           family reads, xs_momentum and funding_tilt what the bundle reads; one size leaves no allocation to pick.
