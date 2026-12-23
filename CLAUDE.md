@@ -277,7 +277,10 @@ Stack: Python (uv)
   that give `c1ff5404…` and four plants describe the spec before this. Its price: in the weak conditions the
   mean_reversion batches of baseline / c1 / c1_defect read no plant, so a gain of a2 / a3 over the baseline includes
   that difference, and c1's gain can only come from the low_vol half of the 516 pooled pairs (the same 0.05 is
-  that much stricter; inference, no arm run); how both gains are read is an open item the registration plan must decide
+  that much stricter; inference, no arm run); how both gains are read is an open item the registration plan must decide.
+  The third trial setup (`docs/measurements/2026-12-23-e7-timing-trial-3.md`, commit `68a45b5`, seed 9) ended inside
+  the tolerances (exit 0, no `problems`; funding_tilt's check ratio 1.18 against the limit 1.25, so a registered seed
+  may still exceed it) and the timing trials put the arm stage at about 12 to 16 h (estimate)
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
