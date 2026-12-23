@@ -264,8 +264,12 @@ Stack: Python (uv)
   xs_momentum) fit in both conditions; K0 (the spec's mix), K4 (xs_short_reversal in place of slow_reversion, so also
   without that pair) and R (the spec's mix at correlation 0.25) do not. In the three fits that converged at correlation
   0.5 funding_tilt's own strength is 0.03 to 0.09 x its solo value (in a mixed market the funding ranks also enter
-  through the other tilts' common part, so this is not "no funding signal"; what the unmixed ranks earn there is not
-  measured), and its check ratio is 1.17 to 1.19 everywhere (limit 1.25). Nothing chosen
+  through the other tilts' common part, so this is not "no funding signal"),
+  and its check ratio is 1.17 to 1.19 everywhere (limit 1.25). The unmixed oracles (e7unmixed,
+  `docs/measurements/2026-12-23-e7-unmixed-oracle.md`, K1 and K2 only, no pass criterion): at correlation 0.5 the
+  oracle holding the UNMIXED funding ranks makes 0.80 (K1) / 0.67 (K2) x the target, K2's xs_momentum 0.67; in K1 the
+  unplanted xs_momentum oracle is at -2.2 / -2.0 x the target in both conditions (the "mf" bundle's reference is
+  negative there), in K2 the unplanted slow_reversion is at 0. Nothing chosen
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
