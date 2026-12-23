@@ -259,7 +259,13 @@ Stack: Python (uv)
   (`docs/measurements/2026-12-23-e7-fit-diagnosis.md`): at correlation 0.5 an oracle holds the MIXED tilt, so the
   momentum the slow reversion forces to 3 to 4 x its solo strength pays the other oracles. The setup's failure
   message names its condition since e7diag. This spec is not to be registered either, the plant mix is the next
-  decision (own plan)
+  decision (own plan). The mix probe (e7mix, `docs/measurements/2026-12-23-e7-mix-probe.md`, oracle fits only, criterion
+  fixed before it ran): K1 (without xs_momentum), K2 (without slow_reversion) and K3 (premium_tilt in place of
+  xs_momentum) fit in both conditions; K0 (the spec's mix), K4 (xs_short_reversal in place of slow_reversion, so also
+  without that pair) and R (the spec's mix at correlation 0.25) do not. In the three fits that converged at correlation
+  0.5 funding_tilt's own strength is 0.03 to 0.09 x its solo value (in a mixed market the funding ranks also enter
+  through the other tilts' common part, so this is not "no funding signal"; what the unmixed ranks earn there is not
+  measured), and its check ratio is 1.17 to 1.19 everywhere (limit 1.25). Nothing chosen
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
