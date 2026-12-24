@@ -22,7 +22,8 @@ Judgments (only z4 decides; z6 is reported):
   "testable source" only when (a), (b), (c) and both nulls' gates hold.
 
 The arm (the adopted funnel rule) is fixed after E1 / E2 (ADR-083): `Source5Spec`, stage-1 rule "r0" or E2's
-"m_rho" with its rho_bar. NOT REGISTERED: `SPEC` is None, so no call starts and nothing is judged."""
+"m_rho" with its rho_bar. `SPEC` is fixed (task s5spec: the rule in force, R0); the measurement is NOT REGISTERED yet:
+the tool's registration constants are empty, so only trials run and nothing is judged."""
 
 from __future__ import annotations
 
@@ -100,8 +101,11 @@ class Source5Spec:
             raise ValueError(problem)
 
 
-# the registered spec: None until the registration commit sets it (with the tool's sha256 constants)
-SPEC: Source5Spec | None = None
+# the spec (task s5spec, 2026-12-25; "ADR-084 보강: ⑤ 사양 고정"): the rule in force. E1 (no), E2 (undetermined) and
+# E7 (no arm adopted) left nothing else to choose: funnel + residual selection + calibrated cost, stage 1 R0, raw N.
+# The arm's name is NOT in the digest (`ArmSpec.settings()` leaves it out; it is a row label): the digest follows the
+# arm's values, the stage-1 rule and the design constants. None would mean "no spec": no call starts
+SPEC: Source5Spec | None = Source5Spec(ArmSpec("current", "funnel", "residual", "calibrated"))
 
 
 def registration_problems(spec: Source5Spec | None) -> list[str]:

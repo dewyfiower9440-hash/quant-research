@@ -10,9 +10,9 @@ markets and the arm of `validator/paired_harness.py`, with the market-level supp
     uv run python tools/measure_source5.py --report
     (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..90, never judged)
 
-NOT REGISTERED: `source5_recovery.SPEC` is None (every call exits 3, trials too) and `REGISTRATION_SHA256`,
-`SETUP_SHA256` (the measurement's own setup file) and `HARNESS_SETUP_SHA256` (the harness v2.1 setup it reads) are
-None, so every non-trial call exits 3.
+NOT REGISTERED: `source5_recovery.SPEC` is fixed (task s5spec, 2026-12-25) and `HARNESS_SETUP_SHA256` (the harness
+v2.1 setup it reads) is pinned, but `REGISTRATION_SHA256` and `SETUP_SHA256` (the measurement's own setup file) are
+None, so every non-trial call but `setup` exits 3. Trials (seed 9) run.
 
 setup: fits the stable_beta strength of z4 and of z6 (`null_pipeline.calibrate_plant`: the oracle's gross z over the
 holdout days, as the harness z of the single alphas) and records `plant_zero`, into the measurement's OWN setup file
@@ -117,7 +117,9 @@ DATA_ROOT = Path("C:/dev/qr-data")
 # v2.1 setup it reads (start N, volumes). None = not registered yet: every non-trial call exits 3
 REGISTRATION_SHA256: str | None = None
 SETUP_SHA256: str | None = None
-HARNESS_SETUP_SHA256: str | None = None
+HARNESS_SETUP_SHA256: str | None = (
+    "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"  # as E1 / E3 / E2 / E7 pin it
+)
 TRIAL_LIMIT = 20  # the trial: one run of 20 rows on seed 9 (its timing), as E7's
 JUDGED_ON = ("r0",)
 

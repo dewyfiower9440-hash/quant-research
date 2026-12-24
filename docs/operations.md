@@ -857,9 +857,10 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - **주간 복기.** `tools/brain_weekly_report.py`에 `--research-db <research.db>`를 주면 정보원 닫힘 절이 붙는다(읽기만, `mode=ro`, 같은 정보 차단). 없으면 사용률, 원인 대조, 시험 불완전 계열 목록만 낸다. 시험 불완전 계열 목록은 코드 상수라 후보가 있어도 나온다.
 
 ## 33. ⑤ 스테이블코인 정보원 측정 절차의 뼈대 (등록 전) (2026-12-19, ADR-084 구현 메모: 시장 수준 열 장치와 ⑤ 계열, task `powerplan` P4b-2)
-- **아직 등록되지 않았다.** `validator/source5_recovery.py`의 `SPEC`이 None이고, `tools/measure_source5.py`의 `REGISTRATION_SHA256`·`SETUP_SHA256`·`HARNESS_SETUP_SHA256`이 None이다.
-  - `SPEC`이 None인 동안은 시험을 포함해 모든 호출이 exit 3이다.
-  - 사용자가 `SPEC` 커밋을 승인하기 전에는 아래 어느 것도 `qr-data`에서 돌리지 않는다.
+- **아직 등록되지 않았다. 사양은 고정됐다(s5spec, 2026-12-25, "ADR-084 보강: ⑤ 사양 고정"):** `validator/source5_recovery.py`의 `SPEC` = 현행 규칙 한 팔(funnel / residual / calibrated, R0; digest `be83734c…`), `tools/measure_source5.py`의 `HARNESS_SETUP_SHA256` = `70a0df42…`. `REGISTRATION_SHA256`·`SETUP_SHA256`은 None이다.
+  - 그래서 아래 1은 끝났다. 시험(2, 3)은 돌 수 있고, 시험이 아닌 호출은 등록용 setup(4)을 빼고 exit 3이다.
+  - Linux에서는 모든 호출에 `--root /home/csh/dev/qr-data`를 주고 csh로 돌린다. 시험 값은 E7과 같이 `--draws 256 --iters 20 --zero-draws 4000`이다.
+  - 시험에서 읽는 것은 setup 파일의 `strengths`·`zero`·`fit`과 행의 `key`·`seconds`·`peak_mb`·`free_mb`뿐이다. 등록용 setup(4)은 등록 계획(`s5reg`)이 승인된 뒤에만 돌린다.
   - 측정 순서는 E1 → E3 → E2 → E7 → ⑤다. `SPEC`의 깔때기 팔과 1단 규칙은 E1(아니오)·E2(구분 불가)가 끝나 funnel과 r0만 남았다(ADR-083 보강 10; 후보 팔 A2·A3·C1은 E7 등록 때 정한다).
 - 순서(한 번에 하나, §31 E7과 같은 틀):
   1. `SPEC`을 채우는 커밋. 이 커밋은 `HARNESS_SETUP_SHA256`도 채운다(하네스 setup `run/funnel-power-m4v21.setup.json`의 sha, `paired_harness.SETUP_NAME`). 4의 등록용 setup이 이 상수를 요구하기 때문이다(`measure_source5.harness_problems`). `REGISTRATION_SHA256`·`SETUP_SHA256`은 비워 둔다. 시험은 이 상수들을 보지 않는다.

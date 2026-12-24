@@ -1,5 +1,6 @@
 """powerplan P4b-2 step 5: tools/measure_source5.py (the source-5 recovery measurement; ADR-084 decision 3). Not
-registered: every call is refused while `SPEC` is None, every non-trial call while the sha256 constants are empty.
+registered: every call is refused while `SPEC` is None (it is fixed since s5spec; the tests set it), every non-trial
+call while the sha256 constants are empty.
 The trials run on small synthetic inputs under an empty temporary data root, never on the real one."""
 
 from __future__ import annotations
@@ -120,7 +121,10 @@ def test_an_unregistered_run_is_refused(
 ) -> None:
     _patch(monkeypatch, root, spec=None)
     assert MAIN.__globals__["REGISTRATION_SHA256"] is None and MAIN.__globals__["SETUP_SHA256"] is None
-    assert s5.SPEC is None
+    # the harness setup E1 / E3 / E2 / E7 pin (task s5spec)
+    assert (
+        MAIN.__globals__["HARNESS_SETUP_SHA256"] == "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
+    )
     for argv in (
         ["--check-only"],
         SETUP,
@@ -140,6 +144,10 @@ def test_a_set_spec_alone_does_not_register_the_measurement(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch(monkeypatch, root)
+    # with the pinned constant: a registered setup still needs the harness setup file itself, and writes nothing
+    assert MAIN([*SETUP, "--root", str(root)]) == 3
+    assert "refused" in capsys.readouterr().out and list(root.iterdir()) == []
+    monkeypatch.setitem(MAIN.__globals__, "HARNESS_SETUP_SHA256", None)  # as before the spec commit pinned it
     for argv in (["--check-only"], ["signal", "--condition", "z4"], ["null", "--kind", "bootstrap"], ["--report"]):
         assert MAIN([*argv, "--root", str(root)]) == 3, argv
     out = capsys.readouterr().out

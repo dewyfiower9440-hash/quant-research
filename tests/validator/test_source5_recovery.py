@@ -29,10 +29,19 @@ from quant_research.validator.source5_recovery import Source5Spec
 ARM = ArmSpec("rule", "funnel", "residual", "calibrated")
 SPEC = Source5Spec(ARM)
 DIGEST = "d" * 64
+SPEC_DIGEST = (
+    "be83734c420d69449a6fa543a7bfaf0df226f15f6ea9e3e3217d1ed0d4820f62"  # the fixed spec's settings digest (task s5spec)
+)
 
 
 def test_the_design_is_adr_084_decision_3() -> None:
-    assert s5.SPEC is None  # not registered
+    # the spec (task s5spec, 2026-12-25): the rule in force, since E1 / E2 / E7 adopted nothing
+    assert s5.SPEC is not None
+    assert Source5Spec(ArmSpec("current", "funnel", "residual", "calibrated")) == s5.SPEC
+    assert s5.SPEC.stage1 == "r0" and s5.SPEC.rho_bar is None
+    assert s5.SPEC.arm.settings() == ARM.settings()  # the name is not what the arm runs by
+    assert s5.registration_problems(s5.SPEC) == []
+    assert s5.digest(s5.SPEC) == SPEC_DIGEST
     assert s5.SIGNAL_BATCHES == {"z4": 129, "z6": 64} and s5.Z_OF == {"z4": 4.0, "z6": 6.0}
     assert s5.NULL_BATCHES == 888 and s5.NULLS == ("neutral", "bootstrap")
     assert s5.SEEDS == {"signal": 79, "neutral": 79, "bootstrap": 80}

@@ -313,6 +313,12 @@ Stack: Python (uv)
   against 0.12, a margin of three passes (13 / 107 still meets it, 12 / 107 does not; only 9 of the 16 fall in oracle-pass batches: 9 / 107 = 0.084 on that other reading, not the rule). Met by the letter, not evidence that finding improved (0.12 was twice the
   then-current 0.06 and nothing was adopted). Still open of the v6 start conditions: floor (ii) (the stablecoin source
   must pass its measurement), the null requirement, the other floors' re-scoring, the pre-registration check
+- Source 5 spec fixed (s5spec, 2026-12-25, "ADR-084 보강: ⑤ 사양 고정"; NOT registered, nothing measured):
+  `source5_recovery.SPEC` = the rule in force as one arm (`ArmSpec("current", "funnel", "residual", "calibrated")`,
+  stage 1 R0, digest `be83734c…`; not a choice: E1 / E2 / E7 adopted nothing), `tools/measure_source5.py`
+  `HARNESS_SETUP_SHA256` = `70a0df42…`. The design numbers of ADR-084 decision 3 are untouched. Trials (seed 9) run;
+  every non-trial call but `setup` still exits 3. Always `--root /home/csh/dev/qr-data`, as csh. The line below
+  that says `SPEC = None` describes the state before this. Next: the registration plan (`s5reg`)
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
