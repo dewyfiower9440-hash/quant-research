@@ -305,7 +305,7 @@ Stack: Python (uv)
   fell before R0, and the baseline itself had 5 / 888 bootstrap false candidates. The run took 788 minutes as the csh
   user unit `qr-e7-measure` (script `/home/csh/dev/e7-measure.sh`, outside the repository). Next (ADR-084 addendum 2): the stablecoin
   source and cost-defect measurements (neither registered yet), then the v6 start-condition judgment (finding floor
-  (i) from the E rows; the failure path of ADR-084 decision 5 if unmet), then the pre-registration check and v6
+  (i) from the E rows; the failure path of ADR-084 decision 5 if unmet), then the pre-registration check (decision 6) and v6
   registration. v6 holds no A2 bundle (method A2 did not pass E7); the forward ledger is its own path
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
