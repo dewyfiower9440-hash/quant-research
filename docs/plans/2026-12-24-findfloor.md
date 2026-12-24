@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: findfloor
 ---
 
@@ -83,7 +83,7 @@ E3 팔 C의 행에서 찾는 눈 (i)의 비율을 정확 분수로 계산하고,
   사후 결정이라는 것, 바꾸지 않은 것, 다음)과 `:2294` 근처의 "(결정 5)" → 결정 6 오기 표시, `docs/progress.md`,
   `CLAUDE.md` 지도 줄.
 - [x] 5. 게이트 → `code-reviewer`(diff; 숫자와 ADR 문구 대조 포함) → 지적 수정 → 게이트 → 재리뷰 → 커밋 → push → CI.
-- [ ] 6. 사용자에게 보고한다. 계획을 닫는다(`status: done`, 마지막 편집) → 게이트 → 커밋 → push → CI.
+- [x] 6. 사용자에게 보고한다. 계획을 닫는다(`status: done`, 마지막 편집) → 게이트 → 커밋 → push → CI.
 
 재계수·리뷰 보고가 오면 승인이 끊기므로 그 뒤의 편집은 첫 줄 `task:findfloor`로 이어 간다.
 
