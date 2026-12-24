@@ -296,6 +296,17 @@ Stack: Python (uv)
   `--report`. Power from assumptions: c1 is adopted with probability 0.52 at a true low_vol gain of 0.10 (80 % at 0.12; a
   screening-level reading), a2 / a3 0.88 to 0.95 at 0.075; the summed null gate passes with probability 0.02 per null (0.0004 in both) at a true rate of 0.0045 per arm, 0.31 in both at 0.002. The lines above that call E7 unregistered describe the state
   before this
+- E7 verdict (2026-12-24, "ADR-085 보강: E7 판정", `docs/measurements/2026-12-24-e7-verdict.md`): **채택 없음**. Null
+  gate: c1 had 5 / 888 bootstrap R0 false candidates (limit 3) and the three arms' sum was 6 (cap 5), which fails a2
+  and a3 too; gain: over the 516 weak-signal pairs NO arm, the baseline included, had a final pass (no arm found the
+  planted signals at annual SR 0.75; screening-level for c1 only, by the registration's power statement; a2 / a3's
+  0 of 516 does not fit a gain of 0.075 or more, a post-hoc reading); defect arm 0 final passes; no combined round was run. C1, A2 and A3 do
+  not enter v6 by this measurement, nothing is re-measured. Post hoc, not a verdict: almost every weak-signal batch
+  fell before R0, and the baseline itself had 5 / 888 bootstrap false candidates. The run took 788 minutes as the csh
+  user unit `qr-e7-measure` (script `/home/csh/dev/e7-measure.sh`, outside the repository). Next (ADR-084 addendum 2): the stablecoin
+  source and cost-defect measurements (neither registered yet), then the v6 start-condition judgment (finding floor
+  (i) from the E rows; the failure path of ADR-084 decision 5 if unmet), then the pre-registration check and v6
+  registration. v6 holds no A2 bundle (method A2 did not pass E7); the forward ledger is its own path
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
