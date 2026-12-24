@@ -307,6 +307,12 @@ Stack: Python (uv)
   source and cost-defect measurements (neither registered yet), then the v6 start-condition judgment (finding floor
   (i) from the E rows; the failure path of ADR-084 decision 5 if unmet), then the pre-registration check (decision 6) and v6
   registration. v6 holds no A2 bundle (method A2 did not pass E7); the forward ledger is its own path
+- Finding floor (i) (findfloor, 2026-12-24, "ADR-084 보강: 찾는 눈 (i) 판정", `docs/measurements/2026-12-24-finding-floor.md`;
+  no new measurement, the judging rows chosen by the user AFTER the numbers were known): **충족**. On E3's arm C (the
+  rule in force, the only z4 rows that carry the same-bar oracle) recovery 16 / 258 over oracle 107 / 258 = 0.1495
+  against 0.12, a margin of three passes (13 / 107 still meets it, 12 / 107 does not; only 9 of the 16 fall in oracle-pass batches: 9 / 107 = 0.084 on that other reading, not the rule). Met by the letter, not evidence that finding improved (0.12 was twice the
+  then-current 0.06 and nothing was adopted). Still open of the v6 start conditions: floor (ii) (the stablecoin source
+  must pass its measurement), the null requirement, the other floors' re-scoring, the pre-registration check
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
