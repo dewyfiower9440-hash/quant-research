@@ -318,7 +318,11 @@ Stack: Python (uv)
   stage 1 R0, digest `be83734c…`; not a choice: E1 / E2 / E7 adopted nothing), `tools/measure_source5.py`
   `HARNESS_SETUP_SHA256` = `70a0df42…`. The design numbers of ADR-084 decision 3 are untouched. Trials (seed 9) run;
   every non-trial call but `setup` still exits 3. Always `--root /home/csh/dev/qr-data`, as csh. The line below
-  that says `SPEC = None` describes the state before this. Next: the registration plan (`s5reg`)
+  that says `SPEC = None` describes the state before this. The seed-9 trial
+  (`docs/measurements/2026-12-25-source5-timing-trial.md`): the setup fits (strength-0 99 % interval -0.027 to
+  +0.054, inside +-0.2), about 8 s a batch, so the 1,969 registered batches take about 4.4 h (estimate), peak
+  359 MB. A non-trial `setup` is guarded in code only by the harness setup file check: never call it without
+  `--trial` before the registration plan (`s5reg`) is approved
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`
