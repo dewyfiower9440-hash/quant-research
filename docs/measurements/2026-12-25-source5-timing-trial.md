@@ -48,7 +48,9 @@
   1,776 × 7.9초 ≈ 3.9시간, 합 **약 4.4시간**[추정]. bootstrap 귀무와 z6은 재지 않았다(같은 크기의 시장이라
   비슷할 것으로 본다, 미확인). 등록용 setup은 이 시험과 같은 값이면 약 8분이다.
 - 메모리: 프로세스 최대 359 MB, 여유 4.7 GB로 도구의 정지 기준(여유 3,000 MB 미만)과 거리가 있다.
-  `peak_mb`는 Linux의 RssAnon + VmSwap이다(CLAUDE.md Gotchas).
+  `peak_mb`는 Linux의 VmHWM(최대 RSS)이다(`paired_harness.peak_mb` → `memory_sample()["peak_working_set"]`).
+  CLAUDE.md Gotchas의 RssAnon + VmSwap은 `private` 키 얘기이고 이 값이 아니다. 정지 기준은 `free_mb`(MemAvailable)로
+  판단한다. [정정 2026-12-25: 처음에는 RssAnon + VmSwap이라고 잘못 적었다]
 
 ## 4. 귀결과 열린 항목
 

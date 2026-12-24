@@ -319,7 +319,8 @@ Stack: Python (uv)
   `HARNESS_SETUP_SHA256` = `70a0df42…`. The design numbers of ADR-084 decision 3 are untouched. Trials (seed 9) run;
   every non-trial call but `setup` still exits 3. Always `--root /home/csh/dev/qr-data`, as csh. The line below
   that says `SPEC = None` describes the state before this. The seed-9 trial
-  (`docs/measurements/2026-12-25-source5-timing-trial.md`): the setup fits (strength-0 99 % interval -0.027 to
+  (`docs/measurements/2026-12-25-source5-timing-trial.md`): the seed-9 setup fits (the registered setup
+  refits on seed 79 and the tool does not refuse a miss; strength-0 99 % interval -0.027 to
   +0.054, inside +-0.2), about 8 s a batch, so the 1,969 registered batches take about 4.4 h (estimate), peak
   359 MB. A non-trial `setup` is guarded in code only by the harness setup file check: never call it without
   `--trial` before the registration plan (`s5reg`) is approved
