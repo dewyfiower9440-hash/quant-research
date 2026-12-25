@@ -41,6 +41,7 @@ import numpy as np
 from quant_research.validator import null_pipeline as npl
 from quant_research.validator import paired_harness as ph
 from quant_research.validator.e2_effective_n import VALIDATOR_RULE, m_rho_candidate, rho_problem
+from quant_research.validator.funnel_power import STRENGTH_ZERO_DRAWS
 from quant_research.validator.null_pipeline import F64, PlantInputs, plant_oracle_pnl
 from quant_research.validator.paired_harness import ArmSpec, arm_family_problem
 
@@ -211,6 +212,42 @@ def settings(spec: Source5Spec) -> dict[str, object]:
 def digest(spec: Source5Spec) -> str:
     body = json.dumps(settings(spec), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+# ---- the setup's fit check
+
+
+def _mapping(raw: object) -> Mapping[str, object]:
+    empty: dict[str, object] = {}
+    return cast(Mapping[str, object], raw) if isinstance(raw, Mapping) else empty
+
+
+def setup_fit_problems(setup: Mapping[str, object]) -> list[str]:
+    """Why the measurement's setup file may not be used, or [] (task s5reg; the criteria task s5spec fixed before
+    its trial, no new number): every condition's strength a finite positive float and z6's above z4's, and the
+    strength-0 check that of the harness v2.1 (ADR-071 addendum 4: `STRENGTH_ZERO_DRAWS` draws, the 99 % interval
+    of the oracle's mean z inside +-0.2). A missing or unreadable value is a problem, never a pass. Not a setting:
+    it is a start check on existing harness constants, so `digest` does not move.
+    Why: the tool only recorded these values, and a registered fit that went wrong would still have been measured
+    (E7's first trial setup was noticed late)."""
+    problems: list[str] = []
+    found = _mapping(setup.get("strengths"))
+    strengths: dict[str, float] = {}
+    for c in CONDITIONS:
+        v = found.get(c)
+        if isinstance(v, float) and math.isfinite(v) and v > 0:
+            strengths[c] = v
+        else:
+            problems.append(f"the strength of {c} is missing or not a finite positive number")
+    if len(strengths) == len(CONDITIONS) and not strengths["z6"] > strengths["z4"]:
+        problems.append(f"the strength of z6 ({strengths['z6']:g}) is not above that of z4 ({strengths['z4']:g})")
+    zero = _mapping(setup.get("zero"))
+    draws, mean, se = zero.get("draws"), zero.get("mean"), zero.get("se")
+    if type(draws) is not int or draws != STRENGTH_ZERO_DRAWS:
+        problems.append(f"the strength-0 check is not of {STRENGTH_ZERO_DRAWS} draws (ADR-071 addendum 4)")
+    elif not (isinstance(mean, float) and isinstance(se, float) and npl.strength_zero_valid(mean, se)):
+        problems.append("the strength-0 check failed (ADR-071 addendum 4: the 99 % interval inside +-0.2)")
+    return problems
 
 
 # ---- the oracle

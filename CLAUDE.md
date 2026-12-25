@@ -322,8 +322,11 @@ Stack: Python (uv)
   (`docs/measurements/2026-12-25-source5-timing-trial.md`): the seed-9 setup fits (the registered setup
   refits on seed 79 and the tool does not refuse a miss; strength-0 99 % interval -0.027 to
   +0.054, inside +-0.2), about 8 s a batch, so the 1,969 registered batches take about 4.4 h (estimate), peak
-  359 MB. A non-trial `setup` is guarded in code only by the harness setup file check: never call it without
-  `--trial` before the registration plan (`s5reg`) is approved
+  359 MB. Since s5reg (2026-12-25, "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드") a non-trial `setup` runs only
+  with `--registered-setup` (once, at the plan's step), every setup records `problems`
+  (`source5_recovery.setup_fit_problems`: strengths positive and z6 above z4, strength 0 on 4,000 draws inside
+  +-0.2; no new number, the digest stays), a registered setup with any exits 3 and no registered call starts on
+  such a pinned file: then stop and report, never refit
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

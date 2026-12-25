@@ -1618,3 +1618,7 @@
 - 시험(씨앗 9, csh, 커밋 `ae19261`): setup exit 0, 486초, 강도 z4 0.005147 / z6 0.007811, 강도 0 평균 +0.0133(se 0.0157, 4,000회; 99 % 구간 −0.027 ~ +0.054로 ±0.2 안) → 확인 기준 둘 다 충족. z4 20행 배치당 8.6초, neutral 20행 7.9초, 프로세스 최대 359 MB, 여유 최소 4,725 MB. 등록 설계 1,969배치는 약 4.4시간[추정]. 읽은 것은 setup의 적합 값과 행의 키·초·메모리뿐이다.
 - 기록 `docs/measurements/2026-12-25-source5-timing-trial.md`. 다음은 등록 계획 `s5reg`.
 - 시험 기록 커밋 `bacd3cb`, CI run 51661952645 성공. 리뷰(`code-reviewer`)는 숫자를 파일과 대조해 모두 일치, "ok to commit". 그 뒤 정정 두 건: 시험 기록의 `peak_mb` 설명(RssAnon + VmSwap이 아니라 VmHWM), `CLAUDE.md` 요약에 "씨앗 9의 적합이고 등록용 setup은 씨앗 79로 다시 적합한다"는 한정. 계획을 닫는다. 다음은 등록 계획 `s5reg`.
+
+## s5reg (2026-12-25~)
+- 계획 `docs/plans/2026-12-25-s5reg.md` 승인(ExitPlanMode). 목표: ⑤ 측정을 등록하고 1,969배치를 재어 판정한다. 설계 숫자는 건드리지 않는다.
+- 2~4단계: `source5_recovery.setup_fit_problems`(강도 양수·z6 > z4, 강도 0은 4,000회에 99 % 구간 ±0.2 안; 새 숫자 없음, digest `be83734c…` 그대로), 도구의 `--registered-setup` 가드, setup의 `problems` 기록과 등록 setup의 exit 3, `pinned_setup_problems`(digest·trial·씨앗 79·problems), `read_strengths`의 재계산. 테스트는 먼저 실패를 봤다(`AttributeError`, 도구 13건). 기록: "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드".

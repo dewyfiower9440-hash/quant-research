@@ -4,15 +4,21 @@ stablecoin supply's planted signal (`stable_beta`) recovered by the adopted funn
 markets and the arm of `validator/paired_harness.py`, with the market-level supply in every market).
 
     uv run python tools/measure_source5.py --check-only
-    uv run python tools/measure_source5.py setup --draws N --iters N --zero-draws N
+    uv run python tools/measure_source5.py setup --registered-setup --draws N --iters N --zero-draws N
     uv run python tools/measure_source5.py signal --condition <z4 | z6>
     uv run python tools/measure_source5.py null --kind <neutral | bootstrap>
     uv run python tools/measure_source5.py --report
-    (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..90, never judged)
+    (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..91, never judged)
 
 NOT REGISTERED: `source5_recovery.SPEC` is fixed (task s5spec, 2026-12-25) and `HARNESS_SETUP_SHA256` (the harness
 v2.1 setup it reads) is pinned, but `REGISTRATION_SHA256` and `SETUP_SHA256` (the measurement's own setup file) are
 None, so every non-trial call but `setup` exits 3. Trials (seed 9) run.
+
+The registered setup (task s5reg): `setup` without `--trial` fits on the registered seed 79 and its file can never be
+overwritten, so it runs only with `--registered-setup` (a forgotten `--trial` exits 3 and writes nothing). Every
+setup records `problems` (`source5_recovery.setup_fit_problems`: both strengths positive and z6's above z4's, the
+strength-0 check of the harness v2.1 on 4,000 draws); a registered setup with any exits 3 (the file stays, as the
+record), and no registered call starts on a pinned setup that has one, is a trial's, of another spec or of another seed.
 
 setup: fits the stable_beta strength of z4 and of z6 (`null_pipeline.calibrate_plant`: the oracle's gross z over the
 holdout days, as the harness z of the single alphas) and records `plant_zero`, into the measurement's OWN setup file
@@ -107,6 +113,7 @@ from quant_research.validator.source5_recovery import (
     oracle_rho,
     registration_problems,
     report_problems,
+    setup_fit_problems,
     signal_key,
     stable_oracle_tail,
 )
@@ -114,7 +121,8 @@ from quant_research.validator.source5_recovery import (
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path("C:/dev/qr-data")
 # sha256 of the registration document, of the measurement's own setup file (the fitted strengths) and of the harness
-# v2.1 setup it reads (start N, volumes). None = not registered yet: every non-trial call exits 3
+# v2.1 setup it reads (start N, volumes). The first two None = not registered yet: every non-trial call but the
+# registered setup (which needs the third and `--registered-setup`) exits 3
 REGISTRATION_SHA256: str | None = None
 SETUP_SHA256: str | None = None
 HARNESS_SETUP_SHA256: str | None = (
@@ -145,7 +153,28 @@ def registered_call_problems(root: Path, spec: Source5Spec | None) -> list[str]:
         out.append("SETUP_SHA256 is None: the measurement's setup file is not pinned yet")
     else:
         out += setup_problems(root, SETUP_SHA256, setup_name=SETUP_NAME)
+        if spec is not None:
+            out += pinned_setup_problems(root, spec)
     return out + harness_problems(root)
+
+
+def pinned_setup_problems(root: Path, spec: Source5Spec) -> list[str]:
+    """Why the pinned setup file is not the registered fit: another spec's, a trial's, another seed's, or one whose
+    fit check has (or does not record) problems. A missing file is `setup_problems`' to name."""
+    path = setup_path(root, False)
+    if not path.exists():
+        return []
+    raw = cast(dict[str, Any], json.loads(path.read_bytes().decode("utf-8")))
+    out: list[str] = []
+    if raw.get("spec_digest") != digest(spec):
+        out.append(f"{path.name} was fitted for another spec")
+    if raw.get("trial") is not False:
+        out.append(f"{path.name} is a trial's setup")
+    if raw.get("seed") != SEEDS["signal"]:
+        out.append(f"{path.name} was not fitted on the registered seed {SEEDS['signal']}")
+    if raw.get("problems") != []:
+        out.append(f"{path.name} records problems (or no `problems` field): {raw.get('problems')}")
+    return out + setup_fit_problems(raw)
 
 
 def state_dir(root: Path, trial: bool) -> Path:
@@ -204,6 +233,9 @@ def read_strengths(path: Path, spec: Source5Spec, *, trial: bool) -> dict[str, f
     raw = cast(dict[str, Any], json.loads(path.read_bytes().decode("utf-8")))
     if raw.get("spec_digest") != digest(spec) or raw.get("trial") is not trial:
         print(f"refused: {path.name} was fitted for another spec or run kind", flush=True)
+        raise SystemExit(EXIT_REFUSED)
+    if not trial and (problems := setup_fit_problems(raw)):  # recomputed: the file's own `problems` is not trusted
+        print(f"refused: {path.name}: " + "; ".join(problems), flush=True)
         raise SystemExit(EXIT_REFUSED)
     return {str(c): float(v) for c, v in cast(Mapping[str, float], raw["strengths"]).items()}
 
@@ -433,19 +465,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--draws", type=int, help="setup: markets per strength fit (no default)")
     ap.add_argument("--iters", type=int, help="setup: halvings of each fit (no default)")
     ap.add_argument("--zero-draws", type=int, help="setup: markets of the strength-0 check (no default)")
+    ap.add_argument(
+        "--registered-setup",
+        action="store_true",
+        help="setup without --trial: yes, the one registered fit on seed 79 (its file is never overwritten)",
+    )
     ap.add_argument("--root", type=Path, default=DATA_ROOT)
     ap.add_argument("--check-only", action="store_true", help="the start checks only")
     ap.add_argument("--report", action="store_true", help="judge the rows (the whole registered design only)")
     ap.add_argument("--limit", type=int, default=None, help="stop after this many new rows (resume later)")
     ap.add_argument("--max-hours", type=float, default=None, help="stop starting new markets after this long")
     ap.add_argument("--trial", action="store_true", help="an unregistered run: state of its own, never judged")
-    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..90)")
+    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..91)")
     ap.add_argument("--small", action="store_true", help="--trial only: short markets (tests)")
     a = ap.parse_args(argv)
     if not a.trial and (a.seed != TRIAL_SEED or a.small):
         ap.error("--seed and --small are for --trial")
     if a.trial and (problem := trial_seed_problem(a.seed, trial=True)):
         ap.error(problem)
+    if a.registered_setup and (a.trial or a.what != "setup"):
+        ap.error("--registered-setup is for setup without --trial")
     if a.trial and a.report:
         ap.error("a trial is never judged: --report reads the registered rows only")
     if a.what == "signal" and a.condition is None:
@@ -463,6 +502,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if a.report:
         return report(a.root, spec)
     if a.what == "setup" and not a.trial:
+        if not a.registered_setup:  # a forgotten --trial must not fit on the registered seed
+            print(
+                "refused: setup without --trial is the registered fit (seed 79, never overwritten): "
+                "pass --registered-setup, or --trial for a trial",
+                flush=True,
+            )
+            return EXIT_REFUSED
         if problems := harness_problems(a.root):  # the setup is what SETUP_SHA256 later pins
             print("refused: " + "; ".join(problems), flush=True)
             return EXIT_REFUSED
@@ -493,10 +539,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             zero_draws=a.zero_draws,
             base_seed=base_seed,
         )
-        body = {"spec_digest": digest(spec), "trial": a.trial, "seed": base_seed, **fitted}
+        problems = setup_fit_problems(fitted)
+        body = {"spec_digest": digest(spec), "trial": a.trial, "seed": base_seed, **fitted, "problems": problems}
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((json.dumps(body, sort_keys=True, indent=1) + "\n").encode("utf-8"))
         print(f"setup written: {path.name}", flush=True)
+        if problems and not a.trial:  # the file stays as the record; no registered call reads it
+            print("refused: the registered setup is outside its fit check: " + "; ".join(problems), flush=True)
+            return EXIT_REFUSED
         return 0
     limit = a.limit if a.limit is not None or not a.trial else TRIAL_LIMIT
     prov = provenance(REPO, REGISTRATION_DOC, digest(spec), trial=a.trial)

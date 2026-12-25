@@ -27,6 +27,14 @@ NAMES = [f"G{k}USDT" for k in range(4)]
 SPEC = Source5Spec(ArmSpec("rule", "funnel", "residual", "calibrated"))
 TRIAL_DIR = "source5-recovery-trial"
 SETUP = ["setup", "--draws", "2", "--iters", "4", "--zero-draws", "2"]
+REGISTERED_SETUP = [*SETUP, "--registered-setup"]
+SETUP_FILE = "source5-recovery.setup.json"
+GOOD_FIT: dict[str, object] = {
+    "strengths": {"z4": 0.0051, "z6": 0.0078},
+    "zero": {"mean": 0.0133, "se": 0.0157, "draws": 4000},
+    "fit": {"days": 700, "draws": 256, "iters": 20, "zero_draws": 4000},
+}
+BAD_FIT: dict[str, object] = {**GOOD_FIT, "zero": {"mean": 0.25, "se": 0.0157, "draws": 4000}}
 QUIET = re.compile(
     r"^((signal|null)\|\S+ [0-9.]+ s|note: dropped .*|\{\"written\": \d+, \"state\": .*\}|setup written: .*)$"
 )
@@ -144,15 +152,19 @@ def test_a_set_spec_alone_does_not_register_the_measurement(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch(monkeypatch, root)
-    # with the pinned constant: a registered setup still needs the harness setup file itself, and writes nothing
+    # a setup without --trial is the registered one only when it says so (task s5reg: a forgotten --trial)
     assert MAIN([*SETUP, "--root", str(root)]) == 3
-    assert "refused" in capsys.readouterr().out and list(root.iterdir()) == []
+    assert "--registered-setup" in capsys.readouterr().out and list(root.iterdir()) == []
+    # with the pinned constant: a registered setup still needs the harness setup file itself, and writes nothing
+    assert MAIN([*REGISTERED_SETUP, "--root", str(root)]) == 3
+    out = capsys.readouterr().out
+    assert "refused" in out and "is missing" in out and list(root.iterdir()) == []
     monkeypatch.setitem(MAIN.__globals__, "HARNESS_SETUP_SHA256", None)  # as before the spec commit pinned it
     for argv in (["--check-only"], ["signal", "--condition", "z4"], ["null", "--kind", "bootstrap"], ["--report"]):
         assert MAIN([*argv, "--root", str(root)]) == 3, argv
     out = capsys.readouterr().out
     assert "not registered yet" in out and "SETUP_SHA256" in out
-    assert MAIN([*SETUP, "--root", str(root)]) == 3  # the registered setup needs the pinned harness setup
+    assert MAIN([*REGISTERED_SETUP, "--root", str(root)]) == 3  # it needs the pinned harness setup
     assert "HARNESS_SETUP_SHA256" in capsys.readouterr().out
     _register(monkeypatch)
     assert MAIN(["--check-only", "--root", str(root)]) == 0
@@ -279,3 +291,119 @@ def test_the_report_refuses_without_the_registration(
     _register(monkeypatch)
     assert MAIN(["--report", "--root", str(root)]) == 3  # no rows: the registered key set is not whole
     assert "no row yet" in capsys.readouterr().out
+
+
+# ---- the registered setup and its fit check (task s5reg)
+
+
+def _fit(body: dict[str, object]) -> object:
+    def fake(*_a: object, **_k: object) -> dict[str, object]:
+        return dict(body)
+
+    return fake
+
+
+def _pinned(root: Path, **changes: object) -> Path:
+    path = root / "run" / SETUP_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body: dict[str, object] = {
+        "spec_digest": s5.digest(SPEC),
+        "trial": False,
+        "seed": 79,
+        "problems": [],
+        **GOOD_FIT,
+        **changes,
+    }
+    path.write_bytes((json.dumps(body, sort_keys=True) + "\n").encode("utf-8"))
+    return path
+
+
+def test_the_registered_setup_fits_on_seed_79_and_records_no_problem(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _patch(monkeypatch, root)
+    monkeypatch.setitem(MAIN.__globals__, "harness_problems", _no_problems)
+    monkeypatch.setitem(MAIN.__globals__, "fit_setup", _fit(GOOD_FIT))
+    assert MAIN([*REGISTERED_SETUP, "--root", str(root)]) == 0
+    assert "setup written" in capsys.readouterr().out
+    body = json.loads((root / "run" / SETUP_FILE).read_bytes())
+    assert body["trial"] is False and body["seed"] == 79 and body["problems"] == []
+    assert body["spec_digest"] == s5.digest(SPEC)
+    strengths = _fn("read_strengths")(root / "run" / SETUP_FILE, SPEC, trial=False)
+    assert strengths == {"z4": 0.0051, "z6": 0.0078}
+
+
+def test_a_registered_setup_outside_the_fit_check_is_written_with_its_problems_and_exits_3(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _patch(monkeypatch, root)
+    monkeypatch.setitem(MAIN.__globals__, "harness_problems", _no_problems)
+    monkeypatch.setitem(MAIN.__globals__, "fit_setup", _fit(BAD_FIT))
+    assert MAIN([*REGISTERED_SETUP, "--root", str(root)]) == 3
+    out = capsys.readouterr().out
+    assert "refused" in out and "strength-0" in out
+    path = root / "run" / SETUP_FILE
+    body = json.loads(path.read_bytes())
+    assert len(body["problems"]) == 1 and "strength-0" in body["problems"][0]
+    with pytest.raises(SystemExit) as stop:  # the file stays (a record) and no run reads it
+        _fn("read_strengths")(path, SPEC, trial=False)
+    assert stop.value.code == 3 and "strength-0" in capsys.readouterr().out
+    assert MAIN([*REGISTERED_SETUP, "--root", str(root)]) == 3  # and it is never overwritten
+    assert "exists" in capsys.readouterr().out
+
+
+def test_read_strengths_recomputes_the_fit_check_of_a_registered_setup(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _pinned(root, zero={"mean": 0.25, "se": 0.0157, "draws": 4000})  # its own `problems` says []
+    with pytest.raises(SystemExit) as stop:
+        _fn("read_strengths")(path, SPEC, trial=False)
+    assert stop.value.code == 3 and "strength-0" in capsys.readouterr().out
+
+
+def test_the_registered_setup_flag_is_not_for_trials(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch(monkeypatch, root)
+    with pytest.raises(SystemExit) as stop:
+        MAIN([*REGISTERED_SETUP, "--trial", "--small", "--root", str(root)])
+    assert stop.value.code == 2 and list(root.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "word"),
+    [
+        ({"spec_digest": "f" * 64}, "another spec"),
+        ({"trial": True}, "trial"),
+        ({"seed": 9}, "seed"),
+        ({"seed": 80}, "seed"),
+        ({"problems": ["something"]}, "problems"),
+        ({"strengths": {"z4": 0.0078, "z6": 0.0051}}, "z6"),
+        ({"zero": {"mean": 0.0133, "se": 0.0157, "draws": 200}}, "4000 draws"),
+    ],
+)
+def test_a_registered_call_refuses_a_pinned_setup_that_is_not_the_registered_fit(
+    changes: dict[str, object], word: str, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, root)
+    _register(monkeypatch)
+    problems_of = _fn("registered_call_problems")
+    _pinned(root)
+    assert problems_of(root, SPEC) == []
+    _pinned(root, **changes)
+    problems = problems_of(root, SPEC)
+    assert problems and any(word in p for p in problems), problems
+    assert MAIN(["--check-only", "--root", str(root)]) == 3
+
+
+def test_a_pinned_setup_without_a_problems_field_is_refused(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch(monkeypatch, root)
+    _register(monkeypatch)
+    path = _pinned(root)
+    body = json.loads(path.read_bytes())
+    del body["problems"]
+    path.write_bytes(json.dumps(body).encode("utf-8"))
+    assert any("problems" in p for p in _fn("registered_call_problems")(root, SPEC))
+
+
+def test_a_trial_setup_records_its_fit_problems_and_still_runs(trial: Path) -> None:
+    setup = json.loads((trial / "run" / TRIAL_DIR / "setup.json").read_bytes())
+    assert any("4000 draws" in p for p in setup["problems"])  # 2 zero draws: a trial is for timing, never judged

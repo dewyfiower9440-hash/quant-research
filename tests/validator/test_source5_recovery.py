@@ -253,3 +253,66 @@ def test_the_oracle_on_the_panel_closes_is_the_generator_s_oracle() -> None:
     assert np.allclose(tail, own[-58:], rtol=0.0, atol=1e-12)
     with pytest.raises(ValueError, match="supply"):
         s5.stable_oracle_tail(closes, stable[:-1], 60)
+
+
+# ---- the setup's fit check (task s5reg): the criteria task s5spec fixed before its trial, no new number
+
+GOOD_SETUP: dict[str, object] = {
+    "strengths": {"z4": 0.0051, "z6": 0.0078},
+    "zero": {"mean": 0.0133, "se": 0.0157, "draws": 4000},
+}
+
+
+def _setup(**changes: object) -> dict[str, object]:
+    return {**GOOD_SETUP, **changes}
+
+
+def test_a_setup_like_the_trial_record_has_no_fit_problem() -> None:
+    assert s5.setup_fit_problems(GOOD_SETUP) == []
+    assert s5.digest(SPEC) == SPEC_DIGEST  # the check is a start check, not a setting: the digest stays
+
+
+@pytest.mark.parametrize(
+    "strengths",
+    [
+        {"z4": 0.0, "z6": 0.0078},
+        {"z4": -0.001, "z6": 0.0078},
+        {"z4": 0.0051, "z6": 0.0051},
+        {"z4": 0.0078, "z6": 0.0051},
+        {"z4": math.nan, "z6": 0.0078},
+        {"z4": 0.0051, "z6": math.inf},
+        {"z4": 0.0051},
+        {"z4": "0.0051", "z6": 0.0078},
+        {"z4": True, "z6": 0.0078},
+    ],
+)
+def test_a_strength_that_is_not_positive_ordered_and_finite_is_a_fit_problem(strengths: dict[str, object]) -> None:
+    problems = s5.setup_fit_problems(_setup(strengths=strengths))
+    assert problems and all("strength" in p for p in problems)
+
+
+def test_the_strength_0_check_is_the_harness_rule_on_both_sides_of_its_limit() -> None:
+    assert s5.setup_fit_problems(_setup(zero={"mean": 0.2, "se": 0.0, "draws": 4000})) == []
+    assert s5.setup_fit_problems(_setup(zero={"mean": -0.2, "se": 0.0, "draws": 4000})) == []
+    for zero in (
+        {"mean": 0.2000001, "se": 0.0, "draws": 4000},
+        {"mean": -0.2000001, "se": 0.0, "draws": 4000},
+        {"mean": 0.19, "se": 0.01, "draws": 4000},  # 0.19 + 2.576 x 0.01 is outside
+        {"mean": 0.0, "se": -0.01, "draws": 4000},
+        {"mean": math.nan, "se": 0.01, "draws": 4000},
+    ):
+        problems = s5.setup_fit_problems(_setup(zero=zero))
+        assert len(problems) == 1 and "strength-0" in problems[0], zero
+
+
+@pytest.mark.parametrize("draws", [3999, 4001, 200, 4000.0, "4000", None, True])
+def test_a_strength_0_check_of_other_than_4000_draws_is_a_fit_problem(draws: object) -> None:
+    problems = s5.setup_fit_problems(_setup(zero={"mean": 0.0133, "se": 0.0157, "draws": draws}))
+    assert len(problems) == 1 and "4000 draws" in problems[0]
+
+
+@pytest.mark.parametrize("setup", [{}, {"strengths": GOOD_SETUP["strengths"]}, {"zero": GOOD_SETUP["zero"]}])
+def test_a_missing_part_of_the_setup_is_a_fit_problem_never_a_pass(setup: dict[str, object]) -> None:
+    assert s5.setup_fit_problems(setup)
+    assert s5.setup_fit_problems({**GOOD_SETUP, "zero": {"mean": 0.0133, "draws": 4000}})
+    assert s5.setup_fit_problems({**GOOD_SETUP, "zero": "none", "strengths": []})

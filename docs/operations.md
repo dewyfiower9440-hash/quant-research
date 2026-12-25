@@ -866,7 +866,10 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   1. `SPEC`을 채우는 커밋. 이 커밋은 `HARNESS_SETUP_SHA256`도 채운다(하네스 setup `run/funnel-power-m4v21.setup.json`의 sha, `paired_harness.SETUP_NAME`). 4의 등록용 setup이 이 상수를 요구하기 때문이다(`measure_source5.harness_problems`). `REGISTRATION_SHA256`·`SETUP_SHA256`은 비워 둔다. 시험은 이 상수들을 보지 않는다.
   2. 시험 setup: `uv run python tools/measure_source5.py setup --trial --draws N --iters N --zero-draws N`. 세 값 모두 필수이고 씨앗은 9다.
   3. 실행 시간 시험: `uv run python tools/measure_source5.py signal --condition z4 --trial`(20행에서 멈춤). 출력은 키와 초만 읽는다.
-  4. 등록용 setup: `uv run python tools/measure_source5.py setup --draws N --iters N --zero-draws N`. 결과는 `qr-data/run/source5-recovery.setup.json`에 쓰고 덮어쓰지 않는다.
+  4. 등록용 setup: `uv run python tools/measure_source5.py setup --registered-setup --draws N --iters N --zero-draws N`. 결과는 `qr-data/run/source5-recovery.setup.json`에 쓰고 덮어쓰지 않는다.
+     - `--registered-setup` 없이 `--trial`도 없으면 exit 3이고 아무것도 쓰지 않는다(s5reg, "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드").
+     - setup은 `problems`를 적는다(`source5_recovery.setup_fit_problems`: 두 강도가 양수이고 z6 > z4, 강도 0 점검이 4,000회에 99 % 구간 ±0.2 안). 문제가 있으면 exit 3이고 파일은 기록으로 남는다. 그때는 멈추고 보고한다. 다시 적합하지 않는다.
+     - 등록 호출은 고정한 setup 파일의 digest·`trial`·씨앗 79·`problems`를 보고 확인을 다시 계산한다.
   5. 등록 커밋: 등록 문서를 쓰고, `REGISTRATION_DOC`의 경로, `REGISTRATION_SHA256`(등록 문서의 sha), `SETUP_SHA256`(4의 파일의 sha)을 채운다.
      - 이 커밋은 등록 문서와 이 상수들만 바꾼다. `SPEC`이나 digest에 들어가는 것(심기·하네스 상수 등)을 바꾸면 6에서 `read_strengths`가 "다른 사양의 적합"이라며 exit 3을 낸다.
      - 4의 파일은 덮어쓸 수 없다. 그래서 그 경우에는 손으로 지우고 다시 적합해야 한다.
