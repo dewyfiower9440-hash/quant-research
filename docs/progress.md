@@ -1623,3 +1623,9 @@
 - 계획 `docs/plans/2026-12-25-s5reg.md` 승인(ExitPlanMode). 목표: ⑤ 측정을 등록하고 1,969배치를 재어 판정한다. 설계 숫자는 건드리지 않는다.
 - 2~4단계: `source5_recovery.setup_fit_problems`(강도 양수·z6 > z4, 강도 0은 4,000회에 99 % 구간 ±0.2 안; 새 숫자 없음, digest `be83734c…` 그대로), 도구의 `--registered-setup` 가드, setup의 `problems` 기록과 등록 setup의 exit 3, `pinned_setup_problems`(digest·trial·씨앗 79·problems), `read_strengths`의 재계산. 테스트는 먼저 실패를 봤다(`AttributeError`, 도구 13건). 기록: "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드".
 - 커밋 `d7c949b`(1~4단계), CI run 51699641190 성공. 리뷰(`code-reviewer`) "ok to commit", 가벼운 지적 둘을 고쳤다: 등록 setup이 `--zero-draws 4000`이 아니면 적합 전에 exit 3(오타 하나가 한 번뿐인 등록 적합을 쓰지 않게; 테스트 먼저 실패 확인), 시험 setup 테스트가 실제 적합의 출력에 강도 타입 문제가 없음을 본다.
+- 커밋 `984237f`(리뷰 지적 수정), CI run 51705068649 성공, 재리뷰 "ok to commit".
+- 5단계: 등록 setup을 한 번 돌렸다(2026-12-25 11:00~11:08 KST, 커밋 `984237f`, csh, exit 0, `problems` 빈 목록). 강도 z4 0.005033 / z6 0.007690, 강도 0 평균 +0.0036(se 0.0159). 파일 sha256 `a6d08ff9…`. stdout·stderr·종료 코드는 `qr-data/run/source5-reg-logs/`.
+- 6단계: 검정력 진술을 가정에서 계산했다(스크래치패드의 스크립트, `source5_recovery`의 판정 함수 사용; 독립 이항).
+- 7단계: 등록 문서 `docs/measurements/2026-12-25-source5-registration.md`, `REGISTRATION_DOC`, `REGISTRATION_SHA256`, `SETUP_SHA256`, 그것을 고정하는 테스트, "ADR-084 보강: ⑤ 측정 등록".
+- 등록 커밋 전 검토: `result-verifier`가 등록 문서 3·4·5절의 수치와 두 sha256을 독립적으로 다시 계산해 모두 일치(불일치 0). `code-reviewer`는 "fix first": 코드·상수·테스트·digest는 옳고, 등록 문서 0절의 공개 누락 둘(P4b-2가 정한 것, 등록 setup을 본 것과 시험의 필드 이름 목록), 요약의 수치 표기("기대 2건이면 0.80"은 p 0.002·기대 1.78건의 값), 함수 이름 귀속을 지적했다. 모두 고쳤고 s5spec 결정 기록의 같은 오류에 정정 표시를 달았다. 문서가 바뀌어 `REGISTRATION_SHA256`을 다시 고정했다.
+- 재리뷰 "ok to commit". 남은 선택 지적 하나(등록 문서 0절: s5spec이 정한 적합 설정은 시험의 값이고, 등록 setup에 같은 값을 쓰는 것은 s5reg 계획이 시험 뒤에 적었다)를 커밋 전에 고치고 `REGISTRATION_SHA256`을 다시 고정했다.

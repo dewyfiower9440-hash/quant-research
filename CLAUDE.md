@@ -327,6 +327,14 @@ Stack: Python (uv)
   (`source5_recovery.setup_fit_problems`: strengths positive and z6 above z4, strength 0 on 4,000 draws inside
   +-0.2; no new number, the digest stays), a registered setup with any exits 3 and no registered call starts on
   such a pinned file: then stop and report, never refit
+- Source 5 registered (s5reg, 2026-12-25, `docs/measurements/2026-12-25-source5-registration.md`, fixed after c3 /
+  E1 / E3 / E2 / E7 / the finding floor (i) and the seed-9 trial, no registered row seen): `tools/measure_source5.py`
+  pins the document and its own setup file `run/source5-recovery.setup.json` (`a6d08ff9…`, fitted once at commit
+  `984237f` on seed 79, no problem: strengths 0.00503 / 0.00769, strength-0 interval -0.037 to +0.045); runs only in
+  the fixed tree `/home/csh/dev/auto/code-s5` as csh with `--root /home/csh/dev/qr-data`, stdout to files nobody reads
+  before `--report`. Power from assumptions (independent binomials): all three floors pass with probability 0.46 at
+  a true oracle rate of 0.51 and recovery of 0.06 (0.77 at 0.08); both null gates 0.80 at a true false-candidate
+  rate of 0.002 (1.78 expected of 888), 0.07 at 5 expected. The lines above that call it unregistered describe the state before this
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

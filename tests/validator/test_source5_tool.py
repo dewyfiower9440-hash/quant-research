@@ -5,6 +5,7 @@ The trials run on small synthetic inputs under an empty temporary data root, nev
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import runpy
@@ -91,6 +92,21 @@ def _register(mp: pytest.MonkeyPatch) -> None:
         mp.setitem(MAIN.__globals__, name, value)
 
 
+def _unregister(mp: pytest.MonkeyPatch) -> None:
+    """The state before the registration commit (task s5reg, 2026-12-25): both registration constants None."""
+    mp.setitem(MAIN.__globals__, "REGISTRATION_SHA256", None)
+    mp.setitem(MAIN.__globals__, "SETUP_SHA256", None)
+
+
+def test_the_measurement_is_registered_by_its_document_and_its_own_setup_file() -> None:
+    """Task s5reg: the registration commit names the document and pins its sha256 and the fitted setup file's."""
+    doc = s5.REGISTRATION_DOC
+    assert doc == "docs/measurements/2026-12-25-source5-registration.md"
+    assert hashlib.sha256((REPO / doc).read_bytes()).hexdigest() == MAIN.__globals__["REGISTRATION_SHA256"]
+    assert MAIN.__globals__["SETUP_SHA256"] == "a6d08ff9155cd598cc97871cb0c916c92010f4286a105788a87112931aea9369"
+    assert s5.SPEC is not None and s5.digest(s5.SPEC).startswith("be83734c")
+
+
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
     """An EMPTY data root (project Gotcha: a tool's main never sees the real one)."""
@@ -128,7 +144,7 @@ def test_an_unregistered_run_is_refused(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch(monkeypatch, root, spec=None)
-    assert MAIN.__globals__["REGISTRATION_SHA256"] is None and MAIN.__globals__["SETUP_SHA256"] is None
+    _unregister(monkeypatch)
     # the harness setup E1 / E3 / E2 / E7 pin (task s5spec)
     assert (
         MAIN.__globals__["HARNESS_SETUP_SHA256"] == "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
@@ -152,6 +168,7 @@ def test_a_set_spec_alone_does_not_register_the_measurement(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch(monkeypatch, root)
+    _unregister(monkeypatch)
     # a setup without --trial is the registered one only when it says so (task s5reg: a forgotten --trial)
     assert MAIN([*SETUP, "--root", str(root)]) == 3
     assert "--registered-setup" in capsys.readouterr().out and list(root.iterdir()) == []
@@ -215,7 +232,7 @@ def test_help_names_the_calls(capsys: pytest.CaptureFixture[str]) -> None:
         MAIN(["--help"])
     assert stop.value.code == 0
     out = capsys.readouterr().out
-    assert "NOT REGISTERED" in out and "--report" in out and "setup" in out and "signal" in out
+    assert "REGISTERED (task s5reg" in out and "--report" in out and "setup" in out and "signal" in out
 
 
 def test_a_trial_without_a_limit_runs_20_rows_on_seed_9(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,7 +274,8 @@ def test_a_trial_z4_row_carries_the_arm_and_the_same_bar_oracle(trial: Path) -> 
     assert [r["key"] for r in rows] == [s5.signal_key("z4", 0)]
     r = rows[0]
     assert r["seed"] == seed_of(9, "signal", "z4", 0) and r["trial"] is True
-    assert r["settings_digest"] == s5.digest(SPEC) and r["registration_sha256"] == ""
+    assert r["settings_digest"] == s5.digest(SPEC)
+    assert r["registration_sha256"] == MAIN.__globals__["REGISTRATION_SHA256"]  # the document on disk, also a trial
     assert r["plants"] == {"stable_beta": r["strength"]} and r["strength"] > 0
     assert isinstance(r["oracle_pass"], bool) and r["oracle_days"] > 0 and r["bar_days"] > 0
     assert r["oracle_bar"] > 0 and r["oracle_n"] > 0

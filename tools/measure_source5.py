@@ -10,9 +10,10 @@ markets and the arm of `validator/paired_harness.py`, with the market-level supp
     uv run python tools/measure_source5.py --report
     (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..91, never judged)
 
-NOT REGISTERED: `source5_recovery.SPEC` is fixed (task s5spec, 2026-12-25) and `HARNESS_SETUP_SHA256` (the harness
-v2.1 setup it reads) is pinned, but `REGISTRATION_SHA256` and `SETUP_SHA256` (the measurement's own setup file) are
-None, so every non-trial call but `setup` exits 3. Trials (seed 9) run.
+REGISTERED (task s5reg, 2026-12-25, `docs/measurements/2026-12-25-source5-registration.md`): `REGISTRATION_SHA256`
+(that document), `SETUP_SHA256` (the measurement's own setup file, fitted once on seed 79) and `HARNESS_SETUP_SHA256`
+(the harness v2.1 setup it reads) are set. A non-trial call runs only in the fixed work tree at the registration
+commit (`/home/csh/dev/auto/code-s5`), as csh, with `--root /home/csh/dev/qr-data`. Trials (seed 9) run anywhere.
 
 The registered setup (task s5reg): `setup` without `--trial` fits on the registered seed 79 and its file can never be
 overwritten, so it runs only with `--registered-setup` (a forgotten `--trial` exits 3 and writes nothing). Every
@@ -121,10 +122,10 @@ from quant_research.validator.source5_recovery import (
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path("C:/dev/qr-data")
 # sha256 of the registration document, of the measurement's own setup file (the fitted strengths) and of the harness
-# v2.1 setup it reads (start N, volumes). The first two None = not registered yet: every non-trial call but the
-# registered setup (which needs the third and `--registered-setup`) exits 3
-REGISTRATION_SHA256: str | None = None
-SETUP_SHA256: str | None = None
+# v2.1 setup it reads (start N, volumes). Registered 2026-12-25 (task s5reg). With the first two None (the state
+# before) every non-trial call but the registered setup exits 3
+REGISTRATION_SHA256: str | None = "2bd153ab9d31d1338a8ac4c7da5cba914edfc9cb67009e3fff23330ab1dd2823"
+SETUP_SHA256: str | None = "a6d08ff9155cd598cc97871cb0c916c92010f4286a105788a87112931aea9369"
 HARNESS_SETUP_SHA256: str | None = (
     "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"  # as E1 / E3 / E2 / E7 pin it
 )

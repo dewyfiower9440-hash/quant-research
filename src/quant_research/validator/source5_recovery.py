@@ -22,8 +22,9 @@ Judgments (only z4 decides; z6 is reported):
   "testable source" only when (a), (b), (c) and both nulls' gates hold.
 
 The arm (the adopted funnel rule) is fixed after E1 / E2 (ADR-083): `Source5Spec`, stage-1 rule "r0" or E2's
-"m_rho" with its rho_bar. `SPEC` is fixed (task s5spec: the rule in force, R0); the measurement is NOT REGISTERED yet:
-the tool's registration constants are empty, so only trials run and nothing is judged."""
+"m_rho" with its rho_bar. `SPEC` is fixed (task s5spec: the rule in force, R0). REGISTERED (task s5reg, 2026-12-25):
+the tool pins the registration document `REGISTRATION_DOC` and the measurement's own setup file, and registered calls
+run only in the fixed work tree at the registration commit. Nothing here changes any more."""
 
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ Condition = Literal["z4", "z6"]
 Stage1 = Literal["r0", "m_rho"]
 
 ADR = "ADR-084 decision 3 (source 5) with decision 1 (the finding floor); run rules: ADR-083 common block"
-REGISTRATION_DOC = "docs/measurements/source5-registration.md"  # a placeholder: the document is named at registration
+REGISTRATION_DOC = "docs/measurements/2026-12-25-source5-registration.md"  # outside the digest (`settings`)
 STATE_DIR = "source5-recovery"
 SETUP_NAME = "source5-recovery.setup.json"  # the fitted plant strengths; the harness setup is read only
 ARM_KEY = "arm"
