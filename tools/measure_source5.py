@@ -54,7 +54,7 @@ from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.search.campaign import choice_count
 from quant_research.search.campaign_runner import CrossSpan, pooled_n
 from quant_research.validator.e2_effective_n import m_rho_bar, m_rho_candidate
-from quant_research.validator.funnel_power import TRIAL_SEED, oracle_stage, trial_seed_problem
+from quant_research.validator.funnel_power import STRENGTH_ZERO_DRAWS, TRIAL_SEED, oracle_stage, trial_seed_problem
 from quant_research.validator.null_pipeline import (
     DAY_NS,
     Plant,
@@ -506,6 +506,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(
                 "refused: setup without --trial is the registered fit (seed 79, never overwritten): "
                 "pass --registered-setup, or --trial for a trial",
+                flush=True,
+            )
+            return EXIT_REFUSED
+        if a.zero_draws != STRENGTH_ZERO_DRAWS:  # it could only end in a problem, after using up the one fit
+            print(
+                f"refused: the registered setup needs --zero-draws {STRENGTH_ZERO_DRAWS} (ADR-071 addendum 4)",
                 flush=True,
             )
             return EXIT_REFUSED

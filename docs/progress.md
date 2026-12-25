@@ -1622,3 +1622,4 @@
 ## s5reg (2026-12-25~)
 - 계획 `docs/plans/2026-12-25-s5reg.md` 승인(ExitPlanMode). 목표: ⑤ 측정을 등록하고 1,969배치를 재어 판정한다. 설계 숫자는 건드리지 않는다.
 - 2~4단계: `source5_recovery.setup_fit_problems`(강도 양수·z6 > z4, 강도 0은 4,000회에 99 % 구간 ±0.2 안; 새 숫자 없음, digest `be83734c…` 그대로), 도구의 `--registered-setup` 가드, setup의 `problems` 기록과 등록 setup의 exit 3, `pinned_setup_problems`(digest·trial·씨앗 79·problems), `read_strengths`의 재계산. 테스트는 먼저 실패를 봤다(`AttributeError`, 도구 13건). 기록: "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드".
+- 커밋 `d7c949b`(1~4단계), CI run 51699641190 성공. 리뷰(`code-reviewer`) "ok to commit", 가벼운 지적 둘을 고쳤다: 등록 setup이 `--zero-draws 4000`이 아니면 적합 전에 exit 3(오타 하나가 한 번뿐인 등록 적합을 쓰지 않게; 테스트 먼저 실패 확인), 시험 setup 테스트가 실제 적합의 출력에 강도 타입 문제가 없음을 본다.

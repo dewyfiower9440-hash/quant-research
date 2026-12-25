@@ -867,7 +867,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   2. 시험 setup: `uv run python tools/measure_source5.py setup --trial --draws N --iters N --zero-draws N`. 세 값 모두 필수이고 씨앗은 9다.
   3. 실행 시간 시험: `uv run python tools/measure_source5.py signal --condition z4 --trial`(20행에서 멈춤). 출력은 키와 초만 읽는다.
   4. 등록용 setup: `uv run python tools/measure_source5.py setup --registered-setup --draws N --iters N --zero-draws N`. 결과는 `qr-data/run/source5-recovery.setup.json`에 쓰고 덮어쓰지 않는다.
-     - `--registered-setup` 없이 `--trial`도 없으면 exit 3이고 아무것도 쓰지 않는다(s5reg, "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드").
+     - `--registered-setup` 없이 `--trial`도 없거나 `--zero-draws`가 4000이 아니면 적합 전에 exit 3이고 아무것도 쓰지 않는다(s5reg, "ADR-084 보강: ⑤ setup 확인과 등록 setup 가드").
      - setup은 `problems`를 적는다(`source5_recovery.setup_fit_problems`: 두 강도가 양수이고 z6 > z4, 강도 0 점검이 4,000회에 99 % 구간 ±0.2 안). 문제가 있으면 exit 3이고 파일은 기록으로 남는다. 그때는 멈추고 보고한다. 다시 적합하지 않는다.
      - 등록 호출은 고정한 setup 파일의 digest·`trial`·씨앗 79·`problems`를 보고 확인을 다시 계산한다.
   5. 등록 커밋: 등록 문서를 쓰고, `REGISTRATION_DOC`의 경로, `REGISTRATION_SHA256`(등록 문서의 sha), `SETUP_SHA256`(4의 파일의 sha)을 채운다.

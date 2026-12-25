@@ -27,7 +27,7 @@ NAMES = [f"G{k}USDT" for k in range(4)]
 SPEC = Source5Spec(ArmSpec("rule", "funnel", "residual", "calibrated"))
 TRIAL_DIR = "source5-recovery-trial"
 SETUP = ["setup", "--draws", "2", "--iters", "4", "--zero-draws", "2"]
-REGISTERED_SETUP = [*SETUP, "--registered-setup"]
+REGISTERED_SETUP = ["setup", "--draws", "2", "--iters", "4", "--zero-draws", "4000", "--registered-setup"]
 SETUP_FILE = "source5-recovery.setup.json"
 GOOD_FIT: dict[str, object] = {
     "strengths": {"z4": 0.0051, "z6": 0.0078},
@@ -406,4 +406,20 @@ def test_a_pinned_setup_without_a_problems_field_is_refused(root: Path, monkeypa
 
 def test_a_trial_setup_records_its_fit_problems_and_still_runs(trial: Path) -> None:
     setup = json.loads((trial / "run" / TRIAL_DIR / "setup.json").read_bytes())
-    assert any("4000 draws" in p for p in setup["problems"])  # 2 zero draws: a trial is for timing, never judged
+    assert (
+        setup["problems"] == [p for p in setup["problems"] if "4000 draws" in p] != []
+    )  # 2 zero draws only: the real fit's types pass
+
+
+def test_a_registered_setup_of_other_than_4000_zero_draws_is_refused_before_it_fits(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def never(*_a: object, **_k: object) -> dict[str, object]:
+        raise AssertionError("the one registered fit must not run on a mistyped command")
+
+    _patch(monkeypatch, root)
+    monkeypatch.setitem(MAIN.__globals__, "harness_problems", _no_problems)
+    monkeypatch.setitem(MAIN.__globals__, "fit_setup", never)
+    assert MAIN([*SETUP, "--registered-setup", "--root", str(root)]) == 3  # --zero-draws 2
+    out = capsys.readouterr().out
+    assert "refused" in out and "--zero-draws 4000" in out and list(root.iterdir()) == []
