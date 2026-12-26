@@ -386,6 +386,14 @@ Stack: Python (uv)
   prior floor; `validator/defect_cost.py` (`SPEC = None`, keys `defect|k`, `defect_judgment`: 잡음 only when every
   reached batch is caught, none reached = 미판정; reason buckets from `judge`'s reasons) + `tools/measure_cost_defect.py`
   (seed 91 = `funnel_power.DEFECT_COST_SEED`). Funding-omission defect deferred (the synthetic markets settle no funding)
+- Cost-defect probes (cdspec / cdredo / cdmatch, 2026-12-26, `docs/measurements/2026-12-26-cost-defect-probe.md`,
+  `-probe-2.md`, `-probe-3.md`; seed 9, one proxy spec per family, no arm or verdict run): no (family, strength, tier)
+  meets the pre-fixed criteria (validator-cost SR <= 0, research-cost SR >= 1.0), not even with the table and the fee
+  cut to 0.05 (nearest: xs_reversal lookback 3, 0.12 short). `SPEC` stays None, seed 91 unused, the three plans are
+  `blocked`; the "doubt >= 8" defect requirement is NOT met. ADR-084 decision 5 (failure path) covers the finding
+  floor only, not this. Next (user decision 2026-12-27): the funding-omission defect, a DRAFT design only
+  ("ADR-084 보강(초안, 미채택): 펀딩 현금흐름 누락 결함의 설계" at the end of `docs/decisions.md`; no code, nothing
+  registered; the funding size `c` must be tied to real rates before any probe)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -523,6 +531,7 @@ Stack: Python (uv)
 
 ## Gotchas
 Older lines (fixed in code, Windows-only, c3, the migration) were moved verbatim to `docs/operations.md` §36 on 2026-12-22.
+- A plan parked as `blocked` (or closed) before the recount and the reviewer reported left their findings unfixable under it (cdmatch: three low errata went into the commit message instead) → order: edits → gate → `result-verifier` / `code-reviewer` → a `task:<id>` line → fixes, then park or close the plan as the last edit (2026-12-27)
 - A long measurement beside pytest runs took 4 minutes per replication instead of 35 seconds → run resumable measurements alone, with a JSON-lines state file (2026-11-24)
 <!-- One line per verified lesson: `- <trap> → <what to do> (YYYY-MM-DD)`. Propose a cleanup past 40 lines. -->
 - `gh run list -L 1` right after a push returned the "Dependabot Updates" run for the same SHA, not CI → filter `event == push` and `workflowName == ci` before citing a run id (2026-11-08)
