@@ -1634,3 +1634,4 @@
 - 9단계: 측정. csh 유닛 `qr-s5-measure`, 2026-12-25 14:25~18:53 KST(268분), 네 호출 모두 exit 0, 1,969행. 첫 시작 명령은 `systemd-run --collect=no`가 틀린 옵션이라 아무것도 시작하지 않았고, 옵션을 빼고 시작했다.
 - 10단계: `--report` exit 0, "testable source: yes". `result-verifier`의 독립 재계수가 모든 수치와 일치.
 - 11단계: 판정 문서 `docs/measurements/2026-12-25-source5-verdict.md`, "ADR-084 보강: ⑤ 측정 판정"(찾는 눈 (ii) 충족), runbook §33, `CLAUDE.md`. 다음은 비용 과소 결함 측정의 등록 계획(미작성).
+- 판정 기록 커밋 `b390f0a`, CI run 51868386050 성공, 리뷰(`code-reviewer`, 행에서 수치를 다시 셈) "ok to commit"(지적 없음). 12단계: 사용자에게 보고하고 계획을 닫는다.
