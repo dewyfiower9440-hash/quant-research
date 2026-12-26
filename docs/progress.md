@@ -1629,3 +1629,8 @@
 - 7단계: 등록 문서 `docs/measurements/2026-12-25-source5-registration.md`, `REGISTRATION_DOC`, `REGISTRATION_SHA256`, `SETUP_SHA256`, 그것을 고정하는 테스트, "ADR-084 보강: ⑤ 측정 등록".
 - 등록 커밋 전 검토: `result-verifier`가 등록 문서 3·4·5절의 수치와 두 sha256을 독립적으로 다시 계산해 모두 일치(불일치 0). `code-reviewer`는 "fix first": 코드·상수·테스트·digest는 옳고, 등록 문서 0절의 공개 누락 둘(P4b-2가 정한 것, 등록 setup을 본 것과 시험의 필드 이름 목록), 요약의 수치 표기("기대 2건이면 0.80"은 p 0.002·기대 1.78건의 값), 함수 이름 귀속을 지적했다. 모두 고쳤고 s5spec 결정 기록의 같은 오류에 정정 표시를 달았다. 문서가 바뀌어 `REGISTRATION_SHA256`을 다시 고정했다.
 - 재리뷰 "ok to commit". 남은 선택 지적 하나(등록 문서 0절: s5spec이 정한 적합 설정은 시험의 값이고, 등록 setup에 같은 값을 쓰는 것은 s5reg 계획이 시험 뒤에 적었다)를 커밋 전에 고치고 `REGISTRATION_SHA256`을 다시 고정했다.
+- 등록 커밋 `a0de27d`, CI run 51730614682 성공, 재리뷰 "ok to commit"(지적 없음).
+- 8단계: 고정 작업 트리 `/home/csh/dev/auto/code-s5`(`a0de27d`, csh, `uv sync --frozen`), `--check-only` exit 0, 트리 깨끗함.
+- 9단계: 측정. csh 유닛 `qr-s5-measure`, 2026-12-25 14:25~18:53 KST(268분), 네 호출 모두 exit 0, 1,969행. 첫 시작 명령은 `systemd-run --collect=no`가 틀린 옵션이라 아무것도 시작하지 않았고, 옵션을 빼고 시작했다.
+- 10단계: `--report` exit 0, "testable source: yes". `result-verifier`의 독립 재계수가 모든 수치와 일치.
+- 11단계: 판정 문서 `docs/measurements/2026-12-25-source5-verdict.md`, "ADR-084 보강: ⑤ 측정 판정"(찾는 눈 (ii) 충족), runbook §33, `CLAUDE.md`. 다음은 비용 과소 결함 측정의 등록 계획(미작성).

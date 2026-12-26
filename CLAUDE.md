@@ -335,6 +335,14 @@ Stack: Python (uv)
   before `--report`. Power from assumptions (independent binomials): all three floors pass with probability 0.46 at
   a true oracle rate of 0.51 and recovery of 0.06 (0.77 at 0.08); both null gates 0.80 at a true false-candidate
   rate of 0.002 (1.78 expected of 888), 0.07 at 5 expected. The lines above that call it unregistered describe the state before this
+- Source 5 verdict (2026-12-25, "ADR-084 보강: ⑤ 측정 판정", `docs/measurements/2026-12-25-source5-verdict.md`):
+  **testable source: yes**. z4 recovery 18 / 129 against oracle 76 / 129: (a) 0.2368 >= 0.12, (b) Wilson low 0.0901 >
+  0.01, (c) 0.5891 >= 0.30; both nulls 0 / 888 R0 false candidates and 0 final passes. Finding floor (ii) is met. It
+  means the rule in force can find the PLANTED market-level signal in the harness, not that real data holds one;
+  `V6_SOURCES` is still None (v6 registration fills it). Nothing is re-measured. The run took 268 minutes as the csh
+  user unit `qr-s5-measure` (script `/home/csh/dev/s5-measure.sh`, outside the repository). Still open of the v6
+  start conditions: the cost-underestimate defect measurement (not registered), the other floors' re-scoring, the
+  null requirement, the pre-registration check
 - E7 tool (powerplan P5c, 2026-12-19, "ADR-085 구현 메모: E7 도구" in `docs/decisions.md`, runbook frame
   `docs/operations.md` §31; NOT registered, nothing fitted or measured): `null_pipeline` plants (`Plant`,
   `SyntheticSpec.plants` / `plant_corr`, six shapes `PlantShape`, tilts from the null returns then `slow_reversion`

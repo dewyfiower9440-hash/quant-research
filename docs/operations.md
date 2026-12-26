@@ -857,6 +857,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - **주간 복기.** `tools/brain_weekly_report.py`에 `--research-db <research.db>`를 주면 정보원 닫힘 절이 붙는다(읽기만, `mode=ro`, 같은 정보 차단). 없으면 사용률, 원인 대조, 시험 불완전 계열 목록만 낸다. 시험 불완전 계열 목록은 코드 상수라 후보가 있어도 나온다.
 
 ## 33. ⑤ 스테이블코인 정보원 측정 절차의 뼈대 (등록 전) (2026-12-19, ADR-084 구현 메모: 시장 수준 열 장치와 ⑤ 계열, task `powerplan` P4b-2)
+- **측정이 끝났다(2026-12-25, 판정 `docs/measurements/2026-12-25-source5-verdict.md`, "ADR-084 보강: ⑤ 측정 판정"): 시험 가능한 정보원 — 예.** z4 회수 18 / 129, 오라클 76 / 129((a) 0.2368, (b) 0.0901, (c) 0.5891), 두 귀무 모두 거짓 후보 0 / 888. 268분. 아래 6~7도 끝났다: 다시 돌리지 않는다. 행과 보고서는 `qr-data/run/source5-recovery/`에 있고 고정 작업 트리 `/home/csh/dev/auto/code-s5`는 그대로 둔다.
 - **등록됐다(s5reg, 2026-12-25, `docs/measurements/2026-12-25-source5-registration.md`, "ADR-084 보강: ⑤ 측정 등록").** 아래 1~5는 끝났다: 등록 setup `run/source5-recovery.setup.json`(sha `a6d08ff9…`, 커밋 `984237f`, 씨앗 79, 문제 없음), `REGISTRATION_SHA256`·`SETUP_SHA256` 고정. 6~7은 고정 작업 트리 `/home/csh/dev/auto/code-s5`에서 csh로 `--root /home/csh/dev/qr-data`를 주고 돌린다(csh 유닛 `qr-s5-measure`, 스크립트 `/home/csh/dev/s5-measure.sh`). 바로 아래 줄의 "아직 등록되지 않았다"는 이 등록 전의 상태다.
 - **아직 등록되지 않았다. 사양은 고정됐다(s5spec, 2026-12-25, "ADR-084 보강: ⑤ 사양 고정"):** `validator/source5_recovery.py`의 `SPEC` = 현행 규칙 한 팔(funnel / residual / calibrated, R0; digest `be83734c…`), `tools/measure_source5.py`의 `HARNESS_SETUP_SHA256` = `70a0df42…`. `REGISTRATION_SHA256`·`SETUP_SHA256`은 None이다.
   - 그래서 아래 1은 끝났다. 시험(2, 3)은 돌 수 있고, 시험이 아닌 호출은 등록용 setup(4)을 빼고 exit 3이다.
