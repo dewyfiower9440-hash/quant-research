@@ -234,8 +234,8 @@ def known_gaps(conn: sqlite3.Connection) -> dict[str, list[tuple[int, int]]]:
 
 def cached_only(state: Mapping[str, tuple[bool, bool]]) -> tuple[list[str], list[str]]:
     """symbol -> (its shard is in the panel cache, it has kline files) -> (symbols to read, members without klines).
-    A shard that would have to be BUILT is refused: building reads the month after the window (`load_panel` lists
-    its months one day past the last bar), which for a research window is a holdout month."""
+    A shard that would have to be BUILT is refused: the audit only reads. (When this was written, building opened
+    the lake files of the month after the window, a holdout month: value audit F2, fixed by datafix, F-032.)"""
     build = sorted(s for s, (cached, klines) in state.items() if not cached and klines)
     if build:
         raise ValueError(

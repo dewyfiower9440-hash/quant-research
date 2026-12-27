@@ -254,3 +254,69 @@ def test_panel_counts_nulls_returns_and_thin_days() -> None:
 def test_panel_counts_refuses_a_frame_without_its_columns() -> None:
     with pytest.raises(ValueError, match="member"):
         va.panel_counts(pl.DataFrame({"decision_ns": [T0], "symbol": ["A"], "close": [1.0]}))
+
+
+# --- datafill: dead bars counted straight from the 1m rows -----------------------------------------------------------
+
+HOUR = 60 * va.MINUTE_NS
+
+
+def _minutes(start: int, volumes: list[float]) -> pl.DataFrame:
+    n = len(volumes)
+    return pl.DataFrame(
+        {
+            "event_ns": [start + i * va.MINUTE_NS for i in range(n)],
+            "close": [100.0] * n,
+            "quote_volume": volumes,
+        }
+    )
+
+
+def test_dead_bar_counts_names_the_bars_whose_quote_volume_sums_to_zero() -> None:
+    # three hours: traded, not traded at all, traded in one minute only
+    frame = _minutes(0, [5.0] * 60 + [0.0] * 60 + [0.0] * 59 + [1.0])
+    got = va.dead_bar_counts(frame, [(0, None)], HOUR)
+    assert got.member_bars == 3
+    assert got.dead_starts == (HOUR,)
+    assert got.last_live_ns == 2 * HOUR
+
+
+def test_dead_bar_counts_does_not_count_a_bar_without_any_row() -> None:
+    frame = pl.concat([_minutes(0, [0.0] * 60), _minutes(3 * HOUR, [0.0] * 60)])  # hours 1 and 2 have no rows
+    got = va.dead_bar_counts(frame, [(0, None)], HOUR)
+    assert got.member_bars == 2
+    assert got.dead_starts == (0, 3 * HOUR)
+    assert got.last_live_ns is None
+
+
+def test_dead_bar_counts_leaves_out_bars_that_start_outside_the_membership() -> None:
+    frame = _minutes(0, [0.0] * 240)
+    got = va.dead_bar_counts(frame, [(HOUR, 3 * HOUR)], HOUR)
+    assert got.member_bars == 2
+    assert got.dead_starts == (HOUR, 2 * HOUR)
+
+
+def test_dead_bar_counts_groups_by_the_timeframe() -> None:
+    # 8 hours: only hour 5 trades. 1h: 7 dead; 4h: the first block dead, the second alive; 1d: alive
+    volumes = [0.0] * 300 + [2.0] * 60 + [0.0] * 120
+    frame = _minutes(0, volumes)
+    spans = [(0, None)]
+    assert len(va.dead_bar_counts(frame, spans, HOUR).dead_starts) == 7
+    assert va.dead_bar_counts(frame, spans, 4 * HOUR).dead_starts == (0,)
+    day = va.dead_bar_counts(frame, spans, va.DAY_NS)
+    assert day.member_bars == 1 and day.dead_starts == ()
+
+
+def test_dead_bar_counts_reports_the_last_live_bar_even_outside_the_membership() -> None:
+    """The caller tells a live symbol's empty bar from a delisted tail by the symbol's last traded bar."""
+    frame = _minutes(0, [0.0] * 60 + [3.0] * 60)
+    got = va.dead_bar_counts(frame, [(0, HOUR)], HOUR)
+    assert got.dead_starts == (0,) and got.last_live_ns == HOUR
+
+
+def test_dead_bar_counts_of_an_empty_frame_or_null_volume() -> None:
+    empty = va.dead_bar_counts(_minutes(0, []), [(0, None)], HOUR)
+    assert empty.member_bars == 0 and empty.dead_starts == () and empty.last_live_ns is None
+    nulls = _minutes(0, [1.0] * 60).with_columns(pl.lit(None, dtype=pl.Float64).alias("quote_volume"))
+    got = va.dead_bar_counts(nulls, [(0, None)], HOUR)
+    assert got.member_bars == 1 and got.dead_starts == () and got.unknown_bars == 1  # no volume is not "zero"

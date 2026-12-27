@@ -221,3 +221,36 @@ def panel_counts(frame: pl.DataFrame) -> dict[str, object]:
         "big_returns": big,
         "thin_days": int((per_day["n"] < MIN_MEMBERS).sum()),
     }
+
+
+@dataclass(frozen=True, slots=True)
+class DeadBars:
+    """datafill: the bars of one (symbol, month) frame of 1m rows at one timeframe."""
+
+    member_bars: int  # bars that start inside a membership span and have at least one 1m row
+    dead_starts: tuple[int, ...]  # of those, the bars whose quote volume sums to zero (their start times)
+    unknown_bars: int  # of those, the bars with no quote volume value at all (null, never counted as dead)
+    last_live_ns: int | None  # start of the last bar with quote volume > 0, member or not
+
+
+def dead_bar_counts(frame: pl.DataFrame, spans: Sequence[Span], tf_ns: int) -> DeadBars:
+    """Bars built from 1m rows as the panel builds them (a bar exists with one row, its quote volume is the sum of
+    its rows), without the panel's decision delay or as-of edges: a bar is dead when it has rows and no traded
+    value. A bar with no row at all is not a bar here (the panel carries the last one and marks it stale)."""
+    if not frame.height:
+        return DeadBars(0, (), 0, None)
+    bars = (
+        frame.select(
+            (pl.col("event_ns").cast(pl.Int64) // tf_ns * tf_ns).alias("bar"),
+            pl.col("quote_volume").cast(pl.Float64).alias("qv"),
+        )
+        .group_by("bar")
+        .agg(pl.col("qv").sum().alias("qv"), pl.col("qv").count().alias("known"))
+        .sort("bar")
+    )
+    live = bars.filter((pl.col("known") > 0) & (pl.col("qv") > 0))
+    last_live = int(live["bar"][-1]) if live.height else None
+    member = bars.filter(pl.col("bar").map_elements(lambda b: _member(int(b), spans), return_dtype=pl.Boolean))
+    dead = member.filter((pl.col("known") > 0) & (pl.col("qv") <= 0))
+    unknown = member.filter(pl.col("known") == 0)
+    return DeadBars(member.height, tuple(int(b) for b in dead["bar"]), unknown.height, last_live)
