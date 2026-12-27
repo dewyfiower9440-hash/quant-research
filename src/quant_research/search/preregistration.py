@@ -156,7 +156,7 @@ def identity_digest(identity: Mapping[str, object]) -> str:
 
 def check_identity(reg: Registration) -> CheckResult:
     """C6: the campaign config builds, its identity's sha256 is the registered one, it names the reserved
-    arguments, and no seed is a registered (56..90) or repeated one."""
+    arguments, and no seed is a registered (56..92) or repeated one."""
     problems: list[str] = []
     try:
         config = campaign_config(reg.campaign)
