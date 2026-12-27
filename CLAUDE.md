@@ -416,6 +416,17 @@ Stack: Python (uv)
   before the run (both windows positive with monthly-block t >= 2; c = the smaller, cut to 2 figures): NO shape has
   evidence (w1 t 1.48 / -0.18 / 0.41; w2 alone is large), so `c` is not fixed, no probe is planned, the rule is not
   changed, and the "doubt >= 8" defect requirement stays unmet (user decision). The w2 numbers are post-hoc knowledge
+- Value audit of the research-window data (dataval, 2026-12-27, record `docs/measurements/2026-12-27-value-audit.md`,
+  runbook `docs/operations.md` §38): `data/value_audit.py` (counts fixed before any value was read) and
+  `tools/audit_values.py` (member months of universe v2 inside w1 / w2 only, state `run/value-audit/rows.jsonl`,
+  cached panel shards only: it never builds one). Times, prices, OHLC, volumes and funding duplicates are clean.
+  Found and NOT fixed (the user decides): **F1, a critical candidate**: delisted contracts stay tradable members with
+  zero-volume fixed-price bars (`backtest/market.py` tradable = observed, and complete at L1; `vol_target` gives such
+  a name the per-name maximum, `portfolio_vol_target` drops it; 122 member days in w1, 328 in w2, 22 symbol-months;
+  its effect on past results is unmeasured); F2 (medium) building a research-window shard opens the lake
+  files of the month after the window (a holdout month; rows are filtered, traced in code only); F3 187 panel rows
+  carry a stale close and quote volume on days without 1m rows (the as-of join has no tolerance); F4 the last months of delisted symbols have
+  no file (klines 8, funding 10 member-months)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
