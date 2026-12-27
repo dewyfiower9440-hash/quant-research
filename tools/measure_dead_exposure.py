@@ -33,6 +33,7 @@ import polars as pl
 from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.backtest.market import prepare
 from quant_research.backtest.panel import Panel, PanelConfig, select_top_liquidity
+from quant_research.backtest.run import real_panel
 from quant_research.catalog.universe_load import PIT_RULE_V2
 from quant_research.errors import AppError
 from quant_research.strategy.compile import compile_spec
@@ -136,8 +137,14 @@ def measure(panel: Panel, spec: StrategySpec) -> dict[str, float | int]:
         compiled = compile_spec(spec, frame)
     except pl.exceptions.ColumnNotFoundError as e:  # the cached default panel lacks this family's input
         raise MissingInput(f"the panel has no column for this point: {e}") from e
-    market, targets = prepare(
-        spec, compiled, frame, panel.funding, fidelity="L1", config_latency_ns=panel.config.latency_ns
+    market, targets = prepare(  # as `backtest.run.simulate` calls it: the real-panel rule follows the panel's mark
+        spec,
+        compiled,
+        frame,
+        panel.funding,
+        fidelity="L1",
+        config_latency_ns=panel.config.latency_ns,
+        dead_bars=real_panel(panel),
     )
     dead, stale, no_bar = flags(frame, [int(d) for d in market.decisions], market.symbols, panel.config)
     zero_vol: Bools = market.sigma_daily == 0.0
@@ -149,7 +156,8 @@ def measure(panel: Panel, spec: StrategySpec) -> dict[str, float | int]:
 def run(root: Path, loader: Loader, *, rule: str = PIT_RULE_V2, measure: Measure = measure) -> list[dict[str, object]]:
     """Every sample point on every loaded panel. The loader's panels carry no universe (`audit_values.read_cached`):
     they are marked with `rule`, the rule they were loaded under, so that the real-panel rules of ADR-087 apply to
-    them once those exist (addendum 1: a real panel is one whose `universe` is a registered rule)."""
+    them (`measure` passes `dead_bars=real_panel(panel)`, as `simulate` does; addendum 1: a real panel is one whose
+    `universe` is a registered rule)."""
     rows: list[dict[str, object]] = []
     panels = loader(root)
     for window, (loaded, missing) in panels.items():

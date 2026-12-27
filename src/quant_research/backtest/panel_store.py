@@ -43,7 +43,7 @@ from quant_research.data.lake import bulk_files, read_derived_file
 from quant_research.errors import AppError
 from quant_research.strategy.ops import FUNDING, KLINES, MARK, PREMIUM
 
-STORE_VERSION = 2
+STORE_VERSION = 3  # 3 (ADR-087 addendum 2): the shards carry `bar_stale`
 DEFAULT_DATASETS = (KLINES, MARK, PREMIUM, FUNDING)
 
 

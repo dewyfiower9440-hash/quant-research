@@ -420,13 +420,29 @@ Stack: Python (uv)
   runbook `docs/operations.md` §38): `data/value_audit.py` (counts fixed before any value was read) and
   `tools/audit_values.py` (member months of universe v2 inside w1 / w2 only, state `run/value-audit/rows.jsonl`,
   cached panel shards only: it never builds one). Times, prices, OHLC, volumes and funding duplicates are clean.
-  Found and NOT fixed (the user decides): **F1, a critical candidate**: delisted contracts stay tradable members with
-  zero-volume fixed-price bars (`backtest/market.py` tradable = observed, and complete at L1; `vol_target` gives such
-  a name the per-name maximum, `portfolio_vol_target` drops it; 122 member days in w1, 328 in w2, 22 symbol-months;
+  Found (F1 and F3 fixed forward only by btfix, the item below; F2 and F4 open, `datafix`): **F1, a critical
+  candidate**: delisted contracts stayed tradable members with zero-volume fixed-price bars (`backtest/market.py`
+  tradable was observed, and complete at L1; `vol_target` gave such a name the per-name maximum,
+  `portfolio_vol_target` dropped it; 122 member days in w1, 328 in w2, 22 symbol-months;
   its effect on past results is unmeasured); F2 (medium) building a research-window shard opens the lake
   files of the month after the window (a holdout month; rows are filtered, traced in code only); F3 187 panel rows
   carry a stale close and quote volume on days without 1m rows (the as-of join has no tolerance); F4 the last months of delisted symbols have
   no file (klines 8, funding 10 member-months)
+- Dead-bar and stale-bar rules (btfix, 2026-12-27, ADR-087 with addenda 1 and 2, F-031, runbook `docs/operations.md`
+  §39, measurement `docs/measurements/2026-12-27-dead-exposure.md`; fixes F1 and F3 of the value audit, forward only:
+  past verdicts and N 738 stay). On a real panel only (`backtest.run.real_panel`: `Panel.universe` is a registered
+  rule): `prepare(..., dead_bars=True)` makes a bar with quote volume 0 untradable with target 0 (`Market.dead`), and
+  both engines close a held position there at the carried price for stress x (fee + PRIOR half spread)
+  (`engines.forced_exit_rate`, metric `forced_exits`, summed over a combination's ingredients); a carried bar is
+  marked `bar_stale` by `assemble(..., mark_stale=True)` (`load_panel` only; values are NOT nulled: addendum 2
+  replaced decision 4 after the counts were seen), untradable and never dead. On every panel `vol_target` / `equal` /
+  `equal_capped` give weight only with a finite annual vol estimate > 0 (synthetic results and digests unchanged,
+  warm-up targets differ). Experiment key `tradable_rule: 2` (`backtest/run.py` `TRADABLE_RULE`, also in
+  `evaluation_rules()`), `STORE_VERSION` 3: no old shard is read, and none may be built before F2 is fixed (`datafix`).
+  Open: the confirmation on real data after the fix (unverified), delisted symbols whose files end (stale, the
+  position stays), dead-bar counts at 1h / 4h, the paper side (only the vol condition applies: a vol window as long as
+  the feed's 45 days or longer gives no orders), `search/s1.py` `expected_weight` no longer equals `prepare` for
+  `equal` / `equal_capped`. `tools/measure_dead_exposure.py --root ... [--write]` (cached shards only)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

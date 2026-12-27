@@ -207,6 +207,8 @@ def experiment_config(
         run_config["funding_rule"] = FUNDING_RULE
     if config.funding != "settle":  # the defect arm is another experiment; the default keeps every old key
         run_config["funding"] = config.funding
+    if real_panel(panel):  # ADR-087: dead bars are not tradable and are closed; a rule-less panel keeps its key
+        run_config["tradable_rule"] = TRADABLE_RULE
     # c3reg e2: a panel of rule v2 is another experiment than the same setting under v1 (its member flags differ);
     # v1 (c1 / c2) and rule-less (synthetic) panels keep the key they had
     if panel.universe not in (None, PIT_RULE_V1):
@@ -230,10 +232,21 @@ def evaluation_rules(universe: str = "v1") -> str:
     version), another version is named like the key's `universe`, so v1 and v2 entries never stand for each other."""
     if universe not in UNIVERSE_RULES:
         raise ValueError(f"universe {universe!r} is not one of {sorted(UNIVERSE_RULES)}")
-    rules: dict[str, object] = {"funding_rule": FUNDING_RULE}
+    rules: dict[str, object] = {"funding_rule": FUNDING_RULE, "tradable_rule": TRADABLE_RULE}
     if universe != "v1":
         rules["universe"] = universe
     return ",".join(f"{k}={v}" for k, v in sorted(rules.items()))
+
+
+# ADR-087: on a real panel a bar that traded nothing is not tradable and a position held there is closed at the
+# carried price (1 = the rule before: every observed, complete bar trades)
+TRADABLE_RULE = 2
+
+
+def real_panel(panel: Panel) -> bool:
+    """Whether the panel is real data for ADR-087 (addendum 1): it names a registered universe rule
+    (`load_universe_panel`). The synthetic markets name none, so their results and keys stay what they were."""
+    return panel.universe in UNIVERSE_RULES.values()
 
 
 def real_settlements(panel: Panel) -> bool:
@@ -302,6 +315,7 @@ class Simulation:
     funding_applied: int = 0
     funding_real: bool = False  # the panel's settlements name their price source (real data, `real_settlements`)
     funding_sources: dict[str, int] = field(default_factory=dict[str, int])  # paid settlements by price source
+    dead_bars: bool = False  # ADR-087: the real-panel tradable rule applied (`real_panel`)
 
 
 def funding_mode_problem(panel: Panel, config: RunConfig) -> str | None:
@@ -338,6 +352,7 @@ def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
             config_latency_ns=panel.config.latency_ns,
             calibration=config.calibration_table,
             settle_funding=config.funding == "settle",
+            dead_bars=real_panel(panel),
         )
         if config.engine == "vector":
             res = run_vector(
@@ -384,6 +399,7 @@ def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
         funding_applied=market.funding_applied,
         funding_real=real_settlements(panel),
         funding_sources=market.funding_sources,
+        dead_bars=real_panel(panel),
     )
 
 
@@ -398,6 +414,8 @@ def _metrics(spec: StrategySpec, sim: Simulation, config: RunConfig) -> dict[str
         flags.append("L0: close fills without costs, research upper bound only")
     if config.funding == "omit":  # no "not modelled" wording: that makes a missing-data cause (director.failures)
         flags.append("funding_omitted: research-side defect arm (settlements not paid)")
+    if sim.dead_bars:  # ADR-087 decision 2; a panel outside the rule keeps the metrics it had
+        metrics["forced_exits"] = sim.res.forced_exits
     metrics["funding_settlements_in"] = sim.funding_input
     metrics["funding_settlements_applied"] = sim.funding_applied
     dropped = sim.funding_input - sim.funding_applied
@@ -490,6 +508,8 @@ def _evaluate_combination(
         key = f"funding_price_{source}"
         if any(key in p.metrics for p in parts):
             metrics[key] = sum(cast(int, p.metrics.get(key, 0)) for p in parts)
+    if any("forced_exits" in p.metrics for p in parts):  # ADR-087 decision 2: real panels only, every ingredient's
+        metrics["forced_exits"] = sum(cast(int, p.metrics.get("forced_exits", 0)) for p in parts)
     frame = select_top_liquidity(panel.frame, spec.universe.n)
     eligible = "selected" if "selected" in frame.columns else "member"
     resid, beta = residual_series(combined.daily, benchmark_daily(frame, decisions, eligible))

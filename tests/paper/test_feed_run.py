@@ -111,7 +111,9 @@ def _paper_setup(
     policy.apply(msg, verifier.sign(msg), now_ns=T0)
     body = templates()["mean_reversion"].model_dump(mode="json")
     body["universe"] = {"selector": "pit_top_liquidity", "n": 2, "rebalance": "1d"}
-    body["sizing"] = {**body["sizing"], "method": "equal"}
+    # ADR-087 decision 3: no weight without a volatility estimate, also under `equal`; the default window (96 bars)
+    # is as long as this 4-day fixture, so a 48-bar window keeps the estimate warm inside the decision window
+    body["sizing"] = {**body["sizing"], "method": "equal", "vol_window": 48}
     strat = Strategy("h-mr", StrategySpec.model_validate(body), "Paper")
     cfg = PaperConfig("paper-test", capital=10_000.0, lookback_days=4, latency_ns=M, max_wait_ns=5 * M)
     return Settings(data_root=tmp_path), ledger, policy, strat, cfg, q, clock

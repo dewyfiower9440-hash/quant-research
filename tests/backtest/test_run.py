@@ -220,7 +220,9 @@ def test_a_v1_panel_keeps_its_experiment_key(panel: Panel, env: tuple[Catalog, T
     assert panel.universe is None  # precondition: the fixture is built without a universe rule
     _, before = experiment_config(_spec(), panel, catalog, RunConfig(engine="event"))
     _, v1 = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V1), catalog, RunConfig(engine="event"))
-    assert "universe" not in before and v1 == before
+    # ADR-087: as a real panel it carries the tradable rule (results from before the rule are never reused)
+    assert "universe" not in before and "tradable_rule" not in before
+    assert "universe" not in v1 and v1 == {**before, "tradable_rule": 2}
 
 
 def test_the_evaluation_rules_name_a_universe_other_than_v1(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
@@ -231,9 +233,9 @@ def test_the_evaluation_rules_name_a_universe_other_than_v1(panel: Panel, env: t
     from quant_research.catalog.universe_load import PIT_RULE_V2
 
     catalog, _ = env
-    assert evaluation_rules() == evaluation_rules("v1") == f"funding_rule={FUNDING_RULE}"
+    assert evaluation_rules() == evaluation_rules("v1") == f"funding_rule={FUNDING_RULE},tradable_rule=2"
     _, key = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V2), catalog, RunConfig(engine="event"))
-    assert evaluation_rules("v2") == f"funding_rule={FUNDING_RULE},universe={key['universe']}"
+    assert evaluation_rules("v2") == f"funding_rule={FUNDING_RULE},tradable_rule=2,universe={key['universe']}"
     with pytest.raises(ValueError, match="universe"):
         evaluation_rules("v3")
 
@@ -261,10 +263,15 @@ def test_the_evaluation_rules_name_every_rule_value_of_a_real_panels_key(
 ) -> None:
     """c3fix1: `evaluation_rules()` (the absence ledger's rule version) is built from the same values the experiment
     key of a real panel carries, so the two cannot drift apart."""
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V1
+
     catalog, _ = env
-    _, key = experiment_config(_spec(), panel, catalog, RunConfig(engine="event"))
+    real = replace(panel, universe=PIT_RULE_V1)  # a real panel names its universe rule (ADR-087 addendum 1)
+    _, key = experiment_config(_spec(), real, catalog, RunConfig(engine="event"))
     rules = {k: v for k, v in key.items() if k.endswith("_rule")}
-    assert rules == {"funding_rule": FUNDING_RULE}
+    assert rules == {"funding_rule": FUNDING_RULE, "tradable_rule": 2}
     assert evaluation_rules() == ",".join(f"{k}={v}" for k, v in sorted(rules.items()))
 
 
@@ -676,3 +683,109 @@ def test_the_funding_omission_is_refused_on_real_settlements_before_any_trial(
     with pytest.raises(ValueError, match="'settle' or 'omit'"):
         run_backtest(_spec(), panel, catalog, ledger, RunConfig(engine="event", funding=cast(FundingMode, "skip")))
     assert _count(ledger, "trial") == before
+
+
+# --- ADR-087 (btfix): the tradable rule of real panels ---------------------------------------------------------------
+
+
+def _dead_from_a_held_bar(panel: Panel, symbol: str) -> tuple[Panel, int]:
+    """The panel with `symbol` trading nothing (zero volume, price fixed) from a bar on which the spec holds it under
+    the old rule, so a forced exit must follow; returns that bar's index too."""
+    spec = _spec()
+    frame = select_top_liquidity(panel.frame, spec.universe.n)
+    market, targets = prepare(spec, compile_spec(spec, frame), frame, panel.funding, fidelity="L1")
+    i = market.symbols.index(symbol)
+    held = np.nonzero(targets.weight[:, i])[0]
+    assert len(held) > 0  # precondition: the spec holds the symbol at some bar
+    t = int(held[len(held) // 2])
+    cut = int(market.decisions[t]) + 1  # dead from the NEXT decision on: the position is open when the bar dies
+    last = panel.frame.filter((pl.col("symbol") == symbol) & (pl.col("decision_ns") < cut)).sort("decision_ns").tail(1)
+    fixed = float(last["close"][0])
+    dying = (pl.col("symbol") == symbol) & (pl.col("decision_ns") >= cut)
+    prices = [
+        c for c in panel.frame.columns if c in ("open", "high", "low", "close", "exec_open", "exec_high", "exec_low")
+    ]
+    frame2 = panel.frame.with_columns(
+        pl.when(dying).then(0.0).otherwise(pl.col("quote_volume")).alias("quote_volume"),
+        *[pl.when(dying).then(fixed).otherwise(pl.col(c)).alias(c) for c in prices],
+    )
+    return Panel(frame2, panel.funding, panel.files, panel.config), t
+
+
+def test_a_real_panel_keys_the_tradable_rule_and_a_panel_without_a_universe_does_not(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """ADR-087 decision 5: results before and after the rule never share an experiment key; a panel that names no
+    universe rule (every synthetic market) keeps the key it had."""
+    from dataclasses import replace
+
+    from quant_research.backtest.run import TRADABLE_RULE, real_panel
+    from quant_research.catalog.universe_load import PIT_RULE_V1, PIT_RULE_V2
+
+    catalog, _ = env
+    assert TRADABLE_RULE == 2
+    assert not real_panel(panel)
+    _, plain = experiment_config(_spec(), panel, catalog, RunConfig(engine="event"))
+    assert "tradable_rule" not in plain
+    for rule in (PIT_RULE_V1, PIT_RULE_V2):
+        marked = replace(panel, universe=rule)
+        assert real_panel(marked)
+        _, key = experiment_config(_spec(), marked, catalog, RunConfig(engine="event"))
+        assert key["tradable_rule"] == 2
+        assert {k: v for k, v in key.items() if k not in ("tradable_rule", "universe")} == plain
+    assert evaluation_rules() == f"funding_rule={FUNDING_RULE},tradable_rule={TRADABLE_RULE}"
+
+
+@pytest.mark.parametrize("engine", ["event", "vector"])
+def test_a_real_panel_closes_a_position_on_a_dead_bar_and_records_it(
+    engine: str, panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V2
+
+    catalog, ledger = env
+    dying, _ = _dead_from_a_held_bar(panel, "CCC")
+    config = RunConfig(engine="event" if engine == "event" else "vector")
+    old = run_backtest(_spec(), dying, catalog, ledger, config)  # no universe: the rule before ADR-087
+    new = run_backtest(_spec(), replace(dying, universe=PIT_RULE_V2), catalog, ledger, config)
+    assert "forced_exits" not in old.metrics  # a panel outside the rule records nothing new
+    assert new.metrics["forced_exits"] == 1
+    assert new.metrics != old.metrics
+
+
+def test_both_engines_agree_on_a_real_panel_with_a_dead_bar(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V2
+
+    catalog, ledger = env
+    dying = replace(_dead_from_a_held_bar(panel, "CCC")[0], universe=PIT_RULE_V2)
+    ev = run_backtest(_spec(), dying, catalog, ledger, RunConfig(engine="event"))
+    vec = run_backtest(_spec(), dying, catalog, ledger, RunConfig(engine="vector"))
+    assert ev.metrics["forced_exits"] == vec.metrics["forced_exits"] == 1
+    assert vec.metrics["final_equity"] == pytest.approx(ev.metrics["final_equity"], rel=1e-9)
+
+
+def test_a_combination_on_a_real_panel_records_the_forced_exits_of_all_its_ingredients(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """ADR-087 decision 2 (review): a combined run sums its ingredients' forced exits, as it sums their settlements."""
+    from dataclasses import replace
+
+    from quant_research.catalog.universe_load import PIT_RULE_V2
+    from quant_research.strategy.spec import Combiner, combination
+
+    catalog, ledger = env
+    dying, _ = _dead_from_a_held_bar(panel, "CCC")
+    real = replace(dying, universe=PIT_RULE_V2)
+    a = _spec()
+    b = _spec(execution={**a.model_dump(mode="json")["execution"], "min_trade_weight": 0.01})
+    assert a != b
+    config = RunConfig(engine="event")
+    single = [run_backtest(s, real, catalog, ledger, config) for s in (a, b)]
+    each = [cast("int", o.metrics["forced_exits"]) for o in single]
+    assert all(e >= 1 for e in each)  # precondition: EVERY ingredient is closed there, so a sum differs from a max
+    combo = combination((a, b), Combiner(kind="equal"))
+    assert run_backtest(combo, real, catalog, ledger, config).metrics["forced_exits"] == sum(each)
+    assert "forced_exits" not in run_backtest(combo, dying, catalog, ledger, config).metrics

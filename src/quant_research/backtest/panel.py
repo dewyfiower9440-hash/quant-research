@@ -136,15 +136,26 @@ def assemble(
     spot: pl.DataFrame | None = None,
     spot_multiplier: float = 1.0,
     market: Mapping[str, pl.DataFrame] | None = None,
+    mark_stale: bool = False,
 ) -> pl.DataFrame:
     """Pure assembly from 1m frames that already carry `available_ns` (PointInTime.rows_visible). `metrics` /
     `spot` (v2.3 step 7) add their columns only when given (an empty frame: asked for but no rows -> null columns),
     so the panels of families that do not read them stay as they were. `market` (P4b-2): the visible rows of each
-    market dataset asked for (`MARKET_DATASETS`), keyed by dataset id, under the same rule."""
+    market dataset asked for (`MARKET_DATASETS`), keyed by dataset id, under the same rule. `mark_stale` (ADR-087
+    addendum 2, `load_panel` only): adds `bar_stale`, true where the row carries a bar other than the one its
+    decision reads (the carried values are kept)."""
     tf = config.timeframe_ns
     grid = pl.DataFrame({"symbol": list(symbols)}).join(decisions.to_frame(), how="cross")
     feature = bars(klines, tf).rename({"start_ns": "bar_start_ns"})
     out = _asof(grid, feature, "available_ns").drop("available_ns")
+    # ADR-087 addendum 2: the as-of join has no tolerance, so a decision whose own bar is missing (no minute rows,
+    # or not available yet) carries the bar before it. The values stay; the row says that they are carried
+    # (`mark_stale`: `load_panel` only, so real panels; every other caller's frame keeps the columns it had)
+    if mark_stale:
+        own_bar = pl.col("decision_ns") - config.decision_delay_ns - tf
+        out = out.with_columns(
+            (pl.col("bar_start_ns").is_not_null() & (pl.col("bar_start_ns") != own_bar)).alias("bar_stale")
+        )
     for frame, prefix in ((mark, "mark_"), (premium, "premium_")):
         if frame is not None and frame.height:
             extra = bars(
@@ -476,6 +487,7 @@ def load_panel(
                 members=members,
                 metrics=frames.get(METRICS, pl.DataFrame()) if METRICS in datasets else None,
                 spot=frames.get(SPOT, pl.DataFrame()) if SPOT in datasets else None,
+                mark_stale=True,
                 spot_multiplier=multiplier,
                 market=market or None,
             )

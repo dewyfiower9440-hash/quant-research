@@ -118,6 +118,7 @@ COLUMNS_BEFORE: list[tuple[str, str]] = [
     ("minutes", "Int64"),
     ("volume", "Float64"),
     ("quote_volume", "Float64"),
+    ("bar_stale", "Boolean"),  # ADR-087 addendum 2: a loaded (real) panel marks a carried bar
     ("mark_close", "Float64"),
     ("premium_close", "Float64"),
     ("funding_rate", "Float64"),

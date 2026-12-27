@@ -362,3 +362,19 @@ def test_a_lake_file_appearing_during_a_build_is_refused(
     with pytest.raises(ShardError, match="changed"):
         store.shard(PointInTime(catalog), root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=(KLINES,))
     assert not list(store.root.glob("*.json"))
+
+
+def test_the_store_version_is_part_of_the_shard_key(env: tuple[Catalog, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-087 addendum 2: version 3 shards carry `bar_stale`; a shard of another version is never reused."""
+    from quant_research.backtest import panel_store
+
+    catalog, root = env
+    store = PanelStore(root / "cache" / "panels")
+    pit = PointInTime(catalog)
+    assert panel_store.STORE_VERSION == 3
+    meta, built = store.shard(pit, root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=(KLINES,))
+    assert built
+    assert "bar_stale" in store.read(meta)[0].columns
+    monkeypatch.setattr(panel_store, "STORE_VERSION", 2)
+    other, rebuilt = store.shard(pit, root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=(KLINES,))
+    assert rebuilt and other.key != meta.key

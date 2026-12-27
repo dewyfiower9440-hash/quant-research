@@ -42,7 +42,8 @@ class Market:
     decisions: npt.NDArray[np.int64]  # (T,)
     symbols: list[str]  # (N,)
     price: F64  # (T, N) fill price at decision t (carried forward over missing data)
-    tradable: npt.NDArray[np.bool_]  # (T, N) fill price observed and interval complete
+    # (T, N) fill price observed and (L1) interval complete; on a real panel (ADR-087) also no dead and no stale bar
+    tradable: npt.NDArray[np.bool_]
     high: F64  # (T, N) interval high / low (NaN if missing)
     low: F64
     mark_high: F64
@@ -63,6 +64,9 @@ class Market:
     funding_applied: int = 0
     # ADR-080 addendum: the paid settlements by price source ("mark" | "index" | "last"); empty for synthetic markets
     funding_sources: dict[str, int] = field(default_factory=dict[str, int])
+    # ADR-087: (T, N) the bar the decision reads traded nothing (quote volume 0); real panels only, None for a
+    # synthetic market. A dead bar is never tradable, its target is 0 and the engines close a position held there
+    dead: npt.NDArray[np.bool_] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +188,11 @@ def prepare(
     config_latency_ns: int = 0,
     calibration: CostCalibration | None = None,
     settle_funding: bool = True,
+    dead_bars: bool = False,
 ) -> tuple[Market, Targets]:
+    """`dead_bars` (ADR-087, real panels only: `backtest.run.real_panel`): a bar that traded nothing (quote volume
+    0) is not tradable, carries no target and is reported as `Market.dead`, so the engines close what is held
+    there. Off (a synthetic market), nothing reads the volume and `Market.dead` is None."""
     if fidelity == "L2":
         raise FidelityUnavailable("L2 fidelity needs aggTrades replay; aggTrades are not collected (T2)")
     frame = panel.join(compiled.frame, on=["symbol", "decision_ns"], how="left").sort(["decision_ns", "symbol"])
@@ -224,6 +232,22 @@ def prepare(
         == 1.0
     )
     tradable = observed & (complete if fidelity == "L1" else True)
+    dead: npt.NDArray[np.bool_] | None = None
+    if dead_bars:  # a missing volume (no bar, a gap) is NaN here and so never dead (ADR-087 addendum 1)
+        gone: npt.NDArray[np.bool_] = np.asarray(
+            _matrix(frame, "quote_volume", decisions, symbols, grid=grid) <= 0.0, dtype=np.bool_
+        )
+        if "bar_stale" in frame.columns:  # addendum 2: a carried bar is a gap: no order, and never a dead bar
+            stale = (
+                _matrix(
+                    frame.with_columns(pl.col("bar_stale").cast(pl.Float64)), "bar_stale", decisions, symbols, grid=grid
+                )
+                == 1.0
+            )
+            gone = gone & ~stale
+            tradable = tradable & ~stale
+        tradable = tradable & ~gone
+        dead = gone
     # carry the last observed price over missing data (no trading there); NaN until a symbol's first price
     rows: npt.NDArray[np.int64] = np.arange(raw_price.shape[0], dtype=np.int64)
     cols: npt.NDArray[np.int64] = np.arange(raw_price.shape[1], dtype=np.int64)
@@ -252,6 +276,8 @@ def prepare(
         eligible &= np.array([s in spec.universe.symbols for s in symbols])[None, :]
     desire = np.where(long_ & ~short_, 1, np.where(short_ & ~long_, -1, 0)).astype(np.int8)
     desire = np.where(eligible, desire, 0).astype(np.int8)
+    if dead is not None:  # no target on a dead bar; under the portfolio sizing the others share the target
+        desire = np.where(dead, 0, desire).astype(np.int8)
     lev, n = spec.sizing.max_leverage, spec.universe.n
     if spec.sizing.method == "portfolio_vol_target":  # ADR-059: the names with a signal share the target
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -274,7 +300,9 @@ def prepare(
         else:
             with np.errstate(divide="ignore", invalid="ignore"):
                 size = np.minimum(spec.sizing.target_ann_vol / sigma_ann, lev) / n
-        size = np.where(np.isfinite(size) & (size > 0), size, 0.0)
+        # ADR-087 decision 3: no weight without a positive, finite volatility estimate (target / 0 was the
+        # per-name maximum, and the equal sizings never looked at the estimate)
+        size = np.where(np.isfinite(size) & (size > 0) & np.isfinite(sigma_ann) & (sigma_ann > 0), size, 0.0)
         desire = np.where(size > 0, desire, 0).astype(np.int8)  # no volatility estimate yet: no position
         weight = (desire * size).astype(np.float64)
     # funding settlements inside [d_t + latency, d_{t+1} + latency)
@@ -340,6 +368,7 @@ def prepare(
         funding_input=funding_input,
         funding_applied=funding_applied,
         funding_sources=funding_sources,
+        dead=dead,
     )
     return market, Targets(weight=weight, desire=desire)
 

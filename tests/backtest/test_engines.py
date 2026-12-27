@@ -338,3 +338,106 @@ def test_the_prior_floor_keeps_a_calibrated_spread_below_the_prior_at_the_prior(
     floored = run_event(m, t, replace(COST, prior_floor=True), capital=C0, fidelity="L1", n_universe=1)
     plain = run_event(market([[100.0], [100.0]]), t, COST, capital=C0, fidelity="L1", n_universe=1)
     assert floored.costs == pytest.approx(plain.costs, rel=1e-12)
+
+
+# --- ADR-087 (btfix): a dead bar closes the position (forced exit) in both engines ---------------------------------
+
+
+def _with_dead(m: Market, dead: list[list[bool]]) -> Market:
+    return replace(m, dead=np.array(dead, dtype=np.bool_))
+
+
+def test_a_held_name_is_closed_on_its_dead_bar_at_the_carried_price_for_the_prior_cost_in_both_engines() -> None:
+    """Decisions 1 and 2: bar 2 traded nothing. The position is closed there although the bar is not tradable, at
+    the carried price, for stress x (fee + the PRIOR half spread): the calibrated 100 bp spread and the impact are
+    not charged (a dead bar has no quote and no volume)."""
+    wide = FEE + 0.01
+    base = market([[100.0], [100.0], [100.0], [100.0]], tradable=[[True], [True], [False], [False]])
+    m = _with_dead(replace(base, half_spread=np.full((4, 1), 0.01)), [[False], [False], [True], [True]])
+    t = targets([[1.0], [1.0], [0.0], [0.0]])
+    q0 = C0 / 100.0
+    cash = C0 - q0 * 100.0 - wide * q0 * 100.0
+    e1 = cash + q0 * 100.0
+    q1 = e1 / 100.0
+    cash += -(q1 - q0) * 100.0 - wide * abs(q1 - q0) * 100.0
+    e2 = cash + q1 * 100.0
+    final = cash + q1 * 100.0 - R * q1 * 100.0  # the forced exit at bar 2
+    expected = [C0, e1, e2, final]
+    ev = run_event(m, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    vec = run_vector(m, t, COST, capital=C0, fidelity="L1", n_universe=1, stateless=True)
+    assert ev.equity.tolist() == pytest.approx(expected, rel=1e-12)
+    assert vec.equity.tolist() == pytest.approx(expected, rel=1e-12)
+    assert (ev.forced_exits, vec.forced_exits) == (1, 1)
+    assert (ev.position_bars, vec.position_bars) == (2, 2)  # nothing is held over the dead bars
+    assert ev.gap_loss.tolist() == [0.0] * 4 and vec.gap_loss.tolist() == [0.0] * 4
+
+
+def test_without_a_dead_matrix_an_untradable_bar_still_holds_the_position() -> None:
+    """Synthetic markets carry no `dead` matrix: the engines behave exactly as before (the position is held)."""
+    m = market([[100.0], [100.0], [100.0], [100.0]], tradable=[[True], [True], [False], [False]])
+    assert m.dead is None
+    t = targets([[1.0], [1.0], [0.0], [0.0]])
+    ev = run_event(m, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    vec = run_vector(m, t, COST, capital=C0, fidelity="L1", n_universe=1, stateless=True)
+    assert (ev.forced_exits, vec.forced_exits) == (0, 0)
+    assert (ev.position_bars, vec.position_bars) == (3, 3)
+
+
+def test_a_forced_exit_ignores_the_rebalance_schedule_and_a_target_that_still_wants_the_name() -> None:
+    """Bar 1 is between rebalances (k = 2) and the target still holds the name on a bar marked tradable: the
+    position goes anyway and does not come back while the bars stay dead."""
+    m = _with_dead(market([[100.0], [100.0], [100.0], [100.0]]), [[False], [True], [True], [False]])
+    t = targets([[1.0], [1.0], [1.0], [1.0]])
+    for k in (1, 2):
+        ev = run_event(m, t, COST, capital=C0, fidelity="L1", n_universe=1, rebalance_bars=k)
+        vec = run_vector(m, t, COST, capital=C0, fidelity="L1", n_universe=1, stateless=True, rebalance_bars=k)
+        assert (ev.forced_exits, vec.forced_exits) == (1, 1)
+        assert (ev.position_bars, vec.position_bars) == (1, 1)
+        np.testing.assert_allclose(ev.equity, vec.equity, rtol=1e-12)
+        assert ev.equity[2] == pytest.approx(C0 - 2 * R * C0, rel=1e-9)  # in at bar 0, out at bar 1
+
+
+def test_a_forced_exit_costs_nothing_at_l0() -> None:
+    m = _with_dead(market([[100.0], [100.0], [100.0]]), [[False], [True], [False]])
+    t = targets([[1.0], [1.0], [0.0]])
+    ev = run_event(m, t, COST, capital=C0, fidelity="L0", n_universe=1)
+    vec = run_vector(m, t, COST, capital=C0, fidelity="L0", n_universe=1, stateless=True)
+    assert ev.equity.tolist() == [C0, C0, C0] and vec.equity.tolist() == [C0, C0, C0]
+    assert (ev.forced_exits, vec.forced_exits) == (1, 1)
+
+
+def test_the_forced_exit_takes_the_stress_factor() -> None:
+    m = _with_dead(market([[100.0], [100.0], [100.0]]), [[False], [True], [False]])
+    t = targets([[1.0], [0.0], [0.0]])
+    ev = run_event(m, t, COST.stressed(3.0), capital=C0, fidelity="L1", n_universe=1)
+    q = C0 / 100.0
+    assert ev.costs == pytest.approx(3 * R * C0 + 3 * R * q * 100.0, rel=1e-12)
+
+
+@st.composite
+def dead_scenarios(draw: st.DrawFn) -> tuple[Market, Targets]:
+    m, t = draw(scenarios())
+    shape = m.price.shape
+    dead = np.array(
+        draw(
+            st.lists(
+                st.lists(st.booleans(), min_size=shape[1], max_size=shape[1]), min_size=shape[0], max_size=shape[0]
+            )
+        )
+    )
+    return replace(m, dead=dead, tradable=m.tradable & ~dead), t
+
+
+@settings(max_examples=300, deadline=None)
+@given(dead_scenarios())
+def test_engines_agree_on_every_stateless_scenario_with_dead_bars(case: tuple[Market, Targets]) -> None:
+    m, t = case
+    ev = run_event(m, t, COST, capital=C0, fidelity="L1", n_universe=1)
+    vec = run_vector(m, t, COST, capital=C0, fidelity="L1", n_universe=1, stateless=True)
+    assert ev.liquidations == 0 and not vec.liquidation_unmodelled
+    np.testing.assert_allclose(ev.equity, vec.equity, rtol=1e-9, atol=1e-9)
+    assert ev.costs == pytest.approx(vec.costs, rel=1e-9, abs=1e-9)
+    assert ev.forced_exits == vec.forced_exits
+    assert (ev.entries, ev.trades) == (vec.entries, vec.trades)  # a re-entry after a forced exit is one entry in both
+    assert ev.position_bars == vec.position_bars
+    np.testing.assert_allclose(ev.gap_loss, vec.gap_loss, rtol=1e-9, atol=1e-9)

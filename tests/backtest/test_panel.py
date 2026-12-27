@@ -639,3 +639,29 @@ def test_top_liquidity_selection_cache_lets_go_of_a_frame_nobody_holds() -> None
     gc.collect()
     assert alive() is None  # nothing in the cache kept the frame
     assert selection_cache_info().size == held - 2  # both entries of the dropped frame are gone, results included
+
+
+# --- ADR-087 addendum 2 (btfix): a carried bar is marked, not erased ------------------------------------------------
+
+
+def test_a_row_that_carries_an_older_bar_is_marked_stale_and_keeps_the_carried_values() -> None:
+    """A bar without any minute (a day the lake has no rows for) leaves its decision with the bar before it. The
+    values stay (erasing them would empty every rolling window that crosses the gap); `bar_stale` says so."""
+    cfg = PanelConfig(5 * M)
+    decisions = decision_grid(T0, T0 + 10 * M, cfg)  # bars [0,5), [5,10), [10,15)
+    gap = assemble(decisions, ["A"], minutes("A", 20, skip=(5, 6, 7, 8, 9)), cfg, mark_stale=True)
+    assert gap["bar_start_ns"].to_list() == [T0, T0, T0 + 10 * M]
+    assert gap["bar_stale"].to_list() == [False, True, False]
+    assert gap["close"].to_list() == [104.25, 104.25, 114.25]
+    whole = assemble(decisions, ["A"], minutes("A", 20), cfg, mark_stale=True)
+    assert whole["bar_stale"].to_list() == [False, False, False]
+    # only the real-panel loader asks for the mark: every other frame keeps the columns it had (synthetic markets)
+    assert "bar_stale" not in assemble(decisions, ["A"], minutes("A", 20), cfg).columns
+
+
+def test_a_row_without_any_bar_is_not_stale_and_a_late_bar_is() -> None:
+    cfg = PanelConfig(5 * M)
+    decisions = decision_grid(T0, T0 + 5 * M, cfg)
+    late = assemble(decisions, ["A"], minutes("A", 15, lag=3 * M), cfg, mark_stale=True)  # at 11m the older bar
+    assert late["close"].to_list() == [None, 104.25]
+    assert late["bar_stale"].to_list() == [False, True]

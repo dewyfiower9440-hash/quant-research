@@ -8,6 +8,7 @@ import io
 import json
 import runpy
 import types
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -145,6 +146,20 @@ def test_measure_reads_a_trimmed_panel_end_to_end_and_sees_the_dead_name() -> No
     assert out["stale_rows"] == 0  # every row carries the bar its decision reads
     assert out["no_bar_rows"] == 0  # a name without a row cannot carry weight
     assert out["tradable_dead_rows"] == 30  # the rule before ADR-087 lets every dead bar trade
+
+
+def test_measure_on_a_panel_marked_real_finds_no_weight_on_dead_bars_or_zero_volatility_names() -> None:
+    """ADR-087 decision 6, the confirmation after the fix: under the real-panel rule nothing is held on a dead bar,
+    no dead bar is tradable and no name without volatility carries weight."""
+    sample = cast("list[tuple[str, str, Any]]", _fn("sample")())
+    for sizing in ("equal_capped", "portfolio_vol_target:40"):
+        spec = next(s for f, z, s in sample if f == "low_vol" and z == sizing)
+        old = cast("dict[str, float | int]", _fn("measure")(_hand_panel(), spec))
+        new = cast("dict[str, float | int]", _fn("measure")(replace(_hand_panel(), universe=PIT_RULE_V2), spec))
+        assert old["dead_rows"] > 0  # precondition: the unmarked panel still shows the defect
+        assert (new["dead_rows"], new["dead_share"], new["tradable_dead_rows"]) == (0, 0.0, 0)
+        assert (new["zero_vol_rows"], new["zero_vol_share"]) == (0, 0.0)
+        assert new["weighted_rows"] > 0
 
 
 def test_run_marks_the_panel_with_the_universe_rule_so_that_the_real_panel_rules_apply(tmp_path: Path) -> None:

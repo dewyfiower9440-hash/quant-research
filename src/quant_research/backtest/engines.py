@@ -6,7 +6,9 @@ Shared conventions (both engines):
 - a target weight w (fraction of equity) becomes a quantity q = w * equity[t] / price[t];
 - trading costs = rate(notional) * |traded notional| (fee + half spread + impact, `market.trade_rate`);
 - funding: every settlement inside interval t pays -q * mark * rate (longs pay positive rates);
-- missing data: no orders where `tradable` is False; the position is simply held (§9 "거래 금지").
+- missing data: no orders where `tradable` is False; the position is simply held (§9 "거래 금지"), except on a dead
+  bar (`Market.dead`, ADR-087, real panels only): there the position is closed at the carried price for
+  `forced_exit_rate` and counted in `forced_exits`.
 The event engine keeps quantities and cash per symbol and also handles path-dependent exits (time stop,
 ATR stop, liquidation on the interval's mark high / low). The vector engine keeps weights, supports only
 stateless rules, and flags (does not model) intervals in which a liquidation would have been possible.
@@ -40,6 +42,7 @@ class EngineResult:
     entries: int = 0
     liquidations: int = 0
     stops: int = 0
+    forced_exits: int = 0  # ADR-087: positions closed because their bar traded nothing (a dead bar)
     liquidation_unmodelled: bool = False
     notes: list[str] = field(default_factory=lambda: list[str]())
     # §9 worst case for missing data: per interval, the adverse range of positions held where no order was
@@ -67,6 +70,14 @@ def _rate(cost: CostModel, market: Market, t: int, i: int, notional: float, fide
         half_spread=None if market.half_spread is None else float(market.half_spread[t, i]),
         impact_k=None if market.impact_k is None else float(market.impact_k[i]),
     )
+
+
+def forced_exit_rate(cost: CostModel, fidelity: Fidelity) -> float:
+    """ADR-087 decision 2 (addendum 1): the cost rate of closing a position on a dead bar. Stress x (fee + the
+    PRIOR half spread): no calibrated value and no impact, since a dead bar has neither a quote nor a volume."""
+    if fidelity == "L0":
+        return 0.0
+    return cost.stress * (cost.fee + cost.half_spread)
 
 
 def _liquidation_price(entry: float, side: int, weight: float, n_universe: int, cost: CostModel) -> float:
@@ -125,10 +136,18 @@ def run_vector(
             target = np.where(small, drift, target)
         may_trade = market.tradable[t] & schedule[t]
         w: F64 = np.zeros(N) if last else np.asarray(np.where(may_trade, target, drift), dtype=np.float64)
+        forced: npt.NDArray[np.bool_] | None = None
+        if market.dead is not None:  # ADR-087: a dead bar holds nothing, whatever the schedule or the target says
+            w = np.asarray(np.where(market.dead[t], 0.0, w), dtype=np.float64)
+            forced = market.dead[t] & (drift != 0)
         notional = np.abs(w - drift) * e
         step_cost = 0.0
         for i in np.nonzero(notional > 1e-12)[0]:
-            step_cost += _rate(cost, market, t, int(i), float(notional[i]), fidelity) * float(notional[i])
+            if forced is not None and forced[i]:
+                step_cost += forced_exit_rate(cost, fidelity) * float(notional[i])
+                out.forced_exits += 1
+            else:
+                step_cost += _rate(cost, market, t, int(i), float(notional[i]), fidelity) * float(notional[i])
             out.trades += 1
             out.traded_notional += float(notional[i])
         out.costs += step_cost
@@ -194,14 +213,18 @@ def run_event(
     cash = capital
     pos = [_Position() for _ in range(N)]
 
-    def trade(t: int, i: int, new_q: float, fill: float) -> None:
+    def trade(t: int, i: int, new_q: float, fill: float, *, forced: bool = False) -> None:
         nonlocal cash
         p = pos[i]
         delta = new_q - p.q
         notional = abs(delta) * fill
         if notional <= 1e-12:
             return
-        rate = _rate(cost, market, t, i, notional, fidelity)
+        if forced:  # ADR-087: a position closed on a dead bar
+            rate = forced_exit_rate(cost, fidelity)
+            out.forced_exits += 1
+        else:
+            rate = _rate(cost, market, t, i, notional, fidelity)
         cash -= delta * fill + rate * notional
         out.costs += rate * notional
         out.trades += 1
@@ -218,11 +241,16 @@ def run_event(
         if t == T - 1:
             for i, p in enumerate(pos):
                 if p.q != 0:
-                    trade(t, i, 0.0, float(price[i]))
+                    trade(t, i, 0.0, float(price[i]), forced=market.dead is not None and bool(market.dead[t, i]))
                     flatten(p)
             out.equity[t] = cash
             break
         for i, p in enumerate(pos):
+            if market.dead is not None and market.dead[t, i]:
+                if p.q != 0:  # ADR-087: closed at the carried price; no order goes out on a dead bar
+                    trade(t, i, 0.0, float(price[i]), forced=True)
+                    flatten(p)
+                continue
             if not market.tradable[t, i]:
                 continue  # no orders on missing data; the position is held
             desire = int(targets.desire[t, i])

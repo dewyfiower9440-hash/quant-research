@@ -263,7 +263,7 @@ def test_each_area_carries_the_evaluation_rules_the_campaign_judges_under() -> N
     versions_by_area = cast(Callable[..., dict[str, Any]], TOOL["versions_by_area"])
     cells = [Cell("momentum", "1d", 100, "w1")]
     got = versions_by_area(cells, {"w1": {}}, {}, {}, harness="h", space="v5")
-    assert got["momentum"].rules == evaluation_rules() == "funding_rule=2"
+    assert got["momentum"].rules == evaluation_rules() == "funding_rule=2,tradable_rule=2"
     other = versions_by_area(cells, {"w1": {}}, {}, {}, harness="h", space="v5", rules="funding_rule=3")
     assert other["momentum"].rules == "funding_rule=3"
 
