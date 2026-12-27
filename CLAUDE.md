@@ -420,15 +420,15 @@ Stack: Python (uv)
   runbook `docs/operations.md` §38): `data/value_audit.py` (counts fixed before any value was read) and
   `tools/audit_values.py` (member months of universe v2 inside w1 / w2 only, state `run/value-audit/rows.jsonl`,
   cached panel shards only: it never builds one). Times, prices, OHLC, volumes and funding duplicates are clean.
-  Found (F1 and F3 fixed forward only by btfix, the item below; F2 and F4 open, `datafix`): **F1, a critical
+  Found (F1 and F3 fixed forward only by btfix, the item below; F2 fixed by datafix, the item after it; F4 open, `datafill`): **F1, a critical
   candidate**: delisted contracts stayed tradable members with zero-volume fixed-price bars (`backtest/market.py`
   tradable was observed, and complete at L1; `vol_target` gave such a name the per-name maximum,
   `portfolio_vol_target` dropped it; 122 member days in w1, 328 in w2, 22 symbol-months;
-  its effect on past results is unmeasured); F2 (medium) building a research-window shard opens the lake
+  its effect on past results is unmeasured); F2 (medium) building a research-window shard opened the lake
   files of the month after the window (a holdout month; rows are filtered, traced in code only); F3 187 panel rows
   carry a stale close and quote volume on days without 1m rows (the as-of join has no tolerance); F4 the last months of delisted symbols have
   no file (klines 8, funding 10 member-months)
-- Dead-bar and stale-bar rules (btfix, 2026-12-27, ADR-087 with addenda 1 and 2, F-031, runbook `docs/operations.md`
+- Dead-bar and stale-bar rules (btfix, 2026-12-27, ADR-087 with addenda 1 to 3, F-031, runbook `docs/operations.md`
   §39, measurement `docs/measurements/2026-12-27-dead-exposure.md`; fixes F1 and F3 of the value audit, forward only:
   past verdicts and N 738 stay). On a real panel only (`backtest.run.real_panel`: `Panel.universe` is a registered
   rule): `prepare(..., dead_bars=True)` makes a bar with quote volume 0 untradable with target 0 (`Market.dead`), and
@@ -438,11 +438,24 @@ Stack: Python (uv)
   replaced decision 4 after the counts were seen), untradable and never dead. On every panel `vol_target` / `equal` /
   `equal_capped` give weight only with a finite annual vol estimate > 0 (synthetic results and digests unchanged,
   warm-up targets differ). Experiment key `tradable_rule: 2` (`backtest/run.py` `TRADABLE_RULE`, also in
-  `evaluation_rules()`), `STORE_VERSION` 3: no old shard is read, and none may be built before F2 is fixed (`datafix`).
-  Open: the confirmation on real data after the fix (unverified), delisted symbols whose files end (stale, the
+  `evaluation_rules()`), `STORE_VERSION` 3: no old shard is read.
+  Open: delisted symbols whose files end (stale, the
   position stays), dead-bar counts at 1h / 4h, the paper side (only the vol condition applies: a vol window as long as
   the feed's 45 days or longer gives no orders), `search/s1.py` `expected_weight` no longer equals `prepare` for
-  `equal` / `equal_capped`. `tools/measure_dead_exposure.py --root ... [--write]` (cached shards only)
+  `equal` / `equal_capped` (its docstring says so since datafix). `tools/measure_dead_exposure.py --root ... [--build] [--write]`
+- Research panels open research-window months only (datafix, 2026-12-27, F-032, "ADR-087 보강 3" in
+  `docs/decisions.md`; fixes F2 of the value audit): `data/access.py` `months_in_windows` and
+  `PointInTime.readable_months` (research role: the months that overlap a research window of THAT dataset; other
+  roles unchanged), used by `load_panel`'s reads and by `PanelStore.key`. A left-out month that has files makes
+  `load_panel` check the span without opening them (also for the index when a settlement needs it), so a span
+  outside a dataset's windows is refused as before, never read as missing data. Panel values are unchanged (tested
+  against an unfiltered `PointInTime`); file lists and shard keys changed, so every shard built before commit
+  `98637f2` is unreadable. `tools/measure_dead_exposure.py --build` builds missing shards and refuses a panel whose
+  files name a month outside the catalog's research windows or its own `WINDOWS`. Built 2026-12-27: 576 1d shards
+  (w1 153, w2 423, universe v2); on them the 72 sample rows have dead share 0, tradable dead cells 0, zero-vol share
+  0 (recount matched; true almost by construction, not a measure of the effect on past results, which stays
+  unmeasured). Old shards (about 3.4 GB) are still on disk, deleting them is the user's decision. Next: `datafill`
+  (F4, the stopped bulk downloads, 1h / 4h dead-bar counts)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
