@@ -1,0 +1,29 @@
+# Paper trading (Phase 6): the Linux form of tools/register_paper_task.ps1. One tick every 10 minutes against the
+# lake's quotes; no orders leave this host. The interpreter is the paper environment of
+# tools/build_runtime_env.sh paper (a COPY of the project with _build_sha.txt), never the project's .venv (v2.5 N01).
+# Not enabled by the install script. Before the first start (docs/operations.md): the policy key and a signed
+# policy (tools/paper_policy.py, the user's step), and `tools/install_systemd_units.sh --expect-paper` so the
+# monitor watches the heartbeat. Without a key the process refuses every order (fail closed).
+# Stop: SIGINT, so the loop leaves through its `finally` and closes ledger.db; the operator STOP file
+# (<data root>/run/STOP) ends it at the next tick as well.
+[Unit]
+Description=quant-research paper trading
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+# the working folder is the repository: without this `python -m` puts it first on sys.path and a stray file there
+# would shadow the copied environment (security review, tradepath1)
+Environment=PYTHONSAFEPATH=1
+Nice=5
+ExecStart=%h/dev/qr-paper-env/bin/python -m quant_research.paper --interval-minutes 10
+Restart=on-failure
+RestartSec=120
+KillSignal=SIGINT
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

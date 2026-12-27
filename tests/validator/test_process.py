@@ -768,3 +768,57 @@ def test_a_mismatch_midway_carries_the_outcomes_of_the_requests_already_judged(
     with pytest.raises(ApprovalMismatch) as again:  # request 2 is still changed: now refused before any judgment
         venv.run(_holdout(conf), LENIENT)
     assert again.value.outcomes == ()
+
+
+# ------------------------------------------------------------------ tradepath1: a passed verdict reaches the lifecycle
+def test_a_judged_request_is_validated_in_the_lifecycle_only_when_it_passed(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    from quant_research.validator.lifecycle import LifecycleLedger
+
+    sel, conf = panels
+    rid = submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, kind="cell", now_ns=1)
+    ((_rid, status, passed),) = venv.run(_holdout(conf), LENIENT)
+    assert status == "judged"
+    spec_hash = str(
+        venv.vstore.conn.execute("select spec_hash from submission where request_id = ?", (rid,)).fetchone()[0]
+    )
+    state = LifecycleLedger(venv.vstore.conn).state(spec_hash)
+    assert state == ("Validated" if passed else None)  # a failed verdict leaves no lifecycle row (one bit)
+
+
+def test_a_passed_verdict_survives_a_lifecycle_write_that_fails_and_the_next_run_fills_it(
+    venv: Env, panels: tuple[Panel, Panel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import quant_research.validator.process as process
+    from quant_research.validator.lifecycle import LifecycleLedger, reconcile_passes
+    from quant_research.validator.store import Submission
+
+    def broken(*_a: object, **_k: object) -> None:
+        raise RuntimeError("disk full")
+
+    rh = LENIENT.hash()
+    venv.vstore.ensure_budget(EPOCH, LENIENT.k, rule_hash=rh)
+    sid = venv.vstore.register(Submission(77, "hp", rh, "k77", 0.1, ("d",), EPOCH))
+    monkeypatch.setattr(process, "record_pass", broken)
+    process.judge_and_record(venv.vstore, sid, True, {"rule_hash": rh}, request_id=77, spec_hash="hp")
+    assert venv.vstore.ack(77) is True  # the verdict stands
+    led = LifecycleLedger(venv.vstore.conn)
+    assert led.state("hp") is None
+    assert reconcile_passes(led) == ["hp"] and led.state("hp") == "Validated"
+
+
+def test_process_pending_fills_a_passed_verdict_an_earlier_run_left_without_a_state(
+    venv: Env, panels: tuple[Panel, Panel]
+) -> None:
+    from quant_research.validator.lifecycle import LifecycleLedger
+    from quant_research.validator.store import Submission
+
+    sel, conf = panels
+    rh = LENIENT.hash()
+    venv.vstore.ensure_budget(EPOCH, LENIENT.k, rule_hash=rh)
+    sid = venv.vstore.register(Submission(900, "old", rh, "k900", 0.1, ("d",), EPOCH))
+    venv.vstore.judge(sid, True, {"rule_hash": rh})
+    submit_candidate(venv.research, _s3_trial(venv, sel), rule=LENIENT, kind="cell", now_ns=1)
+    venv.run(_holdout(conf), LENIENT)
+    assert LifecycleLedger(venv.vstore.conn).state("old") == "Validated"

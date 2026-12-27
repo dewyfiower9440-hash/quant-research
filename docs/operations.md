@@ -248,8 +248,8 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 ## 16. Phase 6 모의매매 프로세스 (2026-11-19)
 - 등록(**사용자 실행**, 자동 모드 분류기가 거부): `! powershell -NoProfile -File C:/dev/auto/code/tools/register_paper_task.ps1` (Git Bash의 `!`는 백슬래시를 지우므로 슬래시로 적습니다). 작업 `qr-paper`, 10분 간격 tick, 로그 `C:\dev\qr-data\logs\paper.log`, heartbeat `run\paper.heartbeat.json`, 잠금 `run\paper.lock`.
 - 정지: `C:\dev\qr-data\run\STOP` 파일(수집기와 공유). 수집기 rest heartbeat가 120초보다 오래되면 그 tick은 건너뜁니다.
-- 정책: `C:\dev\qr-data\paper\policy.json`(`risk.policy.policy_bytes` 형식) + `policy.sig`(hex) + `policy.key`(HMAC 비밀, 모의매매 전용). 정책이 없거나 만료되면 모든 주문을 거부하고 tick 요약에 `policy` 사유를 남깁니다.
-- 대상 전략: validator.db에서 verdict 통과 + 수명주기 `Validated`/`Paper`인 spec만. 현재 그런 전략은 **0개**이므로 프로세스는 heartbeat만 쓰며 주문을 내지 않습니다.
+- 정책: `C:\dev\qr-data\paper\policy.json`(`risk.policy.policy_bytes` 형식) + `policy.sig`(hex) + `policy.key`(HMAC 비밀, 모의매매 전용). 정책이 없거나 만료되면 모든 주문을 거부하고 tick 요약에 `policy` 사유를 남깁니다. 키가 32바이트 미만이거나 소유자 밖의 권한 비트가 있거나 읽히지 않을 때, 한도가 유한하지 않을 때도 같습니다(2026-12-28, ADR-088 결정 4). 키와 서명은 `tools/paper_policy.py`로 만듭니다(§41).
+- 대상 전략: validator.db에서 verdict 통과 + 수명주기 `Validated`/`Paper`인 spec만, 그중 모의매매가 재현할 수 있는 것만 결정합니다(나머지는 tick 요약 `unsupported`, ADR-088 결정 3). 현재 그런 전략은 **0개**이므로 프로세스는 heartbeat만 쓰며 주문을 내지 않습니다.
 - 30일 운영 판정은 `ledger.db`의 `verify_chain`·`reconcile`과 `paper/divergence.py`의 분해 보고로 하며, 시작 시점은 사용자가 작업을 등록한 날입니다.
 
 ## 17. 모의매매 작업 해제 (v2.2 A10, 2026-11-20)
@@ -954,6 +954,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - exit 4(잠금 보유)는 실패로 치지 않는다.
     - 실행 제한은 2시간이다.
   - `qr-weekly-review.service` + `.timer`: 월요일 09:00에 research.db를 백업한 뒤 리뷰를 쓴다(`run/weekly-review/`).
+  - `qr-paper.service`(2026-12-28, `tradepath1`): 저장소에만 있다. 설치 스크립트를 돌리면 파일은 복사되지만 켜지지 않는다. 절차는 §41.
   - 모든 유닛은 `DATA_ROOT=%h/dev/qr-data`를 명시하고, 비밀은 담지 않는다. 키는 `d0/keys.py`가 `~/dev/secrets`에서 읽는다.
 - root(Claude Code 세션)에서는 csh의 매니저에 붙어서 조작한다.
   ```bash
@@ -969,13 +970,13 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 - 실행 환경(코드 배포):
   - `~/dev/qr-collector-env`: editable 설치다. Windows와 같이 저장소 작업 트리가 곧 실행 코드다. 코드를 바꾼 뒤에는 supervisor만 다시 시작하면 된다.
   - `~/dev/qr-d0-env`: 복사 설치이고, `_build_sha.txt`에 빌드한 커밋이 적혀 있다. D0 코드를 바꾸면 다시 빌드한다.
-  - 빌드: `tools/build_runtime_env.sh collector|d0 [--apply]`. 기본은 dry run이다. csh로, 해당 유닛을 멈춘 뒤 돌린다.
+  - 빌드: `tools/build_runtime_env.sh collector|d0|paper [--apply]`(paper는 §41). 기본은 dry run이다. csh로, 해당 유닛을 멈춘 뒤 돌린다.
     - 다음 경우에는 exit 3으로 거부한다:
       - 잠금을 가진 작업이 있을 때
       - 켜진 유닛이 있을 때
       - 사용자 매니저에 물어볼 수 없을 때
       - 남은 D0 잠금이 있을 때
-      - (d0 빌드) src, pyproject, uv.lock에 커밋되지 않은 변경이 있을 때
+      - (d0·paper 빌드) src, pyproject, uv.lock에 커밋되지 않은 변경이 있을 때
     ```bash
     B="runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh PATH=/home/csh/.local/bin:/usr/bin:/bin bash /home/csh/dev/auto/code/tools/build_runtime_env.sh"
     # D0
@@ -987,7 +988,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     $B collector --apply
     $U start qr-collector-supervisor.service
     ```
-  - 유닛 파일을 바꾸면 csh로 `tools/install_systemd_units.sh [--apply]`를 돌린다. `daemon-reload`까지 하고, 유닛을 켜거나 시작하지는 않는다.
+  - 유닛 파일을 바꾸면 csh로 `tools/install_systemd_units.sh [--apply]`를 돌린다. `daemon-reload`까지 하고, 유닛을 켜거나 시작하지는 않는다. `--expect-paper`는 §41.
 - 되돌리기:
   1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
   2. `~csh/.config/systemd/user/qr-*`를 지우고 `daemon-reload`
@@ -1055,7 +1056,7 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **실험 키.** 실제 패널의 키에 `tradable_rule: 2`가 들어간다. 이전 결과와 키가 겹치지 않는다. `evaluation_rules()`는 `funding_rule=2,tradable_rule=2`이고 부재 장부의 항목은 규칙이 달라 다시 열린다.
 - **패널 캐시.** `STORE_VERSION` 3. 기존 조각(`qr-data/cache/panels`)은 읽히지 않고, 연구 경로가 다음에 읽을 때 다시 만들어진다. F2(`load_panel`이 창 다음 달 파일을 열던 것)는 `datafix`에서 고쳤고(F-032), 1d w1 / w2 조각 576개는 그 뒤에 만들어졌다(2026-12-27). 패널 코드(`panel.py`, `access.py`, `lake.py`, `panel_store.py`)가 바뀌면 조각 키가 바뀌어 다시 만들어진다. 옛 조각의 삭제는 사용자 결정이다(자동으로 지우지 않는다).
 - **영향 측정 도구.** `tools/measure_dead_exposure.py --root /home/csh/dev/qr-data [--build] [--write]`(csh로; 기본은 캐시 조각만 읽고, `--build`를 주면 없는 조각을 만든 뒤 파일의 달이 연구 창 안인지 검사한다; 종료 코드 0 / 2 잠금 / 3 거부). 수정 전 측정은 `run/dead-exposure/exposure-20261227T095355Z.json`. 수정 뒤 확인은 `run/dead-exposure/exposure-20261227T131553Z.json`(죽은 봉 몫 0·변동성 0 몫 0, 독립 재계산 일치; 측정 문서 "실제 자료에서의 확인").
-- **적용되지 않는 곳.** 유니버스 규칙 없이 `load_panel`을 직접 부르는 도구, 합성 시장(하네스), 모의매매 피드(죽은 봉·묵은 봉 규칙은 없고 변동성 조건만 적용된다: 변동성 창 × 봉 길이가 피드가 읽는 45일보다 길거나 같으면 주문이 0건이 된다; 정확한 경계는 재지 않았다).
+- **적용되지 않는 곳.** 유니버스 규칙 없이 `load_panel`을 직접 부르는 도구, 합성 시장(하네스), 모의매매 피드(죽은 봉·묵은 봉 규칙은 없고 변동성 조건만 적용된다: 준비 구간 × 봉 길이가 피드의 결정 구간(45일 피드에서 44일) 이상이면 결정하지 않고 tick 요약 `unsupported`에 이유를 남긴다, ADR-088 결정 3과 §41; 2026-12-28 `tradepath1` 전에는 주문이 0건이 될 뿐이었다).
 
 ## 40. 빠진 구성원-월의 대조와 죽은 봉 세기 (2026-12-28, task `datafill`, ADR-087 보강 4, F-033)
 - **언제.** 유니버스나 lake가 바뀐 뒤(새 벌크 수집, 새 구성원 규칙), 그리고 v6 등록 전 점검에서. 둘 다 읽기만 하고(카탈로그 읽기 전용, 연구 창의 달만) csh로 돌린다. 측정이 도는 동안에는 돌리지 않는다.
@@ -1063,3 +1064,13 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **죽은 봉 세기.** `uv run python tools/count_dead_bars.py --root /home/csh/dev/qr-data [--write]`(기본은 계획만 출력; 2026-12-28에 4,629 구성원-월을 38초). 내려받기가 있었다면 그 **뒤에** 돌린다: 상태 `run/dead-bars/rows.jsonl`의 행은 다시 읽지 않으므로, 파일이 바뀌었으면 상태 파일을 다른 이름으로 옮기고 다시 센다(삭제하지 않는다). exit 2는 다른 연구 프로세스가 `run/research.lock`을 쥐고 있는 것이다.
 - **읽는 법.** "꼬리"는 읽은 달 안에서 뒤에 거래가 없다는 뜻일 뿐 폐지의 증거가 아니다. 패널의 죽은 봉 수와는 구간마다 한 봉씩 어긋날 수 있다(패널은 결정 시각, 이 도구는 봉 시작에서 구성원 여부를 본다).
 - **2026-12-28의 결과.** 빠진 41건은 모두 원천에 없다(받은 파일 0). 기록 `docs/measurements/2026-12-27-datafill.md`, 재계산 스크립트 `qr-data/run/missing-months/recount_datafill.py`.
+
+## 41. 리눅스 모의매매: 유닛·환경·정책 (2026-12-28, task `tradepath1`, ADR-088; §16 / §17의 리눅스 대응)
+- **지금 상태.** 저장소에 파일만 있다. 유닛은 설치·시작하지 않았고 정책 키도 없다. validator를 통과한 전략이 없으므로 켜도 거래할 것이 없다. 아래는 통과 전략이 생긴 뒤 **사용자가** 하는 절차다(모두 csh로, `DATA_ROOT=/home/csh/dev/qr-data`).
+- **1. 실행 환경.** `tools/build_runtime_env.sh paper`(dry run) → `tools/build_runtime_env.sh paper --apply`. `/home/csh/dev/qr-paper-env`에 프로젝트의 **복사본**을 설치하고 `_build_sha.txt`를 남긴다. `src`·`pyproject.toml`·`uv.lock`에 커밋되지 않은 변경이 있거나, `run/paper.lock`이 잡혀 있거나 `qr-paper.service`가 돌고 있으면 거부한다(exit 3): 먼저 `systemctl --user stop qr-paper.service`.
+- **2. 정책 키(한 번).** `uv run python tools/paper_policy.py init-key --root /home/csh/dev/qr-data` → `paper/policy.key`(32바이트, 0600, 폴더 0700). 값은 출력되지 않는다. 이미 있으면 거부한다(바꾸려면 손으로 옮긴 뒤 다시; 그 키로 서명한 정책은 무효가 된다). 키는 백업·커밋하지 않는다.
+- **3. 정책 서명.** 키에 소유자 밖의 권한 비트가 있으면 `sign` / `show`가 거부한다(프로세스도 그런 키를 거부한다: `chmod 600`). 한도 JSON(여덟 필드 전부: `max_gross_notional`, `max_symbol_notional`, `max_leverage`, `max_daily_loss`, `max_weekly_loss`, `max_total_loss`, `max_orders_per_minute`(정수), `max_order_notional`; 모두 유한한 양수)을 만들고 `uv run python tools/paper_policy.py sign --root /home/csh/dev/qr-data --limits <파일> --version 1 --days 30`. 교체는 `--replace`와 더 높은 `--version`. 서명 파일을 먼저, 본문을 나중에 쓰므로 중간에 죽으면 검증되지 않는 쌍이 남는다(거부). `policy.json.new` / `policy.sig.new`가 남아 있으면 거부한다: 내용을 본 뒤 지우고 다시. 확인은 `... show --root ...`(한도, 버전, 만료, `verified`, `expired`; 검증 실패나 만료면 exit 3). 정책이 만료되면 모든 주문이 거부된다: 만료 전에 새 버전을 서명한다.
+- **4. 유닛.** `tools/install_systemd_units.sh --expect-paper`(dry run) → `--apply`. 유닛 파일을 설치하고 `run/paper.expected`를 쓴다(그때부터 모니터가 paper heartbeat를 본다). 설치 스크립트는 아무것도 켜지 않는다: `systemctl --user enable --now qr-paper.service`. 10분마다 한 틱, 실패하면 120초 뒤 재시작, 정지는 SIGINT(ledger.db를 닫고 나간다; `systemctl --user stop`은 재시작하지 않는다)나 `run/STOP`.
+- **해제.** `systemctl --user disable --now qr-paper.service` → `run/paper.expected`와 `run/paper.heartbeat.json` 삭제(표시만 남기면 `heartbeat:paper` 경보가 계속된다, §17과 같다).
+- **통과 전략이 모의매매에 보이지 않을 때.** (a) validator 로그에 `validator.lifecycle_write_failed`가 있으면 판정은 남아 있고 상태만 빠진 것이다: 다음 **판정하는** validator 실행이 대조로 채운다(대기 요청이 없는 실행은 validator.db를 열지 않으므로 채우지 않는다). `Degraded` / `Suspended`였던 전략이면 대조가 고치지 않는다: 사용자가 본다. (b) tick 요약의 `unsupported`에 그 전략이 있으면 모의매매가 아직 재현하지 못하는 것이다(이유가 적혀 있다; 지금은 1h, 봉 열만 읽는 단일 전략만 거래한다: ADR-088 결정 3).
+- **하지 않는 것.** Claude 세션은 키를 만들지 않고, 유닛을 켜지 않고, 실제 정책·ledger.db·validator.db를 열지 않는다.

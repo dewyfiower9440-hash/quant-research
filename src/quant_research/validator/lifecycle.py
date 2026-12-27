@@ -196,3 +196,46 @@ class LifecycleLedger:
             )
             for r in rows
         ]
+
+
+# ------------------------------------------------------------------ a passed verdict reaches the lifecycle (tradepath1)
+RETURNING: tuple[StrategyState, ...] = ("Candidate", "Degraded", "Suspended")  # the states a pass turns into Validated
+
+
+def record_pass(ledger: LifecycleLedger, spec_hash: str, *, request_ref: str, verdict_ref: str) -> StrategyState | None:
+    """A NEW passed verdict moves the strategy to Validated; returns the state it is in afterwards. A strategy the
+    lifecycle has never seen gets its Candidate row first: research does not open validator.db, so the validator
+    writes it on research's behalf with the outbox request as the evidence (the transition table is unchanged:
+    None -> Candidate is research's, Candidate -> Validated the validator's). Validated and everything after it is
+    left alone, and so is Retired (the table has no way back from it)."""
+    state = ledger.state(spec_hash)
+    if state is None:
+        ledger.move(Transition(spec_hash, None, "Candidate", "submitted to the validator", request_ref, "research"))
+        state = "Candidate"
+    if state in RETURNING:
+        ledger.move(Transition(spec_hash, state, "Validated", "holdout verdict passed", verdict_ref, "validator"))
+        return "Validated"
+    return state
+
+
+def reconcile_passes(ledger: LifecycleLedger) -> list[str]:
+    """Passed verdicts whose strategy has no lifecycle row, or only its Candidate row, are finished (`record_pass`):
+    a run that died between the verdict and the lifecycle write, or between the two lifecycle writes (a Candidate
+    row exists only on this path, so a Candidate with a passed verdict is exactly that case), or a database from
+    before the validator wrote the lifecycle. Any later state is never touched: an old verdict does not bring a
+    degraded strategy back, which also means a Degraded / Suspended strategy whose NEW pass could not be written
+    stays where it is and needs the user (the failure is logged). The verdict's rule is not looked at: a pass is a
+    pass under the rule of its epoch. Returns the spec hashes it recorded, in verdict order."""
+    rows = ledger.conn.execute(
+        "select s.spec_hash, s.request_id, x.submission_id from verdict x join submission s using (submission_id) "
+        "left join strategy_state st on st.spec_hash = s.spec_hash "
+        "where x.passed = 1 and (st.state is null or st.state = 'Candidate') order by x.submission_id"
+    ).fetchall()
+    done: list[str] = []
+    for spec_hash, request_id, submission_id in rows:
+        h = str(spec_hash)
+        if h in done:  # the same spec passed twice: the first verdict is its evidence
+            continue
+        record_pass(ledger, h, request_ref=f"request:{int(request_id)}", verdict_ref=f"verdict:{int(submission_id)}")
+        done.append(h)
+    return done

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import polars as pl
@@ -303,11 +304,77 @@ def test_without_a_policy_key_every_policy_is_refused(tmp_path: Path) -> None:
     _write_policy(tmp_path, FakeVerifier(b""), 1)  # signed with the empty key
     with pytest.raises(PolicyError, match="signature does not verify"):
         load_policy(tmp_path, store, now_ns=T0)
-    (tmp_path / "paper" / "policy.key").write_bytes(b"secret")
-    _write_policy(tmp_path, FakeVerifier(b"secret"), 1)
+    key = tmp_path / "paper" / "policy.key"
+    key.write_bytes(FAKE_KEY)
+    key.chmod(0o600)
+    _write_policy(tmp_path, FakeVerifier(FAKE_KEY), 1)
     store2 = PolicyStore(paper_verifier(tmp_path))
     load_policy(tmp_path, store2, now_ns=T0)
     assert store2.active(now_ns=T0).version == 1
+
+
+FAKE_KEY = b"k" * 32  # not a secret: a fixed test key of the length the policy tool writes
+
+
+@pytest.mark.parametrize("problem", ["short", "readable_by_others", "not_a_file"])
+def test_a_weak_or_unreadable_policy_key_refuses_everything_instead_of_crashing(tmp_path: Path, problem: str) -> None:
+    """Security review: the process took a 1-byte key and a world-readable one, and an unreadable key file raised
+    out of the loop (restart every two minutes). All three now mean: nothing verifies."""
+    folder = tmp_path / "paper"
+    folder.mkdir()
+    key = folder / "policy.key"
+    secret = b"k" * 8 if problem == "short" else FAKE_KEY
+    if problem == "not_a_file":
+        key.mkdir()
+    else:
+        key.write_bytes(secret)
+        key.chmod(0o644 if problem == "readable_by_others" else 0o600)
+    _write_policy(tmp_path, FakeVerifier(secret), 1)
+    with pytest.raises(PolicyError, match="signature does not verify"):
+        load_policy(tmp_path, PolicyStore(paper_verifier(tmp_path)), now_ns=T0)
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity"])
+def test_a_signed_policy_with_a_limit_that_is_not_finite_is_refused(tmp_path: Path, bad: str) -> None:
+    """Security review: NaN passes `> 0` checks and every later comparison is False, so a validly signed policy had
+    no limit at all."""
+    folder = tmp_path / "paper"
+    folder.mkdir()
+    key = folder / "policy.key"
+    key.write_bytes(FAKE_KEY)
+    key.chmod(0o600)
+    _write_policy(tmp_path, FakeVerifier(FAKE_KEY), 1)
+    body = (folder / "policy.json").read_text(encoding="utf-8")
+    assert '"max_gross_notional":50000.0' in body
+    message = body.replace('"max_gross_notional":50000.0', f'"max_gross_notional":{bad}').encode("utf-8")
+    (folder / "policy.json").write_bytes(message)
+    (folder / "policy.sig").write_text(FakeVerifier(FAKE_KEY).sign(message).hex(), encoding="utf-8")
+    store = PolicyStore(paper_verifier(tmp_path))
+    with pytest.raises(PolicyError, match="not finite"):
+        load_policy(tmp_path, store, now_ns=T0)
+    with pytest.raises(PolicyError):
+        store.active(now_ns=T0)  # nothing in force
+
+
+def test_the_vol_window_edge_of_the_support_check_is_the_edge_of_a_real_tick(tmp_path: Path) -> None:
+    """Review finding: the check allowed windows the tick's panel can never fill (73 bars and more on this 4-day
+    feed of 73 hourly decisions get no weight). The check refuses from 72, one bar early (72 would still order at
+    the last decision only): the safe side. A 71-bar window orders."""
+    settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
+    assert cfg.lookback_days == 4
+    body = strat.spec.model_dump(mode="json")
+    feed = _FrameFeed(q, visible_until=NOW)
+
+    def with_window(bars: int) -> Strategy:
+        spec = StrategySpec.model_validate({**body, "sizing": {**body["sizing"], "vol_window": bars}})
+        return Strategy(f"h-{bars}", spec, "Paper")
+
+    out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[with_window(72)], feed=feed)
+    assert cast(dict[str, list[str]], out["unsupported"])["h-72"][0].startswith("vol_window 72")
+    assert out["submitted"] == 0
+    out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[with_window(71)], feed=feed)
+    assert "unsupported" not in out and int(str(out["submitted"])) >= 1
+    ledger.close()
 
 
 def test_account_exposure_counts_open_orders_unrealized_losses_and_the_order_rate(tmp_path: Path) -> None:
@@ -600,6 +667,74 @@ def test_a_spec_with_a_rebalance_schedule_is_not_decided_by_paper(tmp_path: Path
     scheduled = Strategy(strat.spec_hash, StrategySpec.model_validate(body), strat.state)
     feed = _FrameFeed(q, visible_until=NOW)
     out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[scheduled], feed=feed)
-    assert out.get("unsupported_execution") == [strat.spec_hash]
+    reasons = cast(dict[str, list[str]], out["unsupported"])[strat.spec_hash]
+    assert len(reasons) == 1 and reasons[0].startswith("rebalance_bars")
     assert out["submitted"] == 0 and ledger.open_orders() == []
     ledger.close()
+
+
+def test_a_combination_is_refused_by_name_instead_of_being_promoted_and_never_traded(tmp_path: Path) -> None:
+    """tradepath1: a t5 spec carries a placeholder (signal `close`, no entry); `compile_spec` accepted it, so paper
+    held nothing for it and still promoted it to Paper, without a word (measured on this fixture: 0 orders). It is
+    refused by name now. The supported ingredient alone does trade (the precondition)."""
+    from quant_research.strategy.spec import Combiner, combination
+
+    settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
+    feed = _FrameFeed(q, visible_until=NOW)
+    body = strat.spec.model_dump(mode="json")
+    other = StrategySpec.model_validate({**body, "sizing": {**body["sizing"], "vol_window": 24}})
+    combo = Strategy("h-combo", combination((strat.spec, other), Combiner(kind="equal")), "Validated")
+    out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[combo], feed=feed)
+    reasons = cast(dict[str, list[str]], out["unsupported"])["h-combo"]
+    assert any(r.startswith("combination") for r in reasons)
+    assert out["submitted"] == 0 and ledger.open_orders() == []
+    alone = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[strat], feed=feed)
+    assert int(str(alone["submitted"])) >= 1 and "unsupported" not in alone
+    ledger.close()
+
+
+def test_a_daily_strategy_is_reported_as_unsupported_not_skipped_in_silence(tmp_path: Path) -> None:
+    settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
+    daily = Strategy(
+        "h-1d", StrategySpec.model_validate({**strat.spec.model_dump(mode="json"), "timeframe": "1d"}), "Validated"
+    )
+    feed = _FrameFeed(q, visible_until=NOW)
+    out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[daily], feed=feed)
+    assert cast(dict[str, list[str]], out["unsupported"])["h-1d"][0].startswith("timeframe 1d")
+    assert out["submitted"] == 0
+    ledger.close()
+
+
+def test_tradable_keeps_only_what_paper_can_reproduce_so_nothing_else_is_promoted_to_paper() -> None:
+    from quant_research.paper.run import tradable
+
+    ok = StrategySpec.model_validate(templates()["trend"].model_dump(mode="json"))
+    daily = StrategySpec.model_validate({**ok.model_dump(mode="json"), "timeframe": "1d"})
+    strategies = [Strategy("ok", ok, "Validated"), Strategy("d", daily, "Validated")]
+    kept, refused = tradable(strategies, lookback_days=45)
+    assert [s.spec_hash for s in kept] == ["ok"] and list(refused) == ["d"]
+
+
+def test_a_passed_verdict_recorded_by_the_validator_is_found_without_a_manual_transition(tmp_path: Path) -> None:
+    """tradepath1: `judge_and_record` writes Candidate and Validated, so `approved_strategies` returns the strategy
+    (before, no code wrote those states and the list was always empty)."""
+    from quant_research.research.ledger import TrialLedger
+    from quant_research.research.store import ResearchStore
+    from quant_research.validator.process import judge_and_record
+    from quant_research.validator.store import Submission, ValidatorStore, rule_hash
+
+    research = ResearchStore.open(tmp_path / "research.db")
+    ledger = TrialLedger(research, env_id="E", code_sha="x")
+    spec = StrategySpec.model_validate(templates()["trend"].model_dump(mode="json"))
+    key = ledger.register_experiment("h1", spec.model_dump_json(), {"k": 1})
+    ledger.register_experiment("h2", spec.model_dump_json(), {"k": 2})
+    research.close()
+    vstore = ValidatorStore.open(tmp_path / "validator.db")
+    rh = rule_hash({"r": 1})
+    vstore.ensure_budget(1, 5, rule_hash=rh)
+    for req, h in ((1, "h1"), (2, "h2")):
+        sid = vstore.register(Submission(req, h, rh, key if h == "h1" else "k2", 0.1, ("d",), 1))
+        judge_and_record(vstore, sid, h == "h1", {"rule_hash": rh}, request_id=req, spec_hash=h)
+    vstore.close()
+    out = approved_strategies(tmp_path / "validator.db", tmp_path / "research.db")
+    assert [(s.spec_hash, s.state) for s in out] == [("h1", "Validated")]  # h2 failed: no state, not listed

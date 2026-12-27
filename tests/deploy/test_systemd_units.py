@@ -228,3 +228,55 @@ def test_build_dry_run_names_the_kind_of_install_and_builds_nothing(tmp_path: Pa
         assert said.returncode == 0, said.stderr
         assert install in said.stdout and "dry run" in said.stdout
         assert not env_dir.exists() and not Path(f"{env_dir}.new").exists()
+
+
+# ------------------------------------------------------------------ tradepath1: the paper process as a unit
+def test_the_paper_service_runs_from_its_own_environment_and_stops_by_interrupt() -> None:
+    unit = UNITS / "qr-paper.service"
+    exec_start = value(unit, "Service", "ExecStart")
+    assert exec_start == "%h/dev/qr-paper-env/bin/python -m quant_research.paper --interval-minutes 10"
+    assert value(unit, "Service", "Restart") == "on-failure"
+    assert value(unit, "Service", "KillSignal") == "SIGINT"  # the loop closes its ledger in `finally`
+    # the working folder is the repository: a stray module there must not shadow the copied environment
+    assert "Environment=PYTHONSAFEPATH=1" in unit.read_text(encoding="utf-8").splitlines()
+    assert value(unit, "Install", "WantedBy") == "default.target"
+
+
+@posix_only
+def test_a_paper_build_is_a_copied_install_and_refuses_while_paper_runs(tmp_path: Path) -> None:
+    if shutil.which("flock") is None:
+        pytest.skip("flock (util-linux) is not on PATH")
+    env_dir = tmp_path / "qr-paper-env"
+    args = ["paper", "--env-dir", str(env_dir), "--data-root", str(tmp_path / "qr-data")]
+    with InstanceLock(tmp_path / "qr-data" / "run" / "paper.lock"):
+        held = _run("build_runtime_env.sh", args, tmp_path, path="/usr/bin:/bin")
+    assert held.returncode == 3 and "paper" in held.stderr, held.stdout + held.stderr
+    active = _run("build_runtime_env.sh", args, tmp_path, active_units="qr-paper.service loaded active running")
+    assert active.returncode == 3 and "qr-paper.service" in active.stderr
+    if shutil.which("uv") is None:
+        pytest.skip("uv is not on PATH")
+    said = _run("build_runtime_env.sh", args, tmp_path)
+    assert said.returncode == 0, said.stderr
+    assert "copied" in said.stdout and "dry run" in said.stdout
+    assert not env_dir.exists() and not Path(f"{env_dir}.new").exists()
+
+
+@posix_only
+def test_install_writes_the_paper_marker_only_when_asked(tmp_path: Path) -> None:
+    """`run/paper.expected` tells the monitor to watch the paper heartbeat (monitor/observe.py); the Windows task
+    script wrote it at registration."""
+    root = tmp_path / "qr-data"
+    target = tmp_path / "units"
+    plain = _run("install_systemd_units.sh", ["--data-root", str(root), "--target", str(target)], tmp_path)
+    assert plain.returncode == 0 and "paper.expected" not in plain.stdout
+    dry = _run(
+        "install_systemd_units.sh", ["--data-root", str(root), "--target", str(target), "--expect-paper"], tmp_path
+    )
+    assert dry.returncode == 0 and "paper.expected" in dry.stdout and not root.exists()
+    done = _run(
+        "install_systemd_units.sh",
+        ["--data-root", str(root), "--target", str(target), "--expect-paper", "--apply"],
+        tmp_path,
+    )
+    assert done.returncode == 0, done.stderr
+    assert (root / "run" / "paper.expected").exists() and (target / "qr-paper.service").exists()

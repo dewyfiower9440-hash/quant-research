@@ -1722,3 +1722,11 @@
 - 6단계: 기록 `docs/measurements/2026-12-27-datafill.md`, 값 감사 F4의 고친 서술, F-033, ADR-087 보강 4(선택지만), 운영 문서 §40, CLAUDE.md.
 - 마지막 검토 둘 반영. `code-reviewer`(ship, 코드 결함 없음, 문서 낮음 5): F-033의 원인 문구(5건 = 펀딩 4 + premium 1, 일별 목록 유무가 아니라 그 자료의 목록이 선물 목록보다 먼저 끝난 것), 저장본을 쓴 코드의 출처, "v6 등록 전에 정한다"를 제안으로 낮춤(시작 조건이 아니다), 손익 문장을 추론으로 한정, "몫이 같다"를 "거의 같다"로. `docs-drift` 9건: 운영 §40의 `bulk_extras.py`에 빠진 `--universe`(그대로는 실행되지 않았다), CLAUDE.md의 btfix·dataval 항목, 죽은 봉 측정 문서 두 곳과 F-031 "남은 것"의 덧붙임, 두 도구의 docstring, 운영 §38, 보강 4 구현 메모. 테스트 한 줄(`refused`가 없음을 단언). 계획 파일의 사실 차이(본문은 고정): 받은 파일 0건, 조각 재생성 없음, 죽은 봉 세기는 7분이 아니라 38초.
 - 닫음(2026-12-28). 6단계의 내용은 커밋 `5cdd7bf`(CI run 52158945960 통과; 재리뷰 지적 없음). 계획과 달라진 것: 받은 파일 0건, 조각 재생성 없음. 남긴 결정: 구성원 자격의 선택지 (가)/(나)/(다)(ADR-087 보강 4), 벌크 수집의 상시 재개, `bulk/s3.py` `listing`의 IndexError. 다음은 매매 경로 연결 계획.
+
+## tradepath1 (2026-12-28, 계획 `docs/plans/2026-12-28-tradepath1.md`; 매매 경로 네 계획 중 첫째)
+- 계획 전 조사(Explore + 코드 확인): validator 통과와 모의매매 사이에 빠진 것 11가지. 사용자 결정 "전체를 지금", 네 계획(`tradepath1`~`4`)으로 나눔.
+- 2~5단계 구현(테스트 먼저, 실패 확인): 통과의 lifecycle 기록과 대조, `paper/support.py`와 `tradable`, `tools/paper_policy.py`, `qr-paper.service`와 환경 종류 `paper`, `--expect-paper`.
+- **계획과 다른 점.** (1) 계획 Context의 "조합 전략이 자리표시 신호로 거래된다"는 틀렸다(주문 0건, 조용한 `Paper` 승격이 실제 결함: F-034). 테스트 이름과 이유 문구는 사실대로 썼다. (2) 열 판정은 `search.precheck.data_columns`를 재사용하지 않고 같은 식을 `paper/support.py`에 뒀다(모의매매 프로세스가 탐색 패키지를 불러오지 않게). (3) `reconcile_passes`는 `process_pending`의 시작이 아니라 게이트 검사·예산 확인 뒤에서 부른다(검사 통과 전에는 아무것도 쓰지 않는다는 성질을 지킨다).
+- 리뷰 둘(`code-reviewer` fix first: 중간 1·낮음 2; `security-auditor` 수정 후 통과: 중간 1·낮음 5) 반영. 테스트 12개를 먼저 추가해 실패를 봤다. 내용은 F-034 "수정 중에 만든 결함". `Restart=on-failure`에서 SIGINT가 정상 종료인 것은 이 서버의 `systemd.service` 매뉴얼로 확인했다. 넘긴 것: `Limits`의 유한값 검사(범위 밖 파일), 재시작 뒤의 정책 롤백 → `tradepath4`.
+- 6단계: ADR-088, 운영 문서 §41, F-034, CLAUDE.md.
+- 재리뷰(`code-reviewer`, ship, 코드 결함 없음)와 `docs-drift`(8건) 반영. **정정:** "4일 피드에서 71봉 주문, 72봉부터 0건"은 틀린 측정이었다(한 ledger에서 창을 이어 돌렸다). 창마다 새 ledger로 다시 재니 72봉까지 주문, 73봉부터 0건이다. 검사 조건은 그대로 두었다(1봉, `portfolio_vol_target`은 1~2봉 보수적; 허용된 창이 주문 0건인 경우는 재리뷰가 50~99에서 찾지 못했다). 정확한 경계 맞춤은 `tradepath2`에서 피드 길이를 다룰 때 본다. 정책 도구의 `sign` / `show`도 소유자 밖 권한 비트가 있는 키를 거부한다(테스트 먼저). 뒤처진 문서: 운영 §16 / §35 / §39, CLAUDE.md 두 곳, `build_runtime_env.sh` 헤더, `paper/run.py` 모듈 설명.

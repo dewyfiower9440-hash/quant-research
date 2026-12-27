@@ -48,6 +48,7 @@ from quant_research.search.campaign import TOP_MS, Cell, candidate_trials
 from quant_research.search.pipeline import spec_panel_datasets
 from quant_research.strategy.canonical import spec_hash as canonical_spec_hash
 from quant_research.strategy.spec import StrategySpec
+from quant_research.validator.lifecycle import LifecycleLedger, reconcile_passes, record_pass
 from quant_research.validator.null_pipeline import holdout_evaluation, validator_run_config
 from quant_research.validator.store import Submission, ValidatorError, ValidatorStore
 from quant_research.validator.verdict import DecisionRule, sharpe
@@ -578,8 +579,36 @@ def process_request(
         "hist_passed": verdict.passed,
         "rule_hash": rule.hash(),
     }
-    store.judge(sid, passed, cast(dict[str, object], finite_detail(detail)))
+    judge_and_record(
+        store,
+        sid,
+        passed,
+        cast(dict[str, object], finite_detail(detail)),
+        request_id=req.request_id,
+        spec_hash=req.spec_hash,
+    )
     return Outcome(req.request_id, "judged", passed)
+
+
+def judge_and_record(
+    store: ValidatorStore, sid: int, passed: bool, detail: Mapping[str, object], *, request_id: int, spec_hash: str
+) -> None:
+    """The verdict, then (tradepath1) the lifecycle row of a PASSED one: Candidate -> Validated, so the paper
+    process can find the strategy. Two transactions on purpose: a lifecycle write that fails leaves the verdict (and
+    the query it spent) in place, is logged, and `reconcile_passes` finishes it (no row, or only the Candidate row)
+    on the next run THAT JUDGES: a run without an approved pending request never opens validator.db, so until then
+    the strategy is not visible to the paper process (runbook: docs/operations.md, paper section). A Degraded /
+    Suspended strategy whose new pass could not be written is not repaired by the reconcile and needs the user. A
+    failed verdict writes nothing to the lifecycle (the outside sees one bit)."""
+    store.judge(sid, passed, detail)
+    if not passed:
+        return
+    try:
+        record_pass(
+            LifecycleLedger(store.conn), spec_hash, request_ref=f"request:{request_id}", verdict_ref=f"verdict:{sid}"
+        )
+    except Exception:  # the verdict is already written; the next run's reconcile_passes records the state
+        log.exception("validator.lifecycle_write_failed", request_id=request_id, repair="next judging run reconciles")
 
 
 def replace_datasets(s: Submission, datasets: Sequence[str]) -> Submission:
@@ -632,6 +661,8 @@ def process_pending(
     store.ensure_budget(EPOCH, rule.k, rule_hash=rule.hash())
     for r in pending:
         holdout_top_m(r)
+    if filled := reconcile_passes(LifecycleLedger(store.conn)):  # passed verdicts an earlier run left without a state
+        log.warning("validator.lifecycle_reconciled", count=len(filled))
     out: list[Outcome] = []
     for r in pending:
         try:

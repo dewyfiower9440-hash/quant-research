@@ -6,6 +6,8 @@
 #              project (the collector code is this checkout's; capture.run takes git_sha from it)
 #   d0         <projects>/qr-d0-env: the same dependencies plus a COPY of the project, and _build_sha.txt
 #              with the commit it was built from (the D0 part headers read it)
+#   paper      <projects>/qr-paper-env: like d0, a COPY of the project with _build_sha.txt (tradepath1; the unit
+#              deploy/systemd/qr-paper.service runs from it)
 # The new environment is built beside the target (<env>.new) and swapped in at the end; the old one is kept
 # as <env>.old until the next build. After the move the console scripts in bin/ point at <env>.new: the units
 # run `<env>/bin/python -m ...`, which does not use them. Dry run by default: prints what it would do. --apply builds.
@@ -14,13 +16,14 @@
 # As csh:
 #   systemctl --user stop qr-collector-supervisor; tools/build_runtime_env.sh collector --apply
 #   systemctl --user stop 'qr-d0-*.timer'; (wait for running qr-d0@ jobs) tools/build_runtime_env.sh d0 --apply
-# A d0 build refuses uncommitted changes under src, pyproject.toml or uv.lock (_build_sha.txt names HEAD).
+#   systemctl --user stop qr-paper.service; tools/build_runtime_env.sh paper --apply
+# A d0 or paper build refuses uncommitted changes under src, pyproject.toml or uv.lock (_build_sha.txt names HEAD).
 set -euo pipefail
 
-usage() { echo "usage: $0 collector|d0 [--project DIR] [--env-dir DIR] [--data-root DIR] [--apply]" >&2; exit 2; }
+usage() { echo "usage: $0 collector|d0|paper [--project DIR] [--env-dir DIR] [--data-root DIR] [--apply]" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage
 kind=$1; shift
-[[ $kind == collector || $kind == d0 ]] || usage
+[[ $kind == collector || $kind == d0 || $kind == paper ]] || usage
 project=$(cd "$(dirname "$0")/.." && pwd)
 projects=$(dirname "$(dirname "$project")")  # <projects>/auto/code -> <projects>
 env_dir="$projects/qr-$kind-env"
@@ -47,6 +50,10 @@ refuse_running() {
             if [[ -e $lock ]] && ! flock -n "$lock" true; then held+=("$role"); fi
         done
         pattern='qr-collector-supervisor.service'
+    elif [[ $kind == paper ]]; then
+        lock="$data_root/run/paper.lock"  # the paper process's instance lock (paper/run.py)
+        if [[ -e $lock ]] && ! flock -n "$lock" true; then held+=("paper"); fi
+        pattern='qr-paper.service'
     else
         # a D0 lock holds "<ns> <pid>"; a crashed or killed run leaves it behind (the next run takes it over)
         for lock in "$data_root"/d0/_state/locks/*.lock; do
@@ -78,6 +85,8 @@ refuse_running() {
         echo "refused: running or locked jobs or active units (${held[*]}); stop them first:" >&2
         if [[ $kind == collector ]]; then
             echo "  systemctl --user stop qr-collector-supervisor.service" >&2
+        elif [[ $kind == paper ]]; then
+            echo "  systemctl --user stop qr-paper.service" >&2
         else
             echo "  systemctl --user stop 'qr-d0-*.timer'  (then wait for running qr-d0@ jobs)" >&2
         fi
@@ -95,7 +104,7 @@ if [[ $apply -eq 0 ]]; then
 fi
 sha=$(git -C "$project" rev-parse HEAD)
 echo "kind=$kind project=$project env=$env_dir commit=$sha apply=1"
-if [[ $kind == d0 ]]; then
+if [[ $kind != collector ]]; then
     # a copied install takes the working tree while _build_sha.txt names HEAD: they must be the same code
     dirty=$(git -C "$project" status --porcelain -- src pyproject.toml uv.lock)
     if [[ -n $dirty ]]; then
@@ -119,7 +128,7 @@ else
     "$uv" pip install --quiet --python "$new/bin/python" --no-deps "$project"
     printf '%s\n' "$sha" > "$new/_build_sha.txt"
 fi
-"$new/bin/python" -c "import quant_research.capture.run, quant_research.d0.cli"
+"$new/bin/python" -c "import quant_research.capture.run, quant_research.d0.cli, quant_research.paper.run"
 refuse_running  # again: a unit may have been started during the build
 rm -rf "$env_dir.old"
 if [[ -e $env_dir ]]; then mv "$env_dir" "$env_dir.old"; fi

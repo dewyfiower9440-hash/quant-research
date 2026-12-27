@@ -18,6 +18,7 @@ from quant_research.validator.lifecycle import (
     DegradationRule,
     IllegalLifecycleTransition,
     LifecycleLedger,
+    StrategyState,
     Transition,
     check_transition,
     cusum_lower,
@@ -137,5 +138,132 @@ def test_anonymization_difference_splits_by_the_hypothesis_flag(tmp_path: Path) 
         ids = [int(r[0]) for r in conn.execute("select trial_id from trial")]
         assert set(cutoffs_of(ledger, ids)) == {"2025-01", None} and cutoffs_of(ledger, []) == []
         assert final_judgement_from(cutoffs_of(ledger, ids)) is None
+    finally:
+        store.close()
+
+
+# ------------------------------------------------------------------ tradepath1: a passed verdict reaches the lifecycle
+def _judged(store: ValidatorStore, request_id: int, spec_hash: str, passed: bool) -> int:
+    from quant_research.validator.store import Submission, rule_hash
+
+    rh = rule_hash({"r": 1})
+    store.ensure_budget(1, 20, rule_hash=rh)
+    sid = store.register(Submission(request_id, spec_hash, rh, f"k{request_id}", 0.1, ("d",), 1))
+    store.judge(sid, passed, {"rule_hash": rh})
+    return sid
+
+
+def test_record_pass_writes_candidate_for_research_and_validated_for_the_validator(tmp_path: Path) -> None:
+    from quant_research.validator.lifecycle import record_pass
+
+    store = ValidatorStore.open(tmp_path / "v.db")
+    try:
+        led = LifecycleLedger(store.conn, now_ns=lambda: 7)
+        assert record_pass(led, "h1", request_ref="request:4", verdict_ref="verdict:9") == "Validated"
+        assert led.state("h1") == "Validated"
+        rows = store.conn.execute(
+            "select from_state, to_state, evidence_ref, signer from strategy_transition where spec_hash = 'h1' "
+            "order by transition_id"
+        ).fetchall()
+        assert rows == [
+            (None, "Candidate", "request:4", "research"),
+            ("Candidate", "Validated", "verdict:9", "validator"),
+        ]
+        # a second call changes nothing
+        assert record_pass(led, "h1", request_ref="request:4", verdict_ref="verdict:9") == "Validated"
+        assert store.conn.execute("select count(*) from strategy_transition").fetchone()[0] == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("moves", "after"),
+    [
+        ((), "Validated"),  # Candidate
+        ((("Candidate", "Validated", "validator"), ("Validated", "Paper", "paper")), "Paper"),  # already past it
+        (
+            (("Candidate", "Validated", "validator"), ("Validated", "Paper", "paper"), ("Paper", "Degraded", "paper")),
+            "Validated",  # a NEW passed verdict brings a degraded strategy back
+        ),
+        ((("Candidate", "Retired", "user"),), "Retired"),  # never revived
+    ],
+)
+def test_record_pass_follows_the_transition_table_from_every_state(
+    tmp_path: Path, moves: tuple[tuple[StrategyState, StrategyState, str], ...], after: StrategyState
+) -> None:
+    from quant_research.validator.lifecycle import record_pass
+
+    store = ValidatorStore.open(tmp_path / "v.db")
+    try:
+        led = LifecycleLedger(store.conn, now_ns=lambda: 7)
+        led.move(Transition("h", None, "Candidate", "s", "request:1", "research"))
+        for frm, to, signer in moves:
+            led.move(Transition("h", frm, to, "t", "e:1", signer))
+        assert record_pass(led, "h", request_ref="request:2", verdict_ref="verdict:2") == after
+        assert led.state("h") == after
+    finally:
+        store.close()
+
+
+def test_reconcile_passes_fills_only_passed_verdicts_without_a_state(tmp_path: Path) -> None:
+    from quant_research.validator.lifecycle import reconcile_passes
+
+    store = ValidatorStore.open(tmp_path / "v.db")
+    try:
+        sid_pass = _judged(store, 1, "passed", True)
+        _judged(store, 2, "failed", False)
+        _judged(store, 3, "degraded", True)
+        led = LifecycleLedger(store.conn, now_ns=lambda: 7)
+        path: list[tuple[StrategyState | None, StrategyState, str]] = [
+            (None, "Candidate", "research"),
+            ("Candidate", "Validated", "validator"),
+            ("Validated", "Paper", "paper"),
+            ("Paper", "Degraded", "paper"),
+        ]
+        for frm, to, signer in path:
+            led.move(Transition("degraded", frm, to, "t", "e:1", signer))
+        assert reconcile_passes(led) == ["passed"]
+        assert led.state("passed") == "Validated" and led.state("failed") is None
+        assert led.state("degraded") == "Degraded"  # an OLD verdict never revives a degraded strategy
+        refs = store.conn.execute(
+            "select evidence_ref from strategy_transition where spec_hash = 'passed' order by transition_id"
+        ).fetchall()
+        assert refs == [("request:1",), (f"verdict:{sid_pass}",)]
+        assert reconcile_passes(led) == []  # nothing left to do
+    finally:
+        store.close()
+
+
+def test_a_pass_whose_second_lifecycle_write_failed_is_finished_by_reconcile(tmp_path: Path) -> None:
+    """Review finding: `record_pass` is two transactions. When only the Candidate row was written, the strategy sat
+    at Candidate for ever: reconcile looked for strategies WITHOUT a state and skipped it."""
+    from quant_research.validator.lifecycle import reconcile_passes, record_pass
+
+    store = ValidatorStore.open(tmp_path / "v.db")
+    try:
+        sid = _judged(store, 1, "stuck", True)
+        _judged(store, 2, "plain-candidate", False)  # a Candidate without a passed verdict is never promoted
+        led = LifecycleLedger(store.conn, now_ns=lambda: 7)
+        led.move(Transition("plain-candidate", None, "Candidate", "s", "request:2", "research"))
+
+        class SecondMoveFails(LifecycleLedger):
+            moves = 0
+
+            def move(self, t: Transition) -> int:
+                self.moves += 1
+                if self.moves == 2:
+                    raise sqlite3.OperationalError("database is locked")
+                return super().move(t)
+
+        failing = SecondMoveFails(store.conn, now_ns=lambda: 7)
+        with pytest.raises(sqlite3.OperationalError):
+            record_pass(failing, "stuck", request_ref="request:1", verdict_ref=f"verdict:{sid}")
+        assert led.state("stuck") == "Candidate"
+        assert reconcile_passes(led) == ["stuck"]
+        assert led.state("stuck") == "Validated" and led.state("plain-candidate") == "Candidate"
+        rows = store.conn.execute(
+            "select to_state, evidence_ref from strategy_transition where spec_hash = 'stuck' order by transition_id"
+        ).fetchall()
+        assert rows == [("Candidate", "request:1"), ("Validated", f"verdict:{sid}")]
     finally:
         store.close()

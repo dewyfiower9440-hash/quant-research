@@ -442,8 +442,9 @@ Stack: Python (uv)
   `evaluation_rules()`), `STORE_VERSION` 3: no old shard is read.
   Open: delisted symbols whose files end (stale, the
   position stays), the effect of dead bars on 1h / 4h results (datafill counted the bars from the lake, two items
-  below; no 1h / 4h shard was built), the paper side (only the vol condition applies: a vol window as long as
-  the feed's 45 days or longer gives no orders), `search/s1.py` `expected_weight` no longer equals `prepare` for
+  below; no 1h / 4h shard was built), the paper side (dead / stale rules still absent; the vol condition is
+  checked before deciding since tradepath1: a vol warm-up of the feed's decision span, 44 of its 45 days, or longer
+  is refused in the tick's `unsupported`), `search/s1.py` `expected_weight` no longer equals `prepare` for
   `equal` / `equal_capped` (its docstring says so since datafix). `tools/measure_dead_exposure.py --root ... [--build] [--write]`
 - Research panels open research-window months only (datafix, 2026-12-27, F-032, "ADR-087 보강 3" in
   `docs/decisions.md`; fixes F2 of the value audit): `data/access.py` `months_in_windows` and
@@ -475,6 +476,22 @@ Stack: Python (uv)
   effect on 1h / 4h results is unmeasured. Recount matched (76 cells). Not done, own plans: resuming the recurring
   bulk downloads on Linux (stopped 2026-12-05; `tools/bulk_universe.py` is not ported), `bulk/s3.py` `listing` can
   raise IndexError on a truncated page without a .zip
+- Trading path, first of four plans (tradepath1, 2026-12-28, ADR-088, F-034, runbook `docs/operations.md` §41;
+  nothing installed or started, no real DB opened, no strategy has passed yet): a PASSED verdict now writes the
+  lifecycle (`validator/lifecycle.py` `record_pass`: None -> Candidate signed `research` on research's behalf, then
+  -> Validated signed `validator`; `validator/process.py` `judge_and_record`, two transactions; `reconcile_passes`
+  in `process_pending` after the gate checks finishes a pass with no state or only Candidate, never revives a later
+  state, and runs only in a run that judges). The paper process decides only what it can reproduce
+  (`paper/support.py` `unsupported_reasons`, `paper/run.py` `tradable`: 1h, columns open / high / low / close / atr,
+  no combination, `rebalance_bars` 1, `min_trade_weight` 0, vol warm-up shorter than the feed's decision span =
+  lookback days - 1); the rest is reported in the tick's `unsupported` with reasons, gets no order and is not
+  promoted to Paper. `tools/paper_policy.py init-key|sign|show` (user-run; key never printed or replaced, finite
+  positive limits only); the process refuses a key under 32 bytes, readable by others or unreadable, and a policy
+  with a non-finite limit. Linux unit `deploy/systemd/qr-paper.service`, `tools/build_runtime_env.sh paper`
+  (copied install, `/home/csh/dev/qr-paper-env`), `tools/install_systemd_units.sh --expect-paper`. Deferred to
+  tradepath4: a finite check inside `risk/limits.py`, policy rollback after a restart. Next: `tradepath2` (1d / 4h,
+  universe v2 and top-M, dead / stale bars, calibrated cost), `tradepath3` (funding cash flow, extra columns,
+  combinations), `tradepath4` (divergence and slippage records, holdout-day guard, shadow stage)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -578,7 +595,7 @@ Stack: Python (uv)
   verdict rule, Romano-Wolf StepM, null pipeline harness, lifecycle + degradation rules, prior-knowledge checks);
   `tools/run_null_pipeline.py`; research outbox `research/migrations/0003_validation.sql`
 - Phase 6 (paper): `paper/` (ledger.db hash-chained journal, quote-sample fill engine, feed, divergence, monitor,
-  `paper/run.py` process), `risk/` (limits, signed policy); `tools/register_paper_task.ps1` (user-run)
+  `paper/run.py` process), `risk/` (limits, signed policy); `tools/register_paper_task.ps1` (user-run); Linux: the tradepath1 item
 - Phase 7 (live preparation, laptop side only): `live/` (ed25519 signing, order rules, dead-man, testnet request
   formats); `docs/live-rehearsal.md` lists the user-only decisions. No keys, no orders from this machine.
 - Phase 1 status: IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING; carry-over issues OPS-001..010 in `docs/operations.md`

@@ -5,9 +5,10 @@ heartbeat, a STOP file, dependence on the collector heartbeat; one tick every `-
      `max_wait`); unmatched after the wait -> canceled (paper venue: nothing is ever "uncertain" except on
      a crash between journal and projection, which the ledger surfaces at the next reconcile);
   2. decide: for every strategy in lifecycle state Validated / Paper (validator.db, read-only) whose
-     holdout verdict passed, build the panel from the mid-price bars, compile the spec, take the latest
-     complete decision's target weights, size them with the paper capital, check the risk policy
-     (`risk.limits`, signed policy or refuse everything), submit idempotent orders;
+     holdout verdict passed and that the paper path can reproduce (`paper.support`; the others are reported in
+     the summary's `unsupported` and neither decided nor promoted), build the panel from the mid-price bars,
+     compile the spec, take the latest complete decision's target weights, size them with the paper capital,
+     check the risk policy (`risk.limits`, signed policy or refuse everything), submit idempotent orders;
   3. reconcile positions; write the heartbeat; record divergence inputs for the measurement report.
 
 Strategy specs are read from research.db (the submitted S3 trial's experiment spec_json) read-only.
@@ -21,7 +22,8 @@ import json
 import math
 import sqlite3
 import time
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast
 
@@ -53,9 +55,11 @@ from quant_research.paper.monitor import (
     daily_returns_from_fills,
     promote_validated,
 )
+from quant_research.paper.support import unsupported_reasons
 from quant_research.risk.limits import Exposure, Limits, approve_in_order
 from quant_research.risk.policy import (
     FakeVerifier,
+    Policy,
     PolicyError,
     PolicyStore,
     RefuseAllVerifier,
@@ -63,13 +67,14 @@ from quant_research.risk.policy import (
     parse_policy,
 )
 from quant_research.strategy.compile import compile_spec
-from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
+from quant_research.strategy.spec import StrategySpec
 from quant_research.validator.lifecycle import LifecycleLedger
 from quant_research.validator.store import ValidatorStore, open_readonly
 
 log = structlog.get_logger(__name__)
 STOP_FILE = "STOP"
 HOUR_NS = 3_600 * 10**9
+POLICY_KEY_BYTES = 32  # what tools/paper_policy.py init-key writes; a shorter key is refused
 DAY_NS = 24 * HOUR_NS
 MINUTE_NS = 60 * 10**9
 FILL_PAD_NS = 5 * 60 * 10**9  # quotes this long before the earliest arrival (reference mid for slippage)
@@ -203,13 +208,29 @@ def health_due(feed: MarketFeed, *, now_ns: int, last_day: int | None) -> bool:
 
 
 def paper_verifier(data_root: Path) -> Verifier:
-    """HMAC with <data_root>/paper/policy.key; without a (non-empty) key nothing verifies (fail closed)."""
+    """HMAC with <data_root>/paper/policy.key (made by tools/paper_policy.py init-key). Nothing verifies (fail
+    closed) without a key, with one shorter than `POLICY_KEY_BYTES`, with one that anybody but its owner can read
+    or write, or with one that cannot be read at all: the process goes on and refuses every order."""
     key = data_root / "paper" / "policy.key"
-    secret = key.read_bytes() if key.exists() else b""
-    if not secret:
+    try:
+        mode = key.stat().st_mode
+        secret = key.read_bytes()
+    except FileNotFoundError:
         log.error("paper.policy_key_missing", path=str(key))
         return RefuseAllVerifier()
+    except OSError as e:
+        log.error("paper.policy_key_unreadable", path=str(key), error=type(e).__name__)
+        return RefuseAllVerifier()
+    if len(secret) < POLICY_KEY_BYTES or mode & 0o077:
+        log.error("paper.policy_key_weak", path=str(key), bytes=len(secret), mode=oct(mode & 0o777))
+        return RefuseAllVerifier()
     return FakeVerifier(secret)
+
+
+def finite_limits_problem(policy: Policy) -> str | None:
+    """NaN passes every `> 0` check and makes every later comparison False: a signed policy without a limit."""
+    bad = [name for name, value in asdict(policy.limits).items() if not math.isfinite(float(value))]
+    return f"policy {policy.version}: limits not finite: {', '.join(bad)}" if bad else None
 
 
 def load_policy(data_root: Path, store: PolicyStore, *, now_ns: int) -> None:
@@ -218,8 +239,12 @@ def load_policy(data_root: Path, store: PolicyStore, *, now_ns: int) -> None:
     body, sig = folder / "policy.json", folder / "policy.sig"
     if body.exists() and sig.exists():
         message = body.read_bytes()
-        if store.current is not None and parse_policy(message) == store.current:
+        parsed = parse_policy(message)
+        if store.current is not None and parsed == store.current:
             return  # the policy in force, re-read every tick: nothing to apply (review finding 1)
+        problem = finite_limits_problem(parsed)
+        if problem is not None:  # before `apply`: such a policy never becomes the one in force, signed or not
+            raise PolicyError(problem)
         store.apply(message, bytes.fromhex(sig.read_text(encoding="utf-8").strip()), now_ns=now_ns)
 
 
@@ -243,6 +268,21 @@ def target_weights(
         return {}
     last = targets.weight[-1]
     return {s: float(w) for s, w in zip(market.symbols, last, strict=True) if math.isfinite(float(w)) and w != 0.0}
+
+
+def tradable(
+    strategies: Sequence[Strategy], *, lookback_days: int
+) -> tuple[list[Strategy], dict[str, tuple[str, ...]]]:
+    """(the strategies the paper path can reproduce, the others' reasons by spec hash): `paper.support`. Only the
+    first list is decided, ordered and promoted to Paper."""
+    kept: list[Strategy] = []
+    refused: dict[str, tuple[str, ...]] = {}
+    for st in strategies:
+        if why := unsupported_reasons(st.spec, lookback_days=lookback_days):
+            refused[st.spec_hash] = why
+        else:
+            kept.append(st)
+    return kept, refused
 
 
 def select_by_liquidity(frame: pl.DataFrame, liquidity: dict[str, float], *, n: int) -> pl.DataFrame:
@@ -341,22 +381,17 @@ def tick(
     config = PanelConfig(HOUR_NS, decision_delay_ns=0, latency_ns=0)
     last_decision = (now_ns // HOUR_NS) * HOUR_NS - HOUR_NS  # the last fully elapsed hour
     first_decision = last_decision - (cfg.lookback_days - 1) * DAY_NS
-    hourly = [st for st in strategies if TIMEFRAME_NS[st.spec.timeframe] == HOUR_NS]  # the paper feed is hourly
+    # tradepath1: only what the paper path can reproduce is decided; the rest is refused with its reasons (a
+    # combination was compiled as a plain spec and held nothing, a 1d strategy was skipped, both without a word)
+    hourly, refused = tradable(strategies, lookback_days=cfg.lookback_days)
+    if refused:
+        summary["unsupported"] = {h: list(why) for h, why in refused.items()}
+        log.warning("paper.strategy_unsupported", strategies=summary["unsupported"])
     liquidity = feed.liquidity(symbols, now_ns)  # traded quote volume, the backtest's selection basis (A9)
     blind = [st.spec_hash for st in hourly if st.spec.universe.selector == "pit_top_liquidity" and not liquidity]
     if blind:  # no traded-volume data: such a strategy decides nothing (and keeps its positions), never by name
         summary["no_liquidity"] = blind
         hourly = [st for st in hourly if st.spec_hash not in blind]
-    # B5 review: paper orders at every tick and does not implement a rebalance schedule or a no-trade band, so a
-    # spec that uses them would trade far more than its backtest; it is not decided here (positions kept)
-    scheduled = [
-        st.spec_hash
-        for st in hourly
-        if st.spec.execution.rebalance_bars != 1 or st.spec.execution.min_trade_weight != 0.0
-    ]
-    if scheduled:
-        summary["unsupported_execution"] = scheduled
-        hourly = [st for st in hourly if st.spec_hash not in scheduled]
     other = {st.spec_hash for st in strategies} - {st.spec_hash for st in hourly}
     # each strategy's own position + its open orders' remainder (an order not yet settled is not planned
     # again, review 2 finding 4); approved non-hourly strategies are left alone (not decided, not flattened)
@@ -462,7 +497,7 @@ async def loop(
                 try:
                     load_policy(settings.data_root, policy, now_ns=now_ns)
                     strategies = approved_strategies(validator_db, settings.data_root / "meta" / "research.db")
-                    traded = [s for s in strategies if TIMEFRAME_NS[s.spec.timeframe] == HOUR_NS]  # = tick's
+                    traded, _refused = tradable(strategies, lookback_days=cfg.lookback_days)  # = tick's
                     if lifecycle is not None:
                         ref = f"paper:{cfg.run_id}"
                         promote_validated(lifecycle, [s.spec_hash for s in traded], evidence_ref=ref)
