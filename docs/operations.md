@@ -1046,7 +1046,7 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - 도구: `tools/audit_values.py --root /home/csh/dev/qr-data`(계획만 출력) / `--run`(읽고 상태에 한 줄씩) / `--report`(집계, 모든 키가 있어야 한다). csh로 실행한다. 상태는 `run/value-audit/rows.jsonl`이고 이미 있는 키는 다시 읽지 않는다(다시 재려면 그 파일을 옮긴다; 삭제는 사용자 결정).
 - 읽는 것: 유니버스 v2 구성원인 달의 선물·mark·index·premium·현물 1분봉, `metrics_5m`(w2만), 종목-창의 펀딩, 캐시에 있는 1d 패널 조각. 달은 w1·w2의 달만이고 그 밖의 달은 읽기 전에 거부한다. **패널 조각은 만들지 않는다**: 캐시에 없는 조각이 있으면 exit 3이다(이 규칙을 정할 때는 조각을 만들면 `load_panel`이 창 다음 달의 파일을 열었다: F2. `datafix`에서 고쳤지만(F-032) 감사 도구는 여전히 조각을 만들지 않는다). 조각이 없으면 먼저 `tools/measure_dead_exposure.py --build`나 연구 경로로 만들고 다시 돌린다.
 - 세는 것과 기준은 `data/value_audit.py`의 상수다. 건수이지 통과 문턱이 아니다. 기준을 바꾸면 앞선 기록과 견줄 수 없다.
-- 첫 실행의 기록과 찾은 결함(F1 상장폐지 종목, F2 holdout 달 파일, F3 묵은 종가, F4 빠진 마지막 달): `docs/measurements/2026-12-27-value-audit.md`. 약 7분이 걸렸다.
+- 첫 실행의 기록과 찾은 결함(F1 상장폐지 종목, F2 holdout 달 파일, F3 묵은 종가, F4 파일 없는 구성원-월(원천에도 없다: §40)): `docs/measurements/2026-12-27-value-audit.md`. 약 7분이 걸렸다.
 - lake에 새 달이 들어오거나 파일 버전이 바뀌면 패널 키가 달라져 캐시가 맞지 않는다. 그때 `--run`은 첫 패널 키에서 exit 3으로 멈춘다(키 순서가 w1, `panel|w1`, w2라 그 뒤 창의 키는 쓰이지 않는다). 조각을 연구 경로로 만든 뒤 다시 돌린다. 패널 코드나 `STORE_VERSION`이 바뀌어도 같다(2026-12-27 `btfix` 뒤의 지금 상태: §39).
 - 그 밖의 종료 코드와 옵션: exit 2는 `run/research.lock`이 잡혀 있을 때(패널 키), `--limit n`은 한 번에 쓸 키 수다.
 
@@ -1056,3 +1056,10 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **패널 캐시.** `STORE_VERSION` 3. 기존 조각(`qr-data/cache/panels`)은 읽히지 않고, 연구 경로가 다음에 읽을 때 다시 만들어진다. F2(`load_panel`이 창 다음 달 파일을 열던 것)는 `datafix`에서 고쳤고(F-032), 1d w1 / w2 조각 576개는 그 뒤에 만들어졌다(2026-12-27). 패널 코드(`panel.py`, `access.py`, `lake.py`, `panel_store.py`)가 바뀌면 조각 키가 바뀌어 다시 만들어진다. 옛 조각의 삭제는 사용자 결정이다(자동으로 지우지 않는다).
 - **영향 측정 도구.** `tools/measure_dead_exposure.py --root /home/csh/dev/qr-data [--build] [--write]`(csh로; 기본은 캐시 조각만 읽고, `--build`를 주면 없는 조각을 만든 뒤 파일의 달이 연구 창 안인지 검사한다; 종료 코드 0 / 2 잠금 / 3 거부). 수정 전 측정은 `run/dead-exposure/exposure-20261227T095355Z.json`. 수정 뒤 확인은 `run/dead-exposure/exposure-20261227T131553Z.json`(죽은 봉 몫 0·변동성 0 몫 0, 독립 재계산 일치; 측정 문서 "실제 자료에서의 확인").
 - **적용되지 않는 곳.** 유니버스 규칙 없이 `load_panel`을 직접 부르는 도구, 합성 시장(하네스), 모의매매 피드(죽은 봉·묵은 봉 규칙은 없고 변동성 조건만 적용된다: 변동성 창 × 봉 길이가 피드가 읽는 45일보다 길거나 같으면 주문이 0건이 된다; 정확한 경계는 재지 않았다).
+
+## 40. 빠진 구성원-월의 대조와 죽은 봉 세기 (2026-12-28, task `datafill`, ADR-087 보강 4, F-033)
+- **언제.** 유니버스나 lake가 바뀐 뒤(새 벌크 수집, 새 구성원 규칙), 그리고 v6 등록 전 점검에서. 둘 다 읽기만 하고(카탈로그 읽기 전용, 연구 창의 달만) csh로 돌린다. 측정이 도는 동안에는 돌리지 않는다.
+- **대조.** `uv run python tools/reconcile_missing_months.py --root /home/csh/dev/qr-data [--write]`. 구성원-월 가운데 lake 파일이 없는 것을 자료 다섯에 대해 세고 원천의 S3 목록(공개, 약 50번 요청, 1분 안쪽)과 대조한다. `monthly_available`이 0이 아니면 그 (종목, 달)만 `tools/bulk_download.py --universe <bulk/universe-*.json> --symbols ... --kinds ...` / `tools/bulk_extras.py --universe <bulk/universe-*.json> --kinds fundingRate --symbols ...`로 받고(csh, `DATA_ROOT`) 다시 대조한다. `source_absent`는 받을 수 없다: `after_contract`가 참일 때만 "계약이 없던 달"로 읽는다. exit 3은 거부다(목록 실패, 목록 모순 `listing_contradiction`, 저장 실패): 결과가 출력돼 있어도 기록으로 쓰지 않는다. `--write`는 `run/missing-months/reconcile-<UTC>.json`을 새로 쓴다(덮어쓰지 않음).
+- **죽은 봉 세기.** `uv run python tools/count_dead_bars.py --root /home/csh/dev/qr-data [--write]`(기본은 계획만 출력; 2026-12-28에 4,629 구성원-월을 38초). 내려받기가 있었다면 그 **뒤에** 돌린다: 상태 `run/dead-bars/rows.jsonl`의 행은 다시 읽지 않으므로, 파일이 바뀌었으면 상태 파일을 다른 이름으로 옮기고 다시 센다(삭제하지 않는다). exit 2는 다른 연구 프로세스가 `run/research.lock`을 쥐고 있는 것이다.
+- **읽는 법.** "꼬리"는 읽은 달 안에서 뒤에 거래가 없다는 뜻일 뿐 폐지의 증거가 아니다. 패널의 죽은 봉 수와는 구간마다 한 봉씩 어긋날 수 있다(패널은 결정 시각, 이 도구는 봉 시작에서 구성원 여부를 본다).
+- **2026-12-28의 결과.** 빠진 41건은 모두 원천에 없다(받은 파일 0). 기록 `docs/measurements/2026-12-27-datafill.md`, 재계산 스크립트 `qr-data/run/missing-months/recount_datafill.py`.

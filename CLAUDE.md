@@ -420,14 +420,15 @@ Stack: Python (uv)
   runbook `docs/operations.md` §38): `data/value_audit.py` (counts fixed before any value was read) and
   `tools/audit_values.py` (member months of universe v2 inside w1 / w2 only, state `run/value-audit/rows.jsonl`,
   cached panel shards only: it never builds one). Times, prices, OHLC, volumes and funding duplicates are clean.
-  Found (F1 and F3 fixed forward only by btfix, the item below; F2 fixed by datafix, the item after it; F4 open, `datafill`): **F1, a critical
+  Found (F1 and F3 fixed forward only by btfix, the item below; F2 fixed by datafix, the item after it; F4 re-read by datafill, the item after that: not a missed download): **F1, a critical
   candidate**: delisted contracts stayed tradable members with zero-volume fixed-price bars (`backtest/market.py`
   tradable was observed, and complete at L1; `vol_target` gave such a name the per-name maximum,
   `portfolio_vol_target` dropped it; 122 member days in w1, 328 in w2, 22 symbol-months;
   its effect on past results is unmeasured); F2 (medium) building a research-window shard opened the lake
   files of the month after the window (a holdout month; rows are filtered, traced in code only); F3 187 panel rows
-  carry a stale close and quote volume on days without 1m rows (the as-of join has no tolerance); F4 the last months of delisted symbols have
-  no file (klines 8, funding 10 member-months)
+  carry a stale close and quote volume on days without 1m rows (the as-of join has no tolerance); F4 41 member months have
+  no lake file (klines 8, funding 10, mark 7, index 7, premium 9); first read as the missing last months of delisted
+  symbols, the source has none of them (datafill, below)
 - Dead-bar and stale-bar rules (btfix, 2026-12-27, ADR-087 with addenda 1 to 3, F-031, runbook `docs/operations.md`
   §39, measurement `docs/measurements/2026-12-27-dead-exposure.md`; fixes F1 and F3 of the value audit, forward only:
   past verdicts and N 738 stay). On a real panel only (`backtest.run.real_panel`: `Panel.universe` is a registered
@@ -440,7 +441,8 @@ Stack: Python (uv)
   warm-up targets differ). Experiment key `tradable_rule: 2` (`backtest/run.py` `TRADABLE_RULE`, also in
   `evaluation_rules()`), `STORE_VERSION` 3: no old shard is read.
   Open: delisted symbols whose files end (stale, the
-  position stays), dead-bar counts at 1h / 4h, the paper side (only the vol condition applies: a vol window as long as
+  position stays), the effect of dead bars on 1h / 4h results (datafill counted the bars from the lake, two items
+  below; no 1h / 4h shard was built), the paper side (only the vol condition applies: a vol window as long as
   the feed's 45 days or longer gives no orders), `search/s1.py` `expected_weight` no longer equals `prepare` for
   `equal` / `equal_capped` (its docstring says so since datafix). `tools/measure_dead_exposure.py --root ... [--build] [--write]`
 - Research panels open research-window months only (datafix, 2026-12-27, F-032, "ADR-087 보강 3" in
@@ -454,8 +456,25 @@ Stack: Python (uv)
   files name a month outside the catalog's research windows or its own `WINDOWS`. Built 2026-12-27: 576 1d shards
   (w1 153, w2 423, universe v2); on them the 72 sample rows have dead share 0, tradable dead cells 0, zero-vol share
   0 (recount matched; true almost by construction, not a measure of the effect on past results, which stays
-  unmeasured). Old shards (about 3.4 GB) are still on disk, deleting them is the user's decision. Next: `datafill`
-  (F4, the stopped bulk downloads, 1h / 4h dead-bar counts)
+  unmeasured). Old shards (about 3.4 GB) are still on disk, deleting them is the user's decision. Done next: `datafill`
+  (the item below)
+- Missing member months and dead-bar counts (datafill, 2026-12-28, F-033, "ADR-087 보강 4" in `docs/decisions.md`,
+  record `docs/measurements/2026-12-27-datafill.md`, runbook `docs/operations.md` §40; closes F4 of the value audit
+  as a wrong reading, nothing downloaded): `data/missing_months.py` (pure) + `tools/reconcile_missing_months.py
+  --root ... [--write]` list the universe v2 member months of w1 / w2 without a lake file (names only, five
+  datasets) and classify each against the source's S3 listing (`monthly_available` / `daily_only` /
+  `source_absent` with `absent` and `after_contract`; a listing that fails, or is empty for a contract the lake
+  holds, is exit 3 and never "the source has nothing"). Result: all 41 are absent at the source too: 15 after the
+  contract's futures listing ended, 5 in months with futures files but no trade at all, 21 the mark / index /
+  premium klines of the two CJK-named contracts (at the source only from 2026-10). The root is F1's: universe
+  membership runs on after trading stopped; the rule is NOT changed (options (가)/(나)/(다) in the addendum, the
+  user's decision, proposed for before v6 registration, not a new start condition). `value_audit.dead_bar_counts` + `tools/count_dead_bars.py --root ...
+  [--write]` (state `run/dead-bars/rows.jsonl`, count AFTER any download) count dead bars from the lake's 1m klines:
+  1h w1 2,938 of 2,012,677 (0.15 %), w2 8,001 of 1,353,298 (0.59 %), nearly the same shares at 4h / 1d, all but 2 bars
+  tails; an approximation of the panel's count (membership at the bar start, not the decision time), and the
+  effect on 1h / 4h results is unmeasured. Recount matched (76 cells). Not done, own plans: resuming the recurring
+  bulk downloads on Linux (stopped 2026-12-05; `tools/bulk_universe.py` is not ported), `bulk/s3.py` `listing` can
+  raise IndexError on a truncated page without a .zip
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

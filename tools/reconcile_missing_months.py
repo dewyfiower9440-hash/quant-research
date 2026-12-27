@@ -9,8 +9,11 @@ with such a pair the source's own listing (data.binance.vision S3, monthly and d
 Each pair is then `monthly_available` (a download that was missed), `daily_only` or `source_absent` (the source has
 no archive of that month; its `absent` field says why: `after_last` = after everything the source lists for the
 contract IN THAT DATASET, `before_first`, `gap_inside`, `no_listing`; `after_contract` says whether the month is also
-after everything the source lists of the futures klines, the only reading that fits "the contract was gone"). An empty
-listing for a contract the lake holds files of is a `listing_contradiction`: the run finishes, prints, exits 3.
+after everything the source lists of the futures klines, the only reading that fits "the contract was gone"; it is
+null when the source lists no futures klines of the contract. `contract_first` / `contract_last` give that
+listing's span, and `contract_counts` splits the absent rows into `after_contract` / `contract_listed` (inside that
+span) / `unknown`). `--pause` is the wait between listing requests (0.2 s). An empty listing for a contract the
+lake holds files of is a `listing_contradiction`: the run finishes, prints, exits 3.
 
 Read-only on the catalog; it downloads no archive. A listing that fails or is not a listing is refused (exit 3):
 it is never counted as "the source has nothing". `--write` saves `run/missing-months/reconcile-<UTC>.json` and
@@ -68,7 +71,8 @@ SOURCES: dict[str, tuple[str, str | None]] = {
 CLASSES = ("monthly_available", "daily_only", "source_absent", "listing_contradiction")
 ABSENT = ("after_last", "before_first", "gap_inside", "no_listing")
 # of the source_absent rows: the month is after everything the source lists of the FUTURES klines (monthly and
-# daily), i.e. after the contract; or the futures listing reaches it; or there is no futures listing
+# daily), i.e. after the contract; or it lies between the first and last month of that listing; or neither (no
+# futures listing, or the month is before it starts)
 CONTRACT = ("after_contract", "contract_listed", "unknown")
 CONTRACT_DATASET = "binance.um.bulk.klines_1m"
 Lister = Callable[[str], list[str]]  # an S3 prefix -> the keys under it
@@ -131,6 +135,11 @@ def run(root: Path, lister: Lister, *, pause: float = 0.2) -> dict[str, object]:
     absent = {dataset: dict.fromkeys(ABSENT, 0) for dataset in SOURCES}
     contract = {dataset: dict.fromkeys(CONTRACT, 0) for dataset in SOURCES}
     contradictions: list[str] = []
+
+    def note(what: str) -> None:
+        if what not in contradictions:
+            contradictions.append(what)
+
     listed: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
 
     def periods(dataset: str, symbol: str) -> tuple[set[str], set[str]]:
@@ -160,18 +169,27 @@ def run(root: Path, lister: Lister, *, pause: float = 0.2) -> dict[str, object]:
             # unreadable key, never "the source has nothing". Recorded apart, the run goes on and is refused at its end
             contradiction = not months and not days and len(missing) < len(months_of[symbol])
             if contradiction:
-                contradictions.append(f"{symbol} of {dataset}")
+                note(f"{symbol} of {dataset}")
+            contract_first, contract_last = covered_span(*periods(CONTRACT_DATASET, symbol))
+            if contract_last is None and any(
+                symbol in lake_symbols(root, CONTRACT_DATASET, m) for m in months_of[symbol]
+            ):
+                note(f"{symbol} of {CONTRACT_DATASET}")  # the same contradiction, met as the reference listing
             first, last = covered_span(months, days)
             last_month, last_day = source_summary(months, days)
-            contract_last = covered_span(*periods(CONTRACT_DATASET, symbol))[1]
             for month, found in classify(missing, months, days).items():
                 kind = "listing_contradiction" if contradiction else found
                 counts[dataset][kind] += 1
                 why = absent_kind(month, months, days) if kind == "source_absent" else None
                 after = None if contract_last is None else month > contract_last
+                reached = (
+                    contract_first is not None
+                    and contract_last is not None
+                    and contract_first <= month <= contract_last
+                )
                 if why is not None:
                     absent[dataset][why] += 1
-                    contract[dataset][CONTRACT[2] if after is None else CONTRACT[0] if after else CONTRACT[1]] += 1
+                    contract[dataset][CONTRACT[0] if after else CONTRACT[1] if reached else CONTRACT[2]] += 1
                 rows.append(
                     {
                         "dataset": dataset,
@@ -183,6 +201,7 @@ def run(root: Path, lister: Lister, *, pause: float = 0.2) -> dict[str, object]:
                         "source_last": last,
                         "source_last_month": last_month,
                         "source_last_day": last_day,
+                        "contract_first": contract_first,
                         "contract_last": contract_last,
                         "after_contract": after,
                     }

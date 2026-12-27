@@ -9,10 +9,11 @@ decision delay, no as-of edges, so an approximation of the panel's count). Only 
 w1 / w2 are read, one file at a time, under `run/research.lock`; no pnl, no trial.
 
 State: `run/dead-bars/rows.jsonl`, one row per (symbol, month), appended as it goes; a second call reads only the
-keys the state lacks (`--limit N` stops after N new keys). The summary is printed once every key of the plan has a
-row. A dead bar is a `tail` when the symbol has no traded bar after it in the months read of THAT window, else a
-`live_gap` (a symbol that trades on after its membership ended still shows a tail: those months are not read). A
-state line cut off by a crash is dropped and its key read again. Count AFTER any download: a row is not re-read.
+keys the state lacks (`--limit N` stops after N new keys). The summary is printed by a `--write` call once every
+key of the plan has a row (then nothing is read). A dead bar is a `tail` when the symbol has no traded bar after it
+in the months read of THAT window, else a `live_gap` (a symbol that trades on after its membership ended still
+shows a tail: those months are not read). A state line cut off by a crash is dropped and its key read again. Count
+AFTER any download: a row is not re-read.
 Exit 0 done or more to do, 2 the research lock is held, 3 refused.
 """
 

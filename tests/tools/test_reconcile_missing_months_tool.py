@@ -269,6 +269,47 @@ def test_run_marks_why_each_absent_month_is_absent(tmp_path: Path) -> None:
     assert row["source_first"] == "2022-04"
     absent = cast("dict[str, dict[str, int]]", result["absent_counts"])
     assert absent[FUNDING] == {"after_last": 1, "before_first": 0, "gap_inside": 0, "no_listing": 1}
+    # CUSDT has no futures listing either: unknown, never "the contract was listed"; and with no futures file in the
+    # lake that empty listing is no contradiction
+    assert "refused" not in result
+    ended = cast("dict[str, dict[str, int]]", result["contract_counts"])
+    assert ended[FUNDING] == {"after_contract": 0, "contract_listed": 1, "unknown": 1}
+
+
+def test_a_month_before_the_futures_listing_starts_is_not_counted_as_contract_listed(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+
+    def lister(prefix: str) -> list[str]:
+        if "/monthly/klines/" in prefix:  # the futures listing starts after the missing months
+            return [f"{prefix}AUSDT-1m-2022-08.zip"]
+        if "/monthly/fundingRate/" in prefix:
+            return [f"{prefix}AUSDT-fundingRate-2022-04.zip", f"{prefix}AUSDT-fundingRate-2022-05.zip"]
+        if "/monthly/" in prefix:
+            return [f"{prefix}AUSDT-1m-2022-04.zip", f"{prefix}AUSDT-1m-2022-05.zip"]
+        return []
+
+    result = cast("dict[str, object]", _fn("run")(root, lister, pause=0.0))
+    rows = cast("list[dict[str, object]]", result["rows"])
+    funding = next(r for r in rows if r["dataset"] == FUNDING and r["month"] == "2022-06")
+    assert (funding["contract_first"], funding["contract_last"]) == ("2022-08", "2022-08")
+    assert funding["after_contract"] is False
+    ended = cast("dict[str, dict[str, int]]", result["contract_counts"])
+    assert ended[FUNDING] == {"after_contract": 0, "contract_listed": 0, "unknown": 1}
+
+
+def test_an_empty_futures_listing_read_only_as_the_reference_is_a_contradiction_too(tmp_path: Path) -> None:
+    """Futures files all in the lake, another dataset missing, and the futures listing comes back empty."""
+    root = _root(tmp_path)
+    _touch(root, KLINES, "AUSDT", "2022-06")  # no futures month is missing
+    inner = cast("types.FunctionType", _lister([]))
+
+    def lister(prefix: str) -> list[str]:
+        return [] if "/klines/" in prefix else cast("list[str]", inner(prefix))
+
+    result = cast("dict[str, object]", _fn("run")(root, lister, pause=0.0))
+    assert "AUSDT" in str(result["refused"]) and KLINES in str(result["refused"])
+    rows = cast("list[dict[str, object]]", result["rows"])
+    assert all(r["contract_last"] is None and r["after_contract"] is None for r in rows)
 
 
 def test_run_refuses_windows_outside_the_research_windows(tmp_path: Path) -> None:
