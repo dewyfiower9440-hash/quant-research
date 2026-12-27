@@ -40,6 +40,9 @@ from quant_research.strategy.s0 import check
 from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
 
 Engine = Literal["vector", "event"]
+# fimpl (ADR-084 addendum, 2026-12-27): "omit" is the funding-omission DEFECT of a harness arm: the settlements
+# stay in the panel and are counted, but none is paid. Never a setting of a real-data run
+FundingMode = Literal["settle", "omit"]
 HOUR_NS = 3_600 * 10**9
 DAY_NS = 86_400 * 10**9
 
@@ -54,6 +57,7 @@ class RunConfig:
     # D4-1 (ADR-077): the table `cost.calibration` names; it shapes the market's per-trade costs and stays out of
     # the experiment key (the key holds its id). Both or neither (`run_backtest` refuses one without the other).
     calibration_table: CostCalibration | None = None
+    funding: FundingMode = "settle"  # left out of the experiment key at its default
 
 
 @dataclass
@@ -149,6 +153,9 @@ def run_backtest(
 ) -> RunOutcome:
     """One trial per call. `tags` are stored with the trial metrics (e.g. the S1 -> S2 promotion kind)."""
     check_calibration(config)
+    problem = funding_mode_problem(panel, config)
+    if problem is not None:  # before anything is registered: a wrong setting is no trial
+        raise ValueError(problem)
     h, run_config = experiment_config(spec, panel, catalog, config)
     frame = panel.frame
     key = ledger.register_experiment(h, spec.model_dump_json(), run_config)
@@ -198,6 +205,8 @@ def experiment_config(
     }
     if real_settlements(panel):  # ADR-080: settled by the minute's price; the synthetic markets keep their old key
         run_config["funding_rule"] = FUNDING_RULE
+    if config.funding != "settle":  # the defect arm is another experiment; the default keeps every old key
+        run_config["funding"] = config.funding
     # c3reg e2: a panel of rule v2 is another experiment than the same setting under v1 (its member flags differ);
     # v1 (c1 / c2) and rule-less (synthetic) panels keep the key they had
     if panel.universe not in (None, PIT_RULE_V1):
@@ -295,6 +304,17 @@ class Simulation:
     funding_sources: dict[str, int] = field(default_factory=dict[str, int])  # paid settlements by price source
 
 
+def funding_mode_problem(panel: Panel, config: RunConfig) -> str | None:
+    """Why `config.funding` cannot run on `panel`: an unknown mode, or the omission defect on real settlements (it is
+    a harness arm's defect: a real-data run always pays what its panel holds)."""
+    mode = cast(object, config.funding)  # boundary: a caller's literal
+    if mode not in ("settle", "omit"):
+        return f"funding must be 'settle' or 'omit', got {mode!r}"
+    if mode == "omit" and real_settlements(panel):
+        return "funding 'omit' is a harness defect: it never runs on real settlements"
+    return None
+
+
 def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
     """Universe, compile, market and engine for one plain spec (S0 is the caller's). No trial, no ledger."""
     frame = panel.frame
@@ -317,6 +337,7 @@ def simulate(spec: StrategySpec, panel: Panel, config: RunConfig) -> Simulation:
             fidelity=config.fidelity,
             config_latency_ns=panel.config.latency_ns,
             calibration=config.calibration_table,
+            settle_funding=config.funding == "settle",
         )
         if config.engine == "vector":
             res = run_vector(
@@ -375,6 +396,8 @@ def _metrics(spec: StrategySpec, sim: Simulation, config: RunConfig) -> dict[str
         flags.append("funding_not_modelled: no funding data loaded (OPS-003/006)")
     if config.fidelity == "L0":
         flags.append("L0: close fills without costs, research upper bound only")
+    if config.funding == "omit":  # no "not modelled" wording: that makes a missing-data cause (director.failures)
+        flags.append("funding_omitted: research-side defect arm (settlements not paid)")
     metrics["funding_settlements_in"] = sim.funding_input
     metrics["funding_settlements_applied"] = sim.funding_applied
     dropped = sim.funding_input - sim.funding_applied

@@ -5,8 +5,10 @@ no reached batch = "미판정". NOT REGISTERED: `SPEC` is None."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
-from typing import Any
+from dataclasses import replace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -208,3 +210,75 @@ def test_m_rho_reads_the_batch_s_flag() -> None:
     arm = _arm(False, _caught(H0)) | {dc.M_RHO_FLAG: True}
     v = dc.defect_judgment([_row(0, arm, settings_digest=dc.digest(spec))], spec, dc.digest(spec))
     assert (v.reached, v.caught, v.verdict) == (1, 1, "잡음")
+
+
+# ---- fimpl (ADR-084 addendum 2026-12-27): the funding-omission defect in the same design
+
+OMIT = ArmSpec("o", "funnel", "residual", "calibrated", funding_defect="omit")
+FUNDING = DefectSpec(OMIT, family="low_vol", shape="cross", strength=0.004, batches=20, coupling=0.0005)
+# the digest of this cost-defect spec on main `2796229`, BEFORE the funding defect existed (scratch script)
+COST_SAMPLE = DefectSpec(UNDER, "low_vol", "cross", 0.004, 20)
+COST_SAMPLE_DIGEST = "bb5c39156a8dac5d744df20dbfe58eea2deecda6e17bd81c7a7dae22ee2ed21a"
+
+
+def test_a_cost_defect_spec_keeps_the_settings_and_digest_it_had() -> None:
+    assert dc.digest(COST_SAMPLE) == COST_SAMPLE_DIGEST
+    s = dc.settings(COST_SAMPLE)
+    assert s["adr"] == dc.ADR and s["seed"] == 91
+    assert s["plant"] == {"shape": "cross", "strength": 0.004}
+    assert "settle_funding" not in cast(dict[str, object], s["harness"])
+    assert COST_SAMPLE.kind == "cost" and COST_SAMPLE.coupling is None and COST_SAMPLE.funding_coupling is None
+    assert dc.seed_of_spec(COST_SAMPLE) == 91 and dc.state_dir_of(COST_SAMPLE) == "cost-defect"
+
+
+def test_a_funding_defect_spec_names_its_seed_its_coupling_and_the_settled_harness() -> None:
+    assert FUNDING.kind == "funding" and FUNDING.funding_coupling == ("cross", 0.0005)
+    assert dc.seed_of_spec(FUNDING) == dc.SEED_FUNDING == 92 and 92 in REGISTERED_SEEDS
+    assert dc.state_dir_of(FUNDING) == "funding-defect"
+    s, cost = dc.settings(FUNDING), dc.settings(COST_SAMPLE)
+    assert s["adr"] == dc.ADR_FUNDING and "funding cash flow omitted" in dc.ADR_FUNDING
+    assert s["seed"] == 92
+    assert s["plant"] == {"shape": "cross", "strength": 0.004, "funding_coupling": 0.0005}
+    assert s["arm"] == OMIT.settings() and cast(dict[str, object], s["arm"])["funding_defect"] == "omit"
+    assert s["harness"] == cast(dict[str, object], cost["harness"]) | {"settle_funding": True}
+    same = set(s) - {"adr", "seed", "plant", "arm", "harness"}
+    assert {k: s[k] for k in same} == {k: cost[k] for k in same}  # the judgment and the stage-1 rule are the same
+    assert dc.digest(FUNDING) != COST_SAMPLE_DIGEST
+    assert dc.digest(replace(FUNDING, coupling=0.001)) != dc.digest(FUNDING)
+    assert dc.registered_keys(FUNDING) == frozenset(dc.defect_key(k) for k in range(20))
+    assert dc.SPEC is None  # nothing is registered by this
+
+
+@pytest.mark.parametrize(
+    ("arm", "kw", "match"),
+    [
+        (ArmSpec("c", "funnel", "residual", "calibrated"), {}, "cost_defect 'under' arm or a funding_defect"),
+        (UNDER, {"coupling": 0.0005}, "belongs to a funding_defect arm"),
+        (OMIT, {}, "needs the coupling size"),
+        (OMIT, {"coupling": True}, "needs the coupling size"),
+        (OMIT, {"coupling": 0.0}, "finite positive"),
+        (OMIT, {"coupling": -0.0005}, "finite positive"),
+        (OMIT, {"coupling": math.nan}, "finite positive"),
+        (OMIT, {"coupling": 0.0005, "shape": "funding_tilt"}, "reads returns only"),
+        (OMIT, {"coupling": 0.0005, "shape": "slow_reversion"}, "reads returns only"),
+    ],
+)
+def test_a_spec_carries_exactly_one_defect_and_a_coupling_only_with_the_funding_one(
+    arm: ArmSpec, kw: dict[str, Any], match: str
+) -> None:
+    fields: dict[str, Any] = {"family": "low_vol", "shape": "cross", "strength": 0.004, "batches": 2}
+    with pytest.raises(ValueError, match=match):
+        DefectSpec(arm, **(fields | kw))
+
+
+def test_the_judgment_of_a_funding_defect_reads_the_rows_as_the_cost_defects() -> None:
+    spec = replace(FUNDING, batches=2)
+    d = dc.digest(spec)
+    rows = [
+        _row(0, _arm(True, _caught(FLOOR)), settings_digest=d),
+        _row(1, _arm(False), settings_digest=d),
+    ]
+    v = dc.defect_judgment(rows, spec, d)
+    assert (v.batches, v.reached, v.caught, v.missed, v.verdict) == (2, 1, 1, 0, "잡음")
+    missed = [_row(0, _arm(True, PASSED), settings_digest=d), rows[1]]
+    assert dc.defect_judgment(missed, spec, d).verdict == "놓침"

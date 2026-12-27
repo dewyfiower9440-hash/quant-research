@@ -541,7 +541,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   ```
 - 종료 코드: 0 끝(또는 `--limit` / `--max-hours`에 닿음), 3 거부(시작 확인 실패, 여유 메모리 3,000 MB 미만, 판정할 수 없는 행), 2 인자 오류. 3이면 원인을 고친 뒤 같은 명령을 다시 부른다. 끝난 키는 건너뛴다.
 - 쓰는 것: `qr-data/run/f1b-confirm/{signal,null-neutral,null-bootstrap}.jsonl`, 자 시장 캐시 `ruler_<alpha>.npz`, 임시 데이터베이스 `tmp/`(끝나면 지움), 판정 `report.md`. 읽는 것: `run/funnel-power-m4v21.setup.json`, `meta/catalog.db`(기본 구간 2022-04 ~ 2022-09), `run/cost-calibration/`. 연구 장부·validator.db·holdout 데이터는 쓰지도 읽지도 않는다.
-- 시험(`--trial`): 씨앗 9(또는 56..90 밖. 71~76은 ADR-083, 77~80은 ADR-084, 81~90은 ADR-085 예약), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
+- 시험(`--trial`): 씨앗 9(또는 56..92 밖. 71~76은 ADR-083, 77~80은 ADR-084, 81~90은 ADR-085 예약, 91은 비용 과소 결함, 92는 펀딩 누락 결함), `qr-data/run/f1b-confirm-trial/`, 판정하지 않는다. `--small`은 테스트용 짧은 시장이다.
 - 예상 시간(2-1 실측 상한): 신호 약 10.4시간, neutral 약 27시간, bootstrap 약 29시간. `--max-hours`로 나눠 돌려도 된다.
 
 ## 27. 캠페인 c3 (2026-12-12, ADR-081, task `c3reg`; 등록 문서 `docs/measurements/2026-12-12-c3-registration.md`)
@@ -804,7 +804,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 예상 약 3~5시간(리눅스 시험 2026-12-22: 배치당 3.7~8.6초). 7.5시간을 넘으면 멈추고 보고한다.
 - 공통: 끊기면 같은 명령을 다시 부른다(끝난 키는 건너뛴다). 여유 메모리 3,000 MB 미만이면 exit 3. 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다. `--report`는 등록된 키 집합이 모두 있을 때만 읽는다.
 - 측정 중 정보 차단: E3 도구의 진행 출력은 E1처럼 파일로 보내고 `--report` 전에 읽지 않는다. E2 도구는 키와 시간만 찍는다.
-- 시험: `--trial`(씨앗 9, 상태 폴더 `...-trial`, 판정하지 않는다). E2의 시험은 `--rho-bar R`을 준다. 등록·예약 씨앗 56..90은 거부된다.
+- 시험: `--trial`(씨앗 9, 상태 폴더 `...-trial`, 판정하지 않는다). E2의 시험은 `--rho-bar R`을 준다. 등록·예약 씨앗 56..92는 거부된다.
 - ρ̄ 계산(E2 등록 때, 사용자 승인 아래 한 번): `uv run python tools/compute_rho_bar.py --research-db <research.db> --state <campaign-c1.json> --state <campaign-c2.json>`. 기본 경로가 없다. `mode=ro`로 열고 잠금을 잡지 않으며 결과는 표준 출력의 JSON 하나다. c3 상태 파일은 넣지 않는다. WAL 보조 파일(`-wal` / `-shm`)이 없으면 SQLite가 빈 파일을 만든다(데이터베이스 파일은 그대로).
 
 ## 30. `run_campaign.py`의 v6 후보 옵션 (2026-12-18, ADR-085 구현 메모, task `powerplan` P4a) — 등록 전
@@ -920,6 +920,23 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다.
   - **정보 차단:** `--report` 전에는 행의 후보·판정 필드를 읽지 않는다.
 - 쓰는 것: `qr-data/run/cost-defect/`(시험은 `cost-defect-trial/`). 종료 코드는 0 끝, 3 거부, 2 인자 오류다.
+- **현재 상태(2026-12-27):** 비용 과소 결함은 세 탐침에서 기준을 채우는 시장이 없어 등록하지 않았다(씨앗 91 미사용). 아래 34.1이 그 뒤를 잇는다.
+
+### 34.1 펀딩 현금흐름 누락 결함 (등록 전) (2026-12-27, ADR-084 보강: 펀딩 현금흐름 누락 결함(채택)과 씨앗 92, task `fimpl`)
+- **아직 등록되지 않았고, 아무것도 돌리지 않았다.** 같은 도구(`tools/measure_cost_defect.py`)와 같은 설계 모듈(`validator/defect_cost.py`)이 `SPEC`의 팔로 결함 종류를 정한다.
+  - 팔이 `funding_defect="omit"`이면 펀딩 결함이다: 씨앗 92(`funnel_power.DEFECT_FUNDING_SEED`), 상태 폴더 `qr-data/run/funding-defect/`(시험은 `funding-defect-trial/`), 보고 제목 "Funding-omission defect".
+  - 팔이 `cost_defect="under"`이면 위 34와 같다(씨앗 91, `run/cost-defect/`).
+  - `SPEC`이 None인 동안 모든 호출이 exit 3인 것, 등록 상수가 None이면 비시험 호출이 exit 3인 것은 같다.
+- 결함의 모양:
+  - 시장: 하네스의 모든 시장(연구 창, 합성 holdout)이 펀딩을 정산한다(`Harness(settle_funding=True)`). 심은 모양(`DefectSpec.shape`)을 심은 시장은 정산 펀딩률에 `c × 2 × 기울기`를 더한다(`funding_coupling=(shape, c)`, `DefectSpec.coupling`). 패널의 펀딩 입력 열은 그대로다.
+  - 연구 쪽: 결함 팔의 S2·자기 S3·교차 S3는 정산을 내지 않는다(`RunConfig.funding="omit"`, 결과에 `funding_omitted` 플래그). S1은 원래 펀딩이 없다.
+  - 검증기: 지금처럼 `validator_run_config`로 판정한다. 합성 holdout이 정산하므로 펀딩을 낸다.
+  - 지연 스트레스에서는 정산이 한 봉 어긋난 포지션에 걸린다. 테스트 시장(씨앗 3, 120봉, 6종목)에서 기울기 보유자가 내는 연동분은 지연 없는 때의 0.90배(lag+1), 0.84배(lagx2)였다. 맞추지 않았다.
+- 등록까지의 순서(다음 계획들):
+  1. `c`의 근거: 연구 창 안의 실제 펀딩률에서 구해 **탐침 전에** 고정한다. 읽을 자료의 범위는 그 계획이 못 박는다.
+  2. 탐침(씨앗 9): 미리 고정한 기준 (P1)(P2)(P3)을 그대로 쓴다. 기준을 채우는 시장이 없으면 멈춘다.
+  3. `SPEC`을 채우는 커밋 → 시험 → 등록 커밋 → 측정(씨앗 92) → `--report` → result-verifier. 틀은 위 34의 1~5와 같다.
+- 쓰면 안 되는 곳: `funding="omit"`은 하네스 팔의 결함이다. `tools/run_campaign.py`에는 옵션이 없고, 실데이터 정산(가격 출처 열이 있는 패널)에서는 `run_backtest`가 거부한다.
 
 ## 35. 리눅스 수집기 운영 (systemd 사용자 유닛) (2026-12-20, task `migrate-m2`)
 - 2026-12-20 19:04 KST부터 리눅스(`csh@192.168.200.145`)에서 다음이 돈다. 모두 csh의 systemd 사용자 유닛이다.

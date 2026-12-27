@@ -8,7 +8,7 @@ markets and the arm of `validator/paired_harness.py`, with the market-level supp
     uv run python tools/measure_source5.py signal --condition <z4 | z6>
     uv run python tools/measure_source5.py null --kind <neutral | bootstrap>
     uv run python tools/measure_source5.py --report
-    (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..91, never judged)
+    (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..92, never judged)
 
 REGISTERED (task s5reg, 2026-12-25, `docs/measurements/2026-12-25-source5-registration.md`): `REGISTRATION_SHA256`
 (that document), `SETUP_SHA256` (the measurement's own setup file, fitted once on seed 79) and `HARNESS_SETUP_SHA256`
@@ -477,7 +477,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None, help="stop after this many new rows (resume later)")
     ap.add_argument("--max-hours", type=float, default=None, help="stop starting new markets after this long")
     ap.add_argument("--trial", action="store_true", help="an unregistered run: state of its own, never judged")
-    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..91)")
+    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..92)")
     ap.add_argument("--small", action="store_true", help="--trial only: short markets (tests)")
     a = ap.parse_args(argv)
     if not a.trial and (a.seed != TRIAL_SEED or a.small):

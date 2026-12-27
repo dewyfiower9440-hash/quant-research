@@ -183,6 +183,7 @@ def prepare(
     fidelity: Fidelity,
     config_latency_ns: int = 0,
     calibration: CostCalibration | None = None,
+    settle_funding: bool = True,
 ) -> tuple[Market, Targets]:
     if fidelity == "L2":
         raise FidelityUnavailable("L2 fidelity needs aggTrades replay; aggTrades are not collected (T2)")
@@ -303,6 +304,8 @@ def prepare(
         for sym, _, rate, mark, source, t in paid.iter_rows():
             if rate is None or mark is None:
                 continue  # unpaid: counted by the recurrence check (ADR-080)
+            if not settle_funding:  # fimpl: the funding-omission defect of a harness arm; counted in, never paid
+                continue
             funding_applied += 1
             if source is not None:
                 funding_sources[str(source)] = funding_sources.get(str(source), 0) + 1

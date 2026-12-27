@@ -264,3 +264,91 @@ def test_the_report_judges_the_whole_registered_key_set(
     assert "reached 1" in out and "caught 1" in out and "missed 0" in out and "잡음" in out
     assert "cost_stress 1" in out
     assert (root / "run" / "cost-defect" / "report.md").exists()
+
+
+# ---- fimpl (ADR-084 addendum 2026-12-27): the same tool on a funding-omission spec
+
+FUNDING = DefectSpec(
+    ArmSpec("o", "funnel", "residual", "calibrated", funding_defect="omit"),
+    "low_vol",
+    "cross",
+    0.02,
+    batches=3,
+    coupling=0.002,
+)
+FUNDING_TRIAL_DIR = "funding-defect-trial"
+
+
+def test_a_funding_spec_is_still_refused_without_a_registration(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _patch(monkeypatch, root, spec=FUNDING)
+    assert MAIN(["run", "--root", str(root)]) == 3
+    out = capsys.readouterr().out
+    assert out.startswith("refused: ") and "HARNESS_SETUP_SHA256" in out  # the start checks name what is missing
+    assert not (root / "run").exists()
+
+
+def test_a_registered_funding_run_uses_seed_92_and_a_settled_coupled_harness(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, root, spec=FUNDING)
+    _register(monkeypatch)
+    seen: dict[str, object] = {}
+
+    def fake_run(h: Any, *_a: object, **kw: object) -> int:
+        seen.update(kw)
+        seen["harness"] = (h.settle_funding, h.funding_coupling, h.ledger_tag)
+        return 0
+
+    def fake_provenance(*_a: object, **_k: object) -> Provenance:
+        return Provenance("x", "d", "r", False)
+
+    monkeypatch.setitem(MAIN.__globals__, "defect_run", fake_run)
+    monkeypatch.setitem(MAIN.__globals__, "provenance", fake_provenance)
+    assert MAIN(["run", "--limit", "1", "--root", str(root)]) == 0
+    assert seen["base_seed"] == 92
+    assert seen["harness"] == (True, ("cross", 0.002), "funding-defect")
+    assert Path(str(seen["state"])) == root / "run" / "funding-defect" / "defect.jsonl"
+
+
+def test_a_cost_spec_keeps_its_unsettled_harness_and_state_folder(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch(monkeypatch, root)
+    seen: dict[str, object] = {}
+
+    def fake_run(h: Any, *_a: object, **kw: object) -> int:
+        seen.update(kw)
+        seen["harness"] = (h.settle_funding, h.funding_coupling, h.ledger_tag)
+        return 0
+
+    monkeypatch.setitem(MAIN.__globals__, "defect_run", fake_run)
+    assert MAIN(["run", "--trial", "--small", "--root", str(root)]) == 0
+    assert seen["harness"] == (False, None, "cost-defect")
+    assert Path(str(seen["state"])) == root / "run" / TRIAL_DIR / "defect.jsonl"
+
+
+def test_a_funding_trial_row_carries_the_omission_arm_in_its_own_state_folder(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, root, spec=FUNDING)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert MAIN(["run", "--trial", "--small", "--limit", "1", "--root", str(root)]) == 0
+    _quiet(buf.getvalue())
+    assert not (root / "run" / TRIAL_DIR).exists()  # nothing lands in the cost defect's folder
+    rows = _rows(root / "run" / FUNDING_TRIAL_DIR / "defect.jsonl")
+    assert [r["key"] for r in rows] == [dc.defect_key(0)]
+    r = rows[0]
+    assert r["seed"] == seed_of(9, "defect", 0) and r["trial"] is True
+    assert r["settings_digest"] == dc.digest(FUNDING) and r["registration_sha256"] == ""
+    arm = r[dc.ARM_KEY]
+    assert arm["funding_defect"] == "omit" and "cost_defect" not in arm
+    assert arm["arm_settings"] == FUNDING.arm.settings() and arm["cause"] not in ("data_missing", "error")
+    assert ("verdict" in arm) == (arm["r0"] is True)
+
+
+def test_the_report_title_names_the_defect() -> None:
+    render = _fn("render")
+    v = dc.DefectVerdict(3, 1, 1, 0, dict.fromkeys(dc.BUCKETS, 0), dict.fromkeys(dc.BUCKETS, 0), "잡음")
+    assert render(v, FUNDING).startswith("# Funding-omission defect (ADR-084 decision 1)")
+    assert render(v, SPEC).startswith("# Cost-underestimate defect (ADR-084 decision 1)")

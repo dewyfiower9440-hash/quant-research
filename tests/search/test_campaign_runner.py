@@ -970,3 +970,85 @@ def test_a_finished_s3_without_a_judged_sr_is_not_in_the_pooled_n() -> None:
     assert s3_null_threshold(unjudged, "w2", 150) == s3_null_threshold([], "w2", 150) == 0.0
     assert s3_null_threshold(judged, "w2", 150) > 0.0
     assert pooled_n(unjudged + judged, {"w1": 3}) == 3 + 2 + 2
+
+
+# ---- fimpl (ADR-084 addendum 2026-12-27): the funding-omission switch of a harness defect arm
+
+
+def test_a_stage_omits_funding_only_when_asked_and_only_with_a_table() -> None:
+    from quant_research.backtest.cost_calibration import CostCalibration
+    from quant_research.backtest.run import RunConfig
+    from quant_research.search.campaign_runner import stage_config
+
+    table = CostCalibration({"AAAUSDT": 0.0001}, {}, {}, (), (), impact_k={"AAAUSDT": 2.0})
+    assert stage_config("event", 3, None, funding="settle") == RunConfig(engine="event", seed=3)
+    assert stage_config("event", 3, table, funding="settle") == stage_config("event", 3, table)
+    assert stage_config("event", 3, table).funding == "settle"
+    omit = stage_config("vector", 3, table, funding="omit")
+    assert omit.funding == "omit" and omit.calibration_table is table and omit.engine == "vector"
+    with pytest.raises(ValueError, match="needs calibrated stage costs"):
+        stage_config("event", 3, None, funding="omit")
+
+
+def test_a_campaign_refuses_the_funding_omission_where_a_stage_would_not_get_it(
+    env: tuple[Catalog, TrialLedger], panels: tuple[Panel, Panel]
+) -> None:
+    """Before any batch (nothing evaluated, nothing recorded as a cell's error): without a table, under the F1b
+    selection, with a pre-fixed bundle, or with a word that is no mode."""
+    from quant_research.backtest.cost_calibration import CostCalibration
+    from quant_research.backtest.run import FundingMode
+    from quant_research.search.campaign_runner import funding_problem
+
+    catalog, ledger = env
+    table = CostCalibration({"AAAUSDT": 0.0001}, {}, {}, (), (), impact_k={"AAAUSDT": 2.0})
+    assert funding_problem("settle", CONFIG, None) is None and funding_problem("omit", CONFIG, table) is None
+    f1b = replace(CONFIG, space_version=5, selection_rule="f1b")
+    for config, calibration, funding, match in (
+        (CONFIG, None, "omit", "needs calibrated stage costs"),
+        (f1b, table, "omit", "funnel selection only"),
+        (replace(CONFIG, prefixed=("pm",)), table, "omit", "no pre-fixed bundle"),
+        (CONFIG, table, "skip", "'settle' or 'omit'"),
+    ):
+        state = CampaignState.new("fo", [CELLS[0]], max_pulls=1)
+        before = _evaluations(ledger)
+        with pytest.raises(ValueError, match=match):
+            run_campaign(
+                state,
+                _bandit(state),
+                ledger=ledger,
+                catalog=catalog,
+                panels=lambda _cell: panels,
+                config=config,
+                gate=lambda: (True, ""),
+                stop=lambda: False,
+                persist=lambda _s, _b: None,
+                calibration=calibration,
+                funding=cast(FundingMode, funding),
+            )
+        assert not state.history and _evaluations(ledger) == before
+
+
+def test_a_pre_fixed_cell_is_never_run_with_the_funding_omission(
+    env: tuple[Catalog, TrialLedger], panels: tuple[Panel, Panel]
+) -> None:
+    """The batch-level guard: a cell `a2.<id>` builds its stage run elsewhere, so the omission would not reach it."""
+    from quant_research.backtest.cost_calibration import CostCalibration
+    from quant_research.search.campaign_runner import run_batch
+
+    catalog, ledger = env
+    table = CostCalibration({"AAAUSDT": 0.0001}, {}, {}, (), (), impact_k={"AAAUSDT": 2.0})
+    cell = Cell("a2.pm", "1d", 100, "w2")
+    state = CampaignState.new("fp", [cell], max_pulls=1)
+    before = _evaluations(ledger)
+    with pytest.raises(ValueError, match="no pre-fixed bundle"):
+        run_batch(
+            state,
+            cell,
+            ledger=ledger,
+            catalog=catalog,
+            panels=lambda _cell: panels,
+            config=CONFIG,
+            calibration=table,
+            funding="omit",
+        )
+    assert _evaluations(ledger) == before

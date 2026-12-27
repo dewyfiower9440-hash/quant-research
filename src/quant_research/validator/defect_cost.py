@@ -15,7 +15,14 @@ Judgment (ADR-084's words, as `brain.calibration_set` reads a defect case):
   "잡음" only when every reached batch is caught; one missed = "놓침"; nothing reached = "미판정" (never a pass).
 The caught batches' reasons are counted per bucket (`reason_bucket`) to disclose what caught them.
 
-Seed: `funnel_power.DEFECT_COST_SEED` (91). NOT REGISTERED: `SPEC` is None, so no call starts and nothing is judged."""
+Seed: `funnel_power.DEFECT_COST_SEED` (91). NOT REGISTERED: `SPEC` is None, so no call starts and nothing is judged.
+
+fimpl (ADR-084 addendum 2026-12-27): the same design and judgment also run the OTHER real-data-type defect, the
+funding-omission defect, when the spec's arm carries `funding_defect` "omit" in place of `cost_defect` "under"
+(`DefectSpec.kind`). Its markets settle their funding and couple the settled rate to the planted tilt
+(`SyntheticSpec.settle_funding` / `funding_coupling`, size `DefectSpec.coupling`); the arm's campaign pays no
+settlement, the validator pays them. Seed `funnel_power.DEFECT_FUNDING_SEED` (92), state `run/funding-defect`. A
+cost-defect spec's settings and digest are what they were (pinned by a test)."""
 
 from __future__ import annotations
 
@@ -30,20 +37,27 @@ from typing import Literal, cast, get_args
 from quant_research.search.campaign import is_prefixed
 from quant_research.validator import paired_harness as ph
 from quant_research.validator.e2_effective_n import VALIDATOR_RULE, rho_problem
-from quant_research.validator.funnel_power import DEFECT_COST_SEED
-from quant_research.validator.null_pipeline import MARKET_SHAPES, PlantShape
+from quant_research.validator.funnel_power import DEFECT_COST_SEED, DEFECT_FUNDING_SEED
+from quant_research.validator.null_pipeline import MARKET_SHAPES, PlantShape, funding_coupling_problem
 from quant_research.validator.paired_harness import ArmSpec, arm_family_problem
 
 Stage1 = Literal["r0", "m_rho"]
 Bucket = Literal["base", "shrink_floor", "cost_stress", "lag_stress", "precondition", "other"]
 DefectVerdictWord = Literal["잡음", "놓침", "미판정"]
+DefectKind = Literal["cost", "funding"]
 
 ADR = "ADR-084 decision 1 (doubt >= 8: a real-data-type defect, cost underestimate); run rules: ADR-083 common block"
 REGISTRATION_DOC = "docs/measurements/cost-defect-registration.md"  # a placeholder: named at registration
+ADR_FUNDING = (
+    "ADR-084 decision 1 (doubt >= 8: a real-data-type defect, funding cash flow omitted; addendum 2026-12-27);"
+    " run rules: ADR-083 common block"
+)
 STATE_DIR = "cost-defect"
+STATE_DIR_FUNDING = "funding-defect"
 STATE_NAME = "defect"
 ARM_KEY = "arm"
 SEED = DEFECT_COST_SEED
+SEED_FUNDING = DEFECT_FUNDING_SEED
 M_RHO_FLAG = "m_rho"  # a batch's flag under stage1 "m_rho": a stage-1 candidate at E2's rho_bar
 BUCKETS: tuple[Bucket, ...] = get_args(Bucket)
 
@@ -55,7 +69,9 @@ BUCKETS: tuple[Bucket, ...] = get_args(Bucket)
 class DefectSpec:
     """The registered design: the defect arm (a calibrated arm with `cost_defect` "under"; its `cost_scale`), the
     cell's family, the planted signal (`shape`, `strength`), the number of batches and the stage-1 rule ("r0", or
-    "m_rho" with E2's registered `rho_bar`)."""
+    "m_rho" with E2's registered `rho_bar`). fimpl: or a `funding_defect` "omit" arm with `coupling` (the size c of
+    the markets' funding coupling to the planted `shape`); exactly one of the two defects, `coupling` only with the
+    funding one."""
 
     arm: ArmSpec
     family: str
@@ -64,10 +80,23 @@ class DefectSpec:
     batches: int
     stage1: Stage1 = "r0"
     rho_bar: float | None = None
+    coupling: float | None = None
 
     def __post_init__(self) -> None:
-        if self.arm.cost_defect != "under":
-            raise ValueError(f"arm {self.arm.name}: the measurement runs a cost_defect 'under' arm")
+        cost, funding = self.arm.cost_defect == "under", self.arm.funding_defect == "omit"
+        if cost == funding:  # neither (the arm itself refuses both)
+            raise ValueError(
+                f"arm {self.arm.name}: the measurement runs a cost_defect 'under' arm or a funding_defect 'omit' arm"
+            )
+        if cost and self.coupling is not None:
+            raise ValueError(f"coupling {self.coupling!r} belongs to a funding_defect arm (the arm's is cost_defect)")
+        if funding:
+            c = cast(object, self.coupling)  # boundary: a caller's literal
+            if c is None or isinstance(c, bool) or not isinstance(c, int | float):
+                raise ValueError(f"a funding_defect spec needs the coupling size as a number, got {self.coupling!r}")
+            why = funding_coupling_problem((self.shape, float(c)), [self.shape], 0.0, True)
+            if why is not None:
+                raise ValueError(why)
         if self.arm.cross_defect is not None or self.arm.prefixed:
             raise ValueError(f"arm {self.arm.name}: one defect at a time, no cross_defect and no bundle")
         if is_prefixed(self.family):
@@ -98,6 +127,24 @@ class DefectSpec:
     def cost_scale(self) -> float:
         return float(self.arm.cost_scale)
 
+    @property
+    def kind(self) -> DefectKind:
+        return "funding" if self.arm.funding_defect is not None else "cost"
+
+    @property
+    def funding_coupling(self) -> tuple[PlantShape, float] | None:
+        """What the harness of this spec's markets is built with (`Harness(funding_coupling=)`); None: cost defect."""
+        return None if self.coupling is None else (self.shape, float(self.coupling))
+
+
+def seed_of_spec(spec: DefectSpec) -> int:
+    """The registered seed of the spec's defect: 91 (cost underestimate) or 92 (funding omission)."""
+    return SEED_FUNDING if spec.kind == "funding" else SEED
+
+
+def state_dir_of(spec: DefectSpec) -> str:
+    return STATE_DIR_FUNDING if spec.kind == "funding" else STATE_DIR
+
 
 # the registered spec: None until the registration commit sets it (with the tool's sha256 constants)
 SPEC: DefectSpec | None = None
@@ -126,7 +173,19 @@ def registered_keys(spec: DefectSpec) -> frozenset[str]:
 
 
 def settings(spec: DefectSpec) -> dict[str, object]:
-    """What the measurement is run and judged by, hashed by `digest` (changing one needs a new registration)."""
+    """What the measurement is run and judged by, hashed by `digest` (changing one needs a new registration).
+    A cost-defect spec's settings are what they were before the funding defect existed; a funding-defect spec names
+    its own ADR line and seed, the coupling in the plant and the settled funding in the harness."""
+    out = _cost_settings(spec)
+    if spec.kind == "funding":
+        out["adr"] = ADR_FUNDING
+        out["seed"] = SEED_FUNDING
+        out["plant"] = {"shape": spec.shape, "strength": spec.strength, "funding_coupling": spec.coupling}
+        out["harness"] = cast(dict[str, object], out["harness"]) | {"settle_funding": True}
+    return out
+
+
+def _cost_settings(spec: DefectSpec) -> dict[str, object]:
     return {
         "adr": ADR,
         "family": spec.family,

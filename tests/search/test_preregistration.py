@@ -43,7 +43,7 @@ def _reg(**over: object) -> Registration:
         "windows": ["w1", "w2"],
         "campaign": _campaign(),
         "identity_sha256": _identity_sha(_campaign()),
-        "reserved_seeds": [92, 93],
+        "reserved_seeds": [93, 94],  # fresh: 56..92 are registered (92 since fimpl, 2026-12-27)
         "info_source_digest": C3_SOURCES.digest(),
         "excluded_cells": [],
         "previous_campaign": "c3",
@@ -302,6 +302,7 @@ def test_c6_fails_on_a_registered_seed() -> None:
     campaign = {**_campaign(), "seed": 56}
     assert pr.check_identity(_reg(campaign=campaign, identity_sha256=_identity_sha(campaign))).status == "fail"
     assert pr.check_identity(_reg(reserved_seeds=[91, 91])).status == "fail"
+    assert pr.check_identity(_reg(reserved_seeds=[92, 93])).status == "fail"  # 92: the funding-omission defect
 
 
 def test_c6_fails_without_a_reserved_argument_or_on_a_refused_config() -> None:

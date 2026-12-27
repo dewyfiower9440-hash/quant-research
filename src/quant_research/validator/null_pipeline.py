@@ -198,7 +198,16 @@ class SyntheticSpec:
     is c only as far as the unmixed tilts are uncorrelated with each other and the symbols' volatilities alike.
     `market_inputs` (powerplan P4b-2): the panel also carries the market-level stablecoin supply `stable_usd`
     (`null_stable_supply`, its own random stream [seed, 2]); off, the market is the one it always was. A market shape
-    (`MARKET_SHAPES`) can be planted in a panel only with it."""
+    (`MARKET_SHAPES`) can be planted in a panel only with it.
+    `settle_funding` (fimpl, ADR-084 addendum 2026-12-27): the panel's funding settlements carry a price (the
+    synthetic bar's open at the settlement), so a backtest pays them; off, they carry none and nothing is paid, as
+    always. `funding_coupling` (shape, c; needs `settle_funding`): the settlement at grid point k pays, on top of
+    the drawn rate, c x 2 x the planted tilt of that shape for the bar the position held from that point earns
+    (tilt row k + 1, values in [-c, c]): the names the price tilt favours pay funding on the long side and the names
+    it works against on the short side. Only the SETTLEMENTS get the term: the funding input column and what the
+    input-bound plants read stay the drawn rates, so the prices and inputs of the market are those of the uncoupled
+    one. It follows one tilt shape that reads returns only (no input or market shape), unmixed (`plant_corr` 0), in
+    a market without input-bound plants."""
 
     alpha: Alpha = "none"
     strength: float = 0.0  # per-hour drift (random) or mean-reversion coefficient (mechanism)
@@ -211,9 +220,15 @@ class SyntheticSpec:
     plants: tuple[Plant, ...] = ()
     plant_corr: float = 0.0
     market_inputs: bool = False
+    settle_funding: bool = False
+    funding_coupling: tuple[PlantShape, float] | None = None
 
     def __post_init__(self) -> None:
         shapes = [p.shape for p in self.plants]
+        if self.funding_coupling is not None:
+            problem = funding_coupling_problem(self.funding_coupling, shapes, self.plant_corr, self.settle_funding)
+            if problem is not None:
+                raise ValueError(problem)
         if len(set(shapes)) != len(shapes):
             raise ValueError(f"a shape is planted more than once: {sorted(shapes)}")
         if self.plants and (self.alpha != "none" or self.strength != 0.0):
@@ -445,6 +460,27 @@ def plant_tilts(
     return _mixed_tilts(_raw_tilts(shapes, rets, inputs), plant_corr)
 
 
+def funding_coupling_problem(
+    coupling: tuple[PlantShape, float], planted: Sequence[str], plant_corr: float, settled: bool
+) -> str | None:
+    """Why a market cannot carry the funding coupling `coupling` (`SyntheticSpec.funding_coupling`)."""
+    shape, c = coupling
+    if not settled:
+        return "funding_coupling needs settle_funding (an unpaid settlement couples nothing)"
+    if shape not in TILT_SHAPES or shape in INPUT_SHAPES:
+        allowed = [s for s in TILT_SHAPES if s not in INPUT_SHAPES]
+        return f"funding_coupling follows a tilt shape that reads returns only {allowed}, got {shape!r}"
+    if shape not in planted:
+        return f"funding_coupling follows the planted tilt of {shape!r}, which is not planted ({sorted(planted)})"
+    if any(s in INPUT_SHAPES for s in planted):
+        return "funding_coupling cannot share a market with an input-bound plant (funding_tilt, premium_tilt, ...)"
+    if plant_corr:
+        return f"funding_coupling follows an unmixed tilt: plant_corr must be 0, got {plant_corr}"
+    if not (isinstance(cast(object, c), int | float) and math.isfinite(c) and c > 0.0):
+        return f"funding_coupling needs a finite positive size, got {c!r}"
+    return None
+
+
 def _raw_tilts(shapes: Collection[PlantShape], rets: F64, inputs: PlantInputs | None) -> dict[PlantShape, F64]:
     """`_raw_tilt` of every tilt shape in `shapes`, in the order of TILT_SHAPES (the order the mixing sums them)."""
     return {s: _raw_tilt(s, rets, inputs) for s in TILT_SHAPES if s in shapes}
@@ -478,8 +514,17 @@ def _planted(
     `out` itself (nothing planted yet) and from `inputs`, added at once; then the slow reversion. `raw`: the
     unmixed tilts `_raw_tilts` read from these same null returns and inputs (a fit keeps them per market: they do
     not depend on the strengths), instead of reading them again."""
+    return _planted_tilts(out, spec, inputs, raw)[0]
+
+
+def _planted_tilts(
+    out: F64, spec: SyntheticSpec, inputs: PlantInputs | None, raw: Mapping[PlantShape, F64] | None = None
+) -> tuple[F64, dict[PlantShape, F64]]:
+    """`_planted`, and the tilts it added (per tilt shape, as mixed; before their strengths): what the funding
+    coupling of a settled market reads (fimpl), so that it follows the very tilt the prices carry."""
     strengths: dict[PlantShape, float] = {p.shape: float(p.strength) for p in spec.plants}
     shapes: list[PlantShape] = [s for s in TILT_SHAPES if s in strengths]
+    tilts: dict[PlantShape, F64] = {}
     if shapes:
         read: dict[PlantShape, F64] = _raw_tilts(shapes, out, inputs) if raw is None else {s: raw[s] for s in shapes}
         tilts = _mixed_tilts(read, spec.plant_corr)
@@ -491,7 +536,7 @@ def _planted(
     if slow:
         for k in range(SLOW_BARS, out.shape[0]):  # as the single alpha: against the bars as they came out
             out[k] -= slow * out[k - SLOW_BARS : k].mean(axis=0)
-    return out
+    return out, tilts
 
 
 def realizable_z(alpha: Alpha, rets: F64) -> float:
@@ -719,6 +764,13 @@ def synthetic_returns(
 ) -> F64:
     """Block-bootstrapped log returns (T-1 x N) with the planted alpha applied, or every plant of `spec.plants`
     (`inputs`: what the input-bound shapes read; needed only when one is planted, never drawn from `rng`)."""
+    return _returns_and_tilts(closes, spec, rng, inputs)[0]
+
+
+def _returns_and_tilts(
+    closes: F64, spec: SyntheticSpec, rng: np.random.Generator, inputs: PlantInputs | None
+) -> tuple[F64, dict[PlantShape, F64]]:
+    """`synthetic_returns`, and the tilts its plants added (`_planted_tilts`; empty for a single alpha or no plant)."""
     logp = np.log(np.where(np.isnan(closes), np.nan, closes))
     rets = np.diff(logp, axis=0)
     rets = np.nan_to_num(rets, nan=0.0)
@@ -748,7 +800,7 @@ def synthetic_returns(
             out *= np.repeat(signs, spec.block_len)[:t, None]
     out = np.log1p(np.maximum(out, -0.99))  # back to log returns (a -100 % hour cannot exist)
     if spec.plants:  # several signals (never together with an alpha); the null draws above are the same
-        return _planted(out, spec, inputs)
+        return _planted_tilts(out, spec, inputs)
     if spec.alpha == "random" and spec.strength:
         picks = pick_rng.integers(0, 5, size=t)  # a random fifth of the hours carries a drift
         hours = np.equal(picks, 0)
@@ -762,7 +814,7 @@ def synthetic_returns(
     elif spec.alpha == "cross" and spec.strength:
         # the tilt is read from the null returns (not from the returns it changes), so its size does not feed back
         out += spec.strength * _calm_tilt(out)
-    return out
+    return out, {}
 
 
 def clip_and_centre(rets: F64, *, winsor: float = WINSOR, rounds: int = 100) -> F64:
@@ -1526,7 +1578,9 @@ def synthetic_panel(
         given = (
             PlantInputs(np.zeros((0, 0)), np.zeros((0, 0)), stable) if given is None else replace(given, stable=stable)
         )
-    rets = synthetic_returns(closes, spec, rng, inputs=given)
+    if spec.settle_funding and not inputs:
+        raise ValueError("settle_funding needs inputs=True (the panel must carry the funding settlements)")
+    rets, planted_tilts = _returns_and_tilts(closes, spec, rng, given)
     prices = start_price * np.exp(np.vstack([np.zeros((1, len(symbols))), np.cumsum(rets, axis=0)]))
     frames: list[pl.DataFrame] = []
     for j, s in enumerate(symbols):
@@ -1582,8 +1636,35 @@ def synthetic_panel(
         tag += f":qv{zlib.crc32(volumes.encode('utf-8')):08x}"
     if spec.market_inputs:  # another panel (one more column): never the cached result of the one without
         tag += ":market"
+    paid, mark = funding, None
+    if spec.settle_funding:  # fimpl: another market (it pays funding): never the cached result of the unsettled one
+        tag += ":settled"
+        mark = minutes  # the bar that opens at the settlement: the price the position that pays it was filled at
+        if spec.funding_coupling is not None and funding is not None:
+            shape, c = spec.funding_coupling
+            tag += f":fc[{shape}={float(c)!r}]"
+            paid = coupled_funding(funding, planted_tilts[shape], float(c), symbols, grid)
     files = [(tag + (":inputs" if inputs else ""), seed)]
-    return Panel(frame, settlements(funding, None), files, cfg, evaluate_from_ns=base.evaluate_from_ns)
+    return Panel(frame, settlements(paid, mark), files, cfg, evaluate_from_ns=base.evaluate_from_ns)
+
+
+def coupled_funding(
+    funding: pl.DataFrame, tilt: F64, c: float, symbols: Sequence[str], grid: NDArray[np.int64]
+) -> pl.DataFrame:
+    """`funding` (the drawn settlements) with c x 2 x `tilt` added to the rate of every settlement on a grid point k
+    that has a tilt row k + 1 (the bar the position held from that point earns; `SyntheticSpec`). Rows keep their
+    order; a settlement off the grid, or one without that row (the last points), keeps its drawn rate."""
+    at = funding["event_ns"].cast(pl.Int64).to_numpy()
+    point = np.searchsorted(grid, at)
+    on_grid = (point < len(grid)) & (grid[np.minimum(point, len(grid) - 1)] == at)
+    row = point + 1
+    has = on_grid & (row < tilt.shape[0])
+    col = {s: i for i, s in enumerate(symbols)}
+    column = np.array([col[s] for s in funding["symbol"].to_list()], dtype=np.int64)
+    add = np.zeros(len(at))
+    add[has] = c * 2.0 * tilt[row[has], column[has]]
+    rate = funding["last_funding_rate"].cast(pl.Float64).to_numpy() + add
+    return funding.with_columns(pl.Series("last_funding_rate", rate, dtype=pl.Float64))
 
 
 LEAKED_COLUMNS = ("open", "high", "low", "close")

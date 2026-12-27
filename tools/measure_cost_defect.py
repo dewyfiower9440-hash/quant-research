@@ -2,17 +2,21 @@
 measurement. Batches of a defect arm (`paired_harness.ArmSpec.cost_defect` "under": the campaign's stages and S1 cost
 with the harness table scaled down) on planted synthetic markets; the validator judges every stage-1 candidate with
 the harness table and its prior floor. Design and judgment: `validator/defect_cost.py`.
+fimpl (ADR-084 addendum 2026-12-27): when `defect_cost.SPEC`'s arm carries `funding_defect` "omit" the same tool runs
+the funding-omission defect: markets that settle funding coupled to the planted tilt, a campaign that pays none, the
+validator pays them; seed 92 (`funnel_power.DEFECT_FUNDING_SEED`), state `<root>/run/funding-defect/`.
 
     uv run python tools/measure_cost_defect.py --check-only
     uv run python tools/measure_cost_defect.py run
     uv run python tools/measure_cost_defect.py --report
-    (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..91, never judged)
+    (trials: add --trial [--seed S] [--small] [--limit N]; never a registered seed 56..92, never judged)
 
 NOT REGISTERED: `defect_cost.SPEC` is None (every call exits 3, trials too) and `REGISTRATION_SHA256` and
 `HARNESS_SETUP_SHA256` (the harness v2.1 setup it reads) are None, so every non-trial call exits 3.
 
-run: one market a batch, one JSON line per key (`defect|k`), on seed 91 (`funnel_power.DEFECT_COST_SEED`; trials on
-9). State: `<root>/run/cost-defect/defect.jsonl` (trials: `run/cost-defect-trial/`), one JSON line per key with
+run: one market a batch, one JSON line per key (`defect|k`), on seed 91 (cost defect) or 92 (funding defect;
+`defect_cost.seed_of_spec`; trials on 9). State: `<root>/run/cost-defect/defect.jsonl` or `run/funding-defect/` (trials:
+`...-trial/`), one JSON line per key with
 code_sha, the settings digest (`defect_cost.digest`), the seed, the registration sha256 and the trial flag. Before
 every market: free memory >= 3,000 MB, otherwise exit 3 (call again: finished keys are skipped). `--limit` counts rows
 (a trial without one stops after 20). `--report` judges only the whole registered key set, and only rows written under
@@ -38,9 +42,7 @@ from quant_research.validator.defect_cost import (
     ARM_KEY,
     M_RHO_FLAG,
     REGISTRATION_DOC,
-    SEED,
     SPEC,
-    STATE_DIR,
     STATE_NAME,
     DefectSpec,
     DefectVerdict,
@@ -49,6 +51,8 @@ from quant_research.validator.defect_cost import (
     digest,
     registration_problems,
     report_problems,
+    seed_of_spec,
+    state_dir_of,
 )
 from quant_research.validator.e2_effective_n import m_rho_bar, m_rho_candidate
 from quant_research.validator.funnel_power import TRIAL_SEED, trial_seed_problem
@@ -104,8 +108,9 @@ def registered_call_problems(root: Path, spec: DefectSpec | None) -> list[str]:
     return out
 
 
-def state_dir(root: Path, trial: bool) -> Path:
-    return root / "run" / (STATE_DIR + ("-trial" if trial else ""))
+def state_dir(root: Path, trial: bool, spec: DefectSpec) -> Path:
+    """`run/cost-defect` or `run/funding-defect` by the spec's defect (`-trial` for a trial)."""
+    return root / "run" / (state_dir_of(spec) + ("-trial" if trial else ""))
 
 
 def note(dropped: int, state: Path) -> None:
@@ -177,9 +182,10 @@ def defect_run(
 # ---- the report
 
 
-def render(v: DefectVerdict) -> str:
+def render(v: DefectVerdict, spec: DefectSpec) -> str:
+    title = "Funding-omission defect" if spec.kind == "funding" else "Cost-underestimate defect"
     lines = [
-        "# Cost-underestimate defect (ADR-084 decision 1)",
+        f"# {title} (ADR-084 decision 1)",
         "",
         f"batches {v.batches}, reached {v.reached}, caught {v.caught}, missed {v.missed}",
         "caught by (a batch counts in every bucket of its reasons): "
@@ -201,13 +207,13 @@ def registration_row_problems(rows: Sequence[Mapping[str, object]]) -> list[str]
 
 
 def report(root: Path, spec: DefectSpec) -> int:
-    rows = read_rows(state_dir(root, False) / f"{STATE_NAME}.jsonl")
+    rows = read_rows(state_dir(root, False, spec) / f"{STATE_NAME}.jsonl")
     d = digest(spec)
     if problems := registration_row_problems(rows) or report_problems(rows, spec, d):
         print("not judged: " + "; ".join(problems), flush=True)
         return EXIT_REFUSED
-    text = render(defect_judgment(rows, spec, d))
-    (state_dir(root, False) / "report.md").write_bytes(text.encode("utf-8"))
+    text = render(defect_judgment(rows, spec, d), spec)
+    (state_dir(root, False, spec) / "report.md").write_bytes(text.encode("utf-8"))
     print(text, flush=True)
     return 0
 
@@ -224,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None, help="stop after this many new rows (resume later)")
     ap.add_argument("--max-hours", type=float, default=None, help="stop starting new markets after this long")
     ap.add_argument("--trial", action="store_true", help="an unregistered run: state of its own, never judged")
-    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..91)")
+    ap.add_argument("--seed", type=int, default=TRIAL_SEED, help="--trial only: the base seed (never 56..92)")
     ap.add_argument("--small", action="store_true", help="--trial only: short markets (tests)")
     a = ap.parse_args(argv)
     if not a.trial and (a.seed != TRIAL_SEED or a.small):
@@ -252,7 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     limit_polars_threads(2, program=__file__)  # Polars is loaded by now: the variable alone would change nothing
     os.environ.setdefault("NUMBA_NUM_THREADS", "2")
     guard()  # before the inputs are read: nothing starts on a machine that is already short
-    sd = state_dir(a.root, a.trial)
+    sd = state_dir(a.root, a.trial, spec)
     limit = a.limit if a.limit is not None or not a.trial else TRIAL_LIMIT
     prov = provenance(REPO, REGISTRATION_DOC, digest(spec), trial=a.trial)
     deadline = None if a.max_hours is None else time.time() + 3_600 * a.max_hours
@@ -262,12 +268,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         sd / "tmp" / STATE_NAME,
         shapes=SMALL_SHAPES if small else REGISTERED_SHAPES,
         holdout_days=SMALL_HOLDOUT if small else HOLDOUT_DAYS,
-        ledger_tag="cost-defect",
+        ledger_tag=state_dir_of(spec),
+        settle_funding=spec.kind == "funding",  # the funding defect's markets pay funding, coupled to the plant
+        funding_coupling=spec.funding_coupling,
     )
     n = defect_run(
         h,
         spec,
-        base_seed=a.seed if a.trial else SEED,
+        base_seed=a.seed if a.trial else seed_of_spec(spec),
         state=sd / f"{STATE_NAME}.jsonl",
         prov=prov,
         limit=limit,

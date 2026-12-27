@@ -157,7 +157,8 @@ Stack: Python (uv)
   registered seeds 56..70 (`funnel_power.REGISTERED_SEEDS`, F1b 69 / 70, no trial may use them); 71..90 are
   reserved (ADR-083: E3 75 / 76, E2 73 / 74, E1 71 / 72, registered 2026-12-18; ADR-084: E5 77 / 78, the stablecoin source 79 / 80;
   ADR-085: E7 81..90; the cost-underestimate defect 91, P4b-3): no trial may use them either; the code list holds
-  56..91 since P4b-3 (2026-12-19; 56..90 since P1a); the ADR-084 failure path now reserves 92+
+  56..92 since fimpl (2026-12-27: 92 = the funding-omission defect; 56..91 since P4b-3, 56..90 since P1a); the ADR-084
+  failure path now reserves 93+
 - E1 = F1b + R0 (powerplan P2, 2026-12-18, ADR-083 decision 5 with addenda 1..3; registration
   `docs/measurements/2026-12-18-e1-registration.md`, runbook `docs/operations.md` §28): the F1b measurement tool runs
   other experiments of the same paired design (`validator/f1b_confirm.py` `Experiment`, `F1B` / `E1`, `settings(exp)` /
@@ -385,15 +386,30 @@ Stack: Python (uv)
   `settings()` when unset): the campaign's stages and S1 cost with the scaled table, the validator keeps `h.table` +
   prior floor; `validator/defect_cost.py` (`SPEC = None`, keys `defect|k`, `defect_judgment`: 잡음 only when every
   reached batch is caught, none reached = 미판정; reason buckets from `judge`'s reasons) + `tools/measure_cost_defect.py`
-  (seed 91 = `funnel_power.DEFECT_COST_SEED`). Funding-omission defect deferred (the synthetic markets settle no funding)
+  (seed 91 = `funnel_power.DEFECT_COST_SEED`). Funding-omission defect deferred then; built by fimpl (item below)
 - Cost-defect probes (cdspec / cdredo / cdmatch, 2026-12-26, `docs/measurements/2026-12-26-cost-defect-probe.md`,
   `-probe-2.md`, `-probe-3.md`; seed 9, one proxy spec per family, no arm or verdict run): no (family, strength, tier)
   meets the pre-fixed criteria (validator-cost SR <= 0, research-cost SR >= 1.0), not even with the table and the fee
   cut to 0.05 (nearest: xs_reversal lookback 3, 0.12 short). `SPEC` stays None, seed 91 unused, the three plans are
   `blocked`; the "doubt >= 8" defect requirement is NOT met. ADR-084 decision 5 (failure path) covers the finding
-  floor only, not this. Next (user decision 2026-12-27): the funding-omission defect, a DRAFT design only
-  ("ADR-084 보강(초안, 미채택): 펀딩 현금흐름 누락 결함의 설계" at the end of `docs/decisions.md`; no code, nothing
-  registered; the funding size `c` must be tied to real rates before any probe)
+  floor only, not this. Next (user decision 2026-12-27): the funding-omission defect (the draft
+  "ADR-084 보강(초안, 미채택): 펀딩 현금흐름 누락 결함의 설계" in `docs/decisions.md`, adopted by the item below)
+- Funding-omission defect (fimpl, 2026-12-27; "ADR-084 보강: 펀딩 현금흐름 누락 결함(채택)과 씨앗 92" and its
+  implementation note at the end of `docs/decisions.md`, runbook frame `docs/operations.md` §34.1; chosen AFTER the
+  three cost-defect probes; NOT registered, nothing probed or measured, the size `c` is not fixed: it must be tied to
+  real research-window funding rates before any probe, own plan): every switch is off by default and then leaves
+  tags, experiment keys, arm settings and digests as they were. `SyntheticSpec.settle_funding` (the settlements carry
+  the synthetic bar's open as their price; tag `:settled`) and `funding_coupling=(shape, c)` (the SETTLED rate, never
+  the funding input column, gets c x 2 x the planted tilt of the bar the paying position earns; one unmixed
+  return-reading tilt, no input-bound plant; tag `:fc[...]`); `RunConfig.funding` "settle" | "omit" (`prepare(...,
+  settle_funding=)`: counted in, never paid, flag `funding_omitted`, in the experiment key only when "omit", refused
+  on real settlements); `campaign_runner.stage_config(..., funding=)` / `funding_problem` (S2, own S3 and cross S3;
+  only with a table, the funnel selection and no pre-fixed bundle; `CampaignConfig` untouched, no
+  `tools/run_campaign.py` option); `Harness(settle_funding=, funding_coupling=)` and `ArmSpec.funding_defect` "omit"
+  (a calibrated funnel arm; never with `cost_defect`); `DefectSpec` carries exactly one defect (`kind`, `coupling`),
+  and `tools/measure_cost_defect.py` takes seed 92 (`funnel_power.DEFECT_FUNDING_SEED`), state `run/funding-defect`
+  and the settled harness from a funding spec. Measured on a test market: under the validator's lag stresses the tilt
+  holder pays 0.90 (lag+1) / 0.84 (lagx2) of the unlagged coupling (not tuned)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -414,7 +430,7 @@ Stack: Python (uv)
   `settlements` without one, so the harness keys stay; S1 keys never get it: S1 has no funding cash flow); every run
   records `funding_settlements_in` / `_applied` and real-data gaps flag `funding_dropped` (also "all n settlements
   unpaid"; never "not_modelled": that word makes a `missing_data` cause). The synthetic markets settle no funding cash
-  flow at all; the paper feed has no settlements. 4,362 earlier backtests are affected. Re-evaluation (addendum 2,
+  flow at all (unless `SyntheticSpec.settle_funding` is on: fimpl, off by default); the paper feed has no settlements. 4,362 earlier backtests are affected. Re-evaluation (addendum 2,
   c3fix1): t5-r1 only, as the registered re-run `t5-r1b` (`tools/precheck_ingredients.py --rerun-as`,
   `REGISTERED_RERUNS`, same list and predictions; user-run, operations §25); c1 / c2 S3 are not re-judged and stay in
   N 479. The absence ledger's `Versions.rules` (`backtest.run.evaluation_rules()`) reopens entries on a rule change.
@@ -456,7 +472,7 @@ Stack: Python (uv)
   ranking model with fixed coefficients (ADR-054 form; walk-forward refit only after a validator-replay ADR). A4, A5
   and a hypothesis hierarchy (C3) do not enter v6 by this ADR. New experiment E7 (realistic-size planted signals;
   per-arm gate <= 3 / 888 plus a summed cap, gain >= 0.05 with Bonferroni, then a COMBINED gate on the whole v6
-  configuration with new seeds; seeds 81..90 reserved, 91+ for the ADR-084 failure path; 92+ since P4b-3, which took 91). Order of ADR-083 is now
+  configuration with new seeds; seeds 81..90 reserved, 91+ for the ADR-084 failure path; 92+ since P4b-3, which took 91; 93+ since fimpl, which took 92). Order of ADR-083 is now
   E1 -> E3 -> E2 (addendum 2; E1's verdict is provisional until E3), schedule in ADR-084 addendum 2 (D = 2026-12-17,
   v6 registration about D+33..35). c3 effects and anything chosen from c3 numbers are post-hoc: not re-tested on w1 / w2
 - Code bundle A, first part (powerplan P1a, 2026-12-17; implementation note at the end of `docs/decisions.md`): the

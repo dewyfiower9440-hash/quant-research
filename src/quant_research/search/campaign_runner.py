@@ -38,7 +38,7 @@ from quant_research.backtest.cost_calibration import CostCalibration
 from quant_research.backtest.costs import CostModel
 from quant_research.backtest.panel import Panel, slice_panel
 from quant_research.backtest.panel_store import Window
-from quant_research.backtest.run import Engine, RunConfig, experiment_config, run_backtest, unblob
+from quant_research.backtest.run import Engine, FundingMode, RunConfig, experiment_config, run_backtest, unblob
 from quant_research.catalog.store import Catalog
 from quant_research.research.ledger import TrialLedger, experiment_key
 from quant_research.search.bandit import BanditPrior, FamilyBandit
@@ -714,14 +714,40 @@ def _daily_resid(ledger: TrialLedger, trial_id: int) -> F64 | None:
     return unblob(bytes(row[0])) if row is not None and row[0] is not None else None
 
 
-def stage_config(engine: Engine, seed: int, calibration: CostCalibration | None) -> RunConfig:
+def stage_config(
+    engine: Engine, seed: int, calibration: CostCalibration | None, *, funding: FundingMode = "settle"
+) -> RunConfig:
     """A campaign stage's run configuration: the priors (None, every campaign before c3), or the calibrated costs of
-    a D4-1 table (ADR-077 decision 8: harness v2; c3 on registration), without the validator's prior floor."""
+    a D4-1 table (ADR-077 decision 8: harness v2; c3 on registration), without the validator's prior floor.
+    `funding` "omit" (fimpl): the funding-omission defect of a harness arm; only with a table (`funding_problem`)."""
     if calibration is None:
+        if funding != "settle":
+            raise ValueError("funding 'omit' needs calibrated stage costs (the prior-cost stages build their own runs)")
         return RunConfig(engine=engine, seed=seed)
     return RunConfig(
-        engine=engine, seed=seed, cost=CostModel(calibration=calibration.version_id), calibration_table=calibration
+        engine=engine,
+        seed=seed,
+        cost=CostModel(calibration=calibration.version_id),
+        calibration_table=calibration,
+        funding=funding,
     )
+
+
+def funding_problem(funding: FundingMode, config: CampaignConfig, calibration: CostCalibration | None) -> str | None:
+    """Why a campaign cannot run its stages with `funding` (fimpl, ADR-084 addendum 2026-12-27). "omit" is a harness
+    arm's defect, wired only where the batch's S2, own S3 and cross S3 all take their configuration from
+    `stage_config`: calibrated costs, the funnel selection, no pre-fixed bundle."""
+    if funding == "settle":
+        return None
+    if cast(object, funding) != "omit":
+        return f"funding must be 'settle' or 'omit', got {funding!r}"
+    if calibration is None:
+        return "funding 'omit' needs calibrated stage costs (the prior-cost stages build their own runs)"
+    if config.selection_rule != "funnel":
+        return f"funding 'omit' runs under the funnel selection only, not {config.selection_rule!r}"
+    if config.prefixed:
+        return "funding 'omit' has no pre-fixed bundle batches"
+    return None
 
 
 def s1_round_trips(calibration: CostCalibration) -> dict[str, float]:
@@ -744,6 +770,7 @@ def cross_confirm(
     calibration: CostCalibration | None = None,
     spec: StrategySpec | None = None,
     spec_tags: Mapping[str, object] | None = None,
+    funding: FundingMode = "settle",
 ) -> CrossResult | None:
     """Run (or reuse, on a replayed batch) the spec's S3 on the other window's confirmation split as one trial in fold
     `<fold>:x`, and pool its daily pnl with the own S3's. Each split is a separate backtest: no run crosses the sealed
@@ -756,7 +783,7 @@ def cross_confirm(
         if point is None or space is None:
             raise ValueError("cross_confirm needs a point of a space, or a spec")
         spec = build_point(space, point)
-    cfg = stage_config("event", seed, calibration)  # the pipeline's S3 engine
+    cfg = stage_config("event", seed, calibration, funding=funding)  # the pipeline's S3 engine
     h, conf = experiment_config(spec, other_confirmation, catalog, cfg)
     fold_x = f"{fold}:x"
     prior = existing_trial(ledger, experiment_key(h, conf), "S3", fold_x)
@@ -894,8 +921,12 @@ def run_batch(
     s1_calibrated: bool = False,
     cross_panels: CrossPanels | None = None,
     bundles: Sequence[PrefixedBundle] | None = None,
+    funding: FundingMode = "settle",
 ) -> tuple[CauseCode, BatchSummary, float]:
     cross_from = cross_provider(config, cross_panels)  # ADR-085 C1: refused before anything is evaluated
+    problem = funding_problem(funding, config, calibration)
+    if problem is not None or (funding != "settle" and is_prefixed(cell.family)):
+        raise ValueError(problem or "funding 'omit' has no pre-fixed bundle batches")
     if is_prefixed(cell.family):  # ADR-085 A2: one pre-fixed spec, no search (`bundles`: a registry, tests)
         return run_prefixed_batch(
             state,
@@ -970,8 +1001,8 @@ def run_batch(
         horizon_bars=horizon,
         round_trip_by_symbol=s1_round_trips(calibration) if s1_calibrated and calibration is not None else None,
     )
-    s2_config = None if calibration is None else stage_config("vector", seed, calibration)
-    s3_config = None if calibration is None else stage_config("event", seed, calibration)
+    s2_config = None if calibration is None else stage_config("vector", seed, calibration, funding=funding)
+    s3_config = None if calibration is None else stage_config("event", seed, calibration, funding=funding)
     prior = (prior_s3 or {}).get(cell.window, 0)
     threshold = s3_null_threshold(state.history, cell.window, _days(confirmation), prior=prior)
     pick: F1bPick | None = None
@@ -1047,6 +1078,7 @@ def run_batch(
                 calibration=calibration,
                 f1b=pick,
                 cross_panels=cross_from,
+                funding=funding,
             ),
             cell=cell,
         )
@@ -1228,6 +1260,7 @@ def with_cross(
     cross_panels: CrossPanels | None = None,
     spec: StrategySpec | None = None,
     spec_tags: Mapping[str, object] | None = None,
+    funding: FundingMode = "settle",
 ) -> BatchSummary:
     """ADR-049 decision 3 for a batch whose best S2 and its own S3 are both positive: the same spec on the other
     window's confirmation split, pooled with the own S3 and judged against the two splits' best-of-N null bar.
@@ -1278,6 +1311,7 @@ def with_cross(
         calibration=calibration,
         spec=cross_spec,
         spec_tags=spec_tags,
+        funding=funding,
     )
     if x is None:
         return summary
@@ -1340,6 +1374,7 @@ def run_campaign(
     s1_calibrated: bool = False,  # ADR-077 decision 9: S1's per-symbol round trip from that table (off: the prior)
     cross_panels: CrossPanels | None = None,  # ADR-085 C1: the other window's evaluation span (`cross_span`)
     bundles: Sequence[PrefixedBundle] | None = None,  # ADR-085 A2: another registry than REGISTERED_BUNDLES
+    funding: FundingMode = "settle",  # fimpl: "omit" = a harness arm's funding-omission defect (`funding_problem`)
 ) -> CampaignOutcome:
     """Run batches until the batch or time budget is used, the stop check fires or the gate refuses. When nothing is
     eligible: without `rounds` the campaign is `exhausted`; with them the next ADR-049 round starts (persisted), and
@@ -1349,6 +1384,9 @@ def run_campaign(
     before any batch when `config.cross_span` is "evaluation" and no `cross_panels` was given, and (ADR-085 A2) when
     a bundle id of `config.prefixed` is not registered or a cell `a2.<id>` of the state is not such a bundle's."""
     cross_provider(config, cross_panels)  # inside a batch the refusal would be recorded as the cell's error
+    funding_refused = funding_problem(funding, config, calibration)
+    if funding_refused is not None:  # likewise, before any batch
+        raise ValueError(funding_refused)
     bundles_of(config.prefixed, bundles)  # likewise: an unregistered bundle is refused, not retired as an error
     for known in state.all_cells():
         if is_prefixed(known.family):
@@ -1415,6 +1453,7 @@ def run_campaign(
                 s1_calibrated=s1_calibrated,
                 cross_panels=cross_panels,
                 bundles=bundles,
+                funding=funding,
             )
         except (MemoryError, PermissionError) as e:  # not a property of the cell: stop, nothing recorded, resumable
             log.warning("campaign.batch_transient", cell=cell.key, error=f"{type(e).__name__}: {e}")

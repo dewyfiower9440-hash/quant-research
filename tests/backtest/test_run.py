@@ -22,6 +22,7 @@ from quant_research.backtest.panel import (
 )
 from quant_research.backtest.run import (
     FUNDING_RULE,
+    FundingMode,
     RunConfig,
     evaluation_rules,
     experiment_config,
@@ -620,3 +621,58 @@ def test_a_calibrated_run_costs_more_here_and_gets_its_own_experiment_key(
     assert isinstance(costs[0], float) and isinstance(costs[1], float) and costs[1] > costs[0]
     keys = ledger.store.conn.execute("select count(distinct experiment_key) from trial").fetchone()[0]
     assert keys == 2
+
+
+# ---- fimpl (ADR-084 addendum 2026-12-27): the funding-omission switch of a harness defect arm
+
+
+def _harness_like(panel: Panel) -> Panel:
+    """The fixture's settlements without their price source: priced, but not real data (as a settled harness market)."""
+    return Panel(panel.frame, panel.funding.drop("price_source"), panel.files, panel.config)
+
+
+def test_the_funding_omission_switch_pays_nothing_and_says_so(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """Both engines: the settlements are counted in, none is paid, and the trial carries its own flag (never the
+    "not_modelled" wording, which makes a missing-data cause)."""
+    catalog, ledger = env
+    market = _harness_like(panel)
+    for engine in ("event", "vector"):
+        paid = run_backtest(_spec(), market, catalog, ledger, RunConfig(engine=engine))
+        omitted = run_backtest(_spec(), market, catalog, ledger, RunConfig(engine=engine, funding="omit"))
+        assert paid.status == omitted.status == "done"
+        assert paid.metrics["funding"] != 0.0 and omitted.metrics["funding"] == 0.0
+        n = paid.metrics["funding_settlements_in"]
+        assert isinstance(n, int) and n > 0 and paid.metrics["funding_settlements_applied"] == n
+        assert omitted.metrics["funding_settlements_in"] == n
+        assert omitted.metrics["funding_settlements_applied"] == 0
+        assert omitted.metrics["trades"] == paid.metrics["trades"]
+        flags = [str(f) for f in cast(list[object], omitted.metrics["flags"])]
+        assert sum(f.startswith("funding_omitted:") for f in flags) == 1
+        assert not any("not_modelled" in f or "funding_dropped" in f for f in flags)
+        assert not any("funding_omitted" in str(f) for f in cast(list[object], paid.metrics["flags"]))
+
+
+def test_the_funding_mode_is_in_the_experiment_key_only_when_omitted(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    catalog, _ = env
+    market = _harness_like(panel)
+    _, before = experiment_config(_spec(), market, catalog, RunConfig(engine="event"))
+    _, named = experiment_config(_spec(), market, catalog, RunConfig(engine="event", funding="settle"))
+    _, omitted = experiment_config(_spec(), market, catalog, RunConfig(engine="event", funding="omit"))
+    assert "funding" not in before and named == before  # the default keeps every key it had
+    assert omitted == {**before, "funding": "omit"}
+
+
+def test_the_funding_omission_is_refused_on_real_settlements_before_any_trial(
+    panel: Panel, env: tuple[Catalog, TrialLedger]
+) -> None:
+    """The omission is a harness arm's defect: a panel whose settlements name their price source is real data."""
+    catalog, ledger = env
+    assert "price_source" in panel.funding.columns
+    before = _count(ledger, "trial")
+    with pytest.raises(ValueError, match="never runs on real settlements"):
+        run_backtest(_spec(), panel, catalog, ledger, RunConfig(engine="event", funding="omit"))
+    with pytest.raises(ValueError, match="'settle' or 'omit'"):
+        run_backtest(_spec(), panel, catalog, ledger, RunConfig(engine="event", funding=cast(FundingMode, "skip")))
+    assert _count(ledger, "trial") == before

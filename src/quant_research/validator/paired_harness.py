@@ -72,6 +72,7 @@ from quant_research.validator.null_pipeline import (
     MARKET_SHAPES,
     NullKind,
     Plant,
+    PlantShape,
     SyntheticSpec,
     holdout_evaluation,
     hourly_closes,
@@ -91,6 +92,10 @@ CrossDefect = Literal["own_span"]
 # its prior floor (`judge`)
 CostDefect = Literal["under"]
 DEFAULT_COST_SCALE = 0.25
+# fimpl (ADR-084 addendum 2026-12-27, the other real-data-type defect): "omit" = the campaign's S2, own S3 and cross
+# S3 pay no funding settlement (`RunConfig.funding`), while the validator pays them (`judge`). It shows only on a
+# harness whose markets settle funding (`Harness.settle_funding`); S1 never had a funding cash flow
+FundingDefect = Literal["omit"]
 # the arm fields of P5c that reach the campaign (`campaign_config`); left out of the settings at their defaults
 CAMPAIGN_FIELDS = ("ridge_alphas", "model_terms", "model_choice_n", "prefixed")
 
@@ -254,6 +259,8 @@ class Harness:
         holdout_days: int = HOLDOUT_DAYS,
         ledger_tag: str = "paired-harness",
         market_inputs: bool = False,
+        settle_funding: bool = False,
+        funding_coupling: tuple[PlantShape, float] | None = None,
     ) -> None:
         self.base = inputs.base
         self.table = inputs.table
@@ -271,6 +278,13 @@ class Harness:
         # powerplan P4b-2: every market of the harness carries the market-level supply (`SyntheticSpec.market_inputs`),
         # null markets too, so a family that reads it runs on all of them; off = the markets of before
         self.market_inputs = market_inputs
+        # fimpl: every market of the harness (research windows, null markets and the holdout alike) settles its
+        # funding, and a market that plants the coupling's shape pays the coupled rate (`SyntheticSpec`); off = the
+        # markets of before. A coupling without settlement is refused here, as SyntheticSpec would on first use
+        if funding_coupling is not None and not settle_funding:
+            raise ValueError("funding_coupling needs settle_funding (an unpaid settlement couples nothing)")
+        self.settle_funding = settle_funding
+        self.funding_coupling = funding_coupling
         self._n = 0
 
     def spec(
@@ -281,6 +295,9 @@ class Harness:
         in the market when the harness has `market_inputs` or a plant reads it (`MARKET_SHAPES`)."""
         kind = alpha if strength else "none"
         market = self.market_inputs or any(p.shape in MARKET_SHAPES for p in plants)
+        coupling = self.funding_coupling  # only a market that plants its shape: a null market just settles
+        if coupling is not None and not any(p.shape == coupling[0] for p in plants):
+            coupling = None
         return SyntheticSpec(
             alpha=parse_alpha(kind),
             strength=strength,
@@ -291,6 +308,8 @@ class Harness:
             plants=plants,
             plant_corr=plant_corr,
             market_inputs=market,
+            settle_funding=self.settle_funding,
+            funding_coupling=coupling,
         )
 
     def _split(self, panel: Panel, sel_days: int) -> tuple[Panel, Panel]:
@@ -491,7 +510,11 @@ class ArmSpec:
     calibrated arm (`table`), also kept in the harness: the campaign gets the calibrated arm's configuration and only
     another table. Both are in `settings()` only when the defect is set. The scaled table lowers the half spreads and
     the impact k; the taker fee is not in the table and stays, and a symbol the table has no estimate for keeps the
-    unscaled cost prior."""
+    unscaled cost prior.
+    fimpl: `funding_defect` "omit", the funding-omission defect of a calibrated funnel arm: its campaign pays no
+    funding settlement in S2, the own S3 and the cross S3 (`run_campaign(funding=)`), the validator's judgment pays
+    them. In `settings()` only when set. Not with `cost_defect` (one defect an arm), not on a prior-cost, f1b or
+    pre-fixed arm (those batches build their stage runs elsewhere)."""
 
     name: str
     selection_rule: SelectionRule
@@ -505,6 +528,7 @@ class ArmSpec:
     cross_defect: CrossDefect | None = None
     cost_defect: CostDefect | None = None
     cost_scale: float = DEFAULT_COST_SCALE
+    funding_defect: FundingDefect | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -535,6 +559,16 @@ class ArmSpec:
             raise ValueError(f"cost_scale must be a number in (0, 1), got {self.cost_scale!r}")
         if self.cost_defect is None and self.cost_scale != DEFAULT_COST_SCALE:
             raise ValueError(f"cost_scale {self.cost_scale!r} belongs to a cost_defect arm (none is set)")
+        if self.funding_defect not in (None, "omit"):
+            raise ValueError(f"funding_defect must be None or 'omit', got {self.funding_defect!r}")
+        if self.funding_defect is not None:
+            if self.cost_defect is not None:
+                raise ValueError("an arm carries one defect: funding_defect 'omit' cannot join cost_defect 'under'")
+            if self.cost != "calibrated" or self.selection_rule != "funnel" or self.prefixed:
+                raise ValueError(
+                    "funding_defect 'omit' is a calibrated funnel arm's defect (cost 'calibrated', selection_rule"
+                    " 'funnel', no prefixed bundle): the other batches build their stage runs elsewhere"
+                )
         try:  # the campaign's own checks of the fields it receives, and its one form of the alphas
             config = campaign_config(self, 0)
         except ValueError as e:
@@ -551,6 +585,8 @@ class ArmSpec:
         if self.cost_defect is not None:
             out["cost_defect"] = self.cost_defect
             out["cost_scale"] = float(self.cost_scale)
+        if self.funding_defect is not None:
+            out["funding_defect"] = self.funding_defect
         return out
 
     def settings(self) -> dict[str, object]:
@@ -694,6 +730,7 @@ def run_arm(
             calibration=arm.table(h),
             s1_calibrated=arm.cost == "calibrated",
             bundles=bundles,
+            funding="settle" if arm.funding_defect is None else arm.funding_defect,
         )
         if not state.history:
             raise RuntimeError(f"{name}: the batch did not run")
