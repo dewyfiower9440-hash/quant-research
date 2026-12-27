@@ -378,3 +378,19 @@ def test_the_store_version_is_part_of_the_shard_key(env: tuple[Catalog, Path], m
     monkeypatch.setattr(panel_store, "STORE_VERSION", 2)
     other, rebuilt = store.shard(pit, root, "AUSDT", WINDOW, CONFIG, rule=RULE, datasets=(KLINES,))
     assert rebuilt and other.key != meta.key
+
+
+def test_a_holdout_months_file_is_not_part_of_a_research_shard_key(env: tuple[Catalog, Path]) -> None:
+    """datafix (value audit F2): the key of a shard at the end of a research window names no file of the month
+    after it, so a change there never rebuilds research shards."""
+    catalog, root = env
+    jul = 1_782_864_000 * 10**9  # 2026-07-01, the end of the research window
+    window = Window(jul - 2 * D, jul)
+    _write(root, "AUSDT", "2026-06", jul - 3 * D, jul, 1.0)
+    store = PanelStore(root / "cache" / "panels")
+    pit = PointInTime(catalog)
+    before, _ = store.key(pit, root, "AUSDT", window, CONFIG, rule=RULE, datasets=(KLINES,))
+    _write(root, "AUSDT", "2026-07", jul, jul + D, 1.0)
+    after, files = store.key(pit, root, "AUSDT", window, CONFIG, rule=RULE, datasets=(KLINES,))
+    assert [p for p, _s in files] == [f"lake/{KLINES}/2026-06/AUSDT-2026-06-v1.parquet"]
+    assert after == before

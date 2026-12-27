@@ -239,3 +239,152 @@ def test_main_refuses_a_root_without_a_catalog_and_writes_nothing(tmp_path: Path
     assert code == 3
     assert "no catalog" in json.loads(buffer.getvalue())["refused"]
     assert list(tmp_path.iterdir()) == []
+
+
+# --- datafix: the building loader and the month check ---------------------------------------------------------------
+
+
+def _ns(year: int, month: int) -> int:
+    from datetime import UTC, datetime
+
+    return int(datetime(year, month, 1, tzinfo=UTC).timestamp()) * 10**9
+
+
+def test_outside_months_names_the_lake_months_no_research_window_covers() -> None:
+    windows = [(_ns(2020, 1), _ns(2023, 1)), (_ns(2024, 12), _ns(2026, 7))]
+    files = [
+        ("lake/binance.um.bulk.klines_1m/2022-12/AUSDT-2022-12-v1.parquet", 1),
+        ("lake/binance.um.bulk.funding/2023-01/AUSDT-2023-01-v1.parquet", 1),
+        ("lake/binance.um.bulk.klines_1m/2026-07/AUSDT-2026-07-v1.parquet", 1),
+        ("lake/binance.um.bulk.klines_1m/2026-06/AUSDT-2026-06-v1.parquet", 1),
+    ]
+    assert _fn("outside_months")(files, windows) == ["2023-01", "2026-07"]
+    assert _fn("outside_months")(files[:1], windows) == []
+
+
+def _lake_month(root: Path, symbol: str, year: int, month: int, days: int) -> None:
+    from quant_research.data.lake import write_frame
+
+    start = _ns(year, month)
+    n = days * 1440
+    price = 100.0 + np.arange(n, dtype=np.float64) % 50
+    frame = pl.DataFrame(
+        {
+            "event_ns": start + np.arange(n, dtype=np.int64) * 60 * 10**9,
+            "open": price,
+            "high": price + 0.5,
+            "low": price - 0.5,
+            "close": price,
+            "volume": np.ones(n),
+            "quote_volume": np.full(n, 1000.0),
+        }
+    )
+    name = f"{year}-{month:02d}"
+    write_frame(
+        frame, root / "lake" / "binance.um.bulk.klines_1m" / name / f"{symbol}-{name}-v1.parquet", symbol=symbol
+    )
+
+
+def test_build_panels_builds_the_shards_and_opens_no_holdout_month(tmp_path: Path) -> None:
+    """The loader `--build` uses: shards are built once, then reused, and although the month after each research
+    window has a file, no panel names it."""
+    from quant_research.catalog.bootstrap import bootstrap
+    from quant_research.catalog.store import Catalog, Instrument
+
+    (tmp_path / "meta").mkdir()
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    bootstrap(catalog)
+    for symbol in ("AUSDT", "BUSDT"):
+        iid = catalog.add_instrument(Instrument("binance", symbol, symbol[:-4], "USDT", "usdm_perp"))
+        catalog.add_membership(iid, PIT_RULE_V2, from_ns=_ns(2020, 1), to_ns=None)
+        for year, month in ((2022, 12), (2023, 1), (2026, 6), (2026, 7)):  # 2023-01 and 2026-07 are holdout months
+            _lake_month(tmp_path, symbol, year, month, 3)
+    catalog.close()
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        first = cast("dict[str, tuple[Panel, list[str]]]", _fn("build_panels")(tmp_path))
+        again = cast("dict[str, tuple[Panel, list[str]]]", _fn("build_panels")(tmp_path))
+    lines = [json.loads(line) for line in buffer.getvalue().splitlines()]
+    assert [(x["panel"], x["built"], x["reused"]) for x in lines] == [
+        ("w1", 2, 0),
+        ("w2", 2, 0),
+        ("w1", 0, 2),
+        ("w2", 0, 2),
+    ]
+    for name, months in (("w1", {"2022-12"}), ("w2", {"2026-06"})):
+        panel, missing = first[name]
+        assert missing == []
+        assert {path.split("/")[2] for path, _size in panel.files} == months
+        assert panel.frame.height > 0 and "bar_stale" in panel.frame.columns
+        assert again[name][0].frame.equals(panel.frame)
+
+
+def test_main_with_build_uses_the_building_loader_and_refuses_a_panel_outside_the_windows(tmp_path: Path) -> None:
+    main = _fn("main")
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta" / "catalog.db").write_bytes(b"")
+    called: list[Path] = []
+
+    def refuse(root: Path) -> dict[str, tuple[Panel, list[str]]]:
+        called.append(root)
+        raise ValueError("panel w1 read lake months outside the research windows: ['2023-01']")
+
+    saved = main.__globals__["build_panels"]
+    main.__globals__["build_panels"] = refuse
+    try:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--root", str(tmp_path), "--build", "--write"])
+    finally:
+        main.__globals__["build_panels"] = saved
+    assert code == 3 and called == [tmp_path]
+    assert "outside the research windows" in json.loads(buffer.getvalue())["refused"]
+    assert not (tmp_path / "run").exists()
+
+
+def test_build_panels_refuses_a_panel_whose_files_lie_outside_the_tools_own_window(tmp_path: Path) -> None:
+    """The second, independent month check: the catalog's windows allow 2022-12, the tool's w2 window does not."""
+    from quant_research.catalog.bootstrap import bootstrap
+    from quant_research.catalog.store import Catalog, Instrument
+
+    (tmp_path / "meta").mkdir()
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    bootstrap(catalog)
+    iid = catalog.add_instrument(Instrument("binance", "AUSDT", "A", "USDT", "usdm_perp"))
+    catalog.add_membership(iid, PIT_RULE_V2, from_ns=_ns(2020, 1), to_ns=None)
+    _lake_month(tmp_path, "AUSDT", 2022, 12, 3)
+    catalog.close()
+    build = _fn("build_panels")
+    saved = build.__globals__["WINDOWS"]
+    build.__globals__["WINDOWS"] = {"w1": ((2022, 12), (2023, 1))}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert set(build(tmp_path)) == {"w1"}  # precondition: inside its own window the panel is accepted
+    finally:
+        build.__globals__["WINDOWS"] = saved
+
+    # a later klines epoch whose research window also covers 2023-01: the catalog now lets the loader open that
+    # month's file (the day after the window's last bar), and only the tool's own window refuses it
+    from quant_research.catalog.store import SealEpoch, SealWindow
+
+    klines = "binance.um.bulk.klines_1m"
+    _lake_month(tmp_path, "AUSDT", 2023, 1, 3)
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    seal = catalog.seal(klines)
+    catalog.add_seal_windows(
+        SealEpoch(klines, seal.epoch + 1, seal.research_until_ns, seal.holdout_until_ns, "test: a wider window"),
+        [SealWindow("research", _ns(2020, 1), _ns(2023, 2))],
+    )
+    catalog.close()
+    build.__globals__["WINDOWS"] = {"w1": ((2022, 12), (2023, 1))}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), pytest.raises(ValueError, match="2023-01"):
+            build(tmp_path)
+    finally:
+        build.__globals__["WINDOWS"] = saved
+
+
+def test_the_tools_windows_are_the_campaigns_windows() -> None:
+    campaign = runpy.run_path(str(REPO / "tools" / "run_campaign.py"))
+    audit = runpy.run_path(str(REPO / "tools" / "audit_values.py"))
+    assert TOOL["WINDOWS"] == campaign["WINDOWS"] == audit["WINDOWS"]

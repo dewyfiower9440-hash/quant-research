@@ -12,6 +12,11 @@ nothing is built, no lake file is opened; it takes `run/research.lock`, so that 
 `--write`). The cached default shards carry klines, mark, premium and funding only: a point that reads another
 input (`oi_positioning`, `taker_flow`, `spot_basis`) is recorded as skipped, never dropped silently; any other
 error stops the run. Exit 0 done, 2 the research lock is held, 3 refused.
+
+`--build` (datafix): the panels come from `load_universe_panel` instead, which builds the shards the cache lacks
+(writes under `cache/panels`, opens the lake files of the research-window months) and refuses a panel whose files
+name a month outside the research windows (value audit F2). Since `STORE_VERSION` 3 the shards built before btfix
+match no key, so without `--build` the tool refuses until they exist.
 """
 
 from __future__ import annotations
@@ -32,11 +37,13 @@ import polars as pl
 
 from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.backtest.market import prepare
-from quant_research.backtest.panel import Panel, PanelConfig, select_top_liquidity
+from quant_research.backtest.panel import DAY_NS, Panel, PanelConfig, select_top_liquidity
 from quant_research.backtest.run import real_panel
 from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.data.access import months_in_windows
 from quant_research.errors import AppError
 from quant_research.strategy.compile import compile_spec
+from quant_research.strategy.ops import KLINES
 from quant_research.strategy.space import SPACES_V5, build_point, signal_grid
 from quant_research.strategy.spec import StrategySpec
 from quant_research.strategy.templates import ALL_FAMILIES
@@ -173,12 +180,65 @@ def run(root: Path, loader: Loader, *, rule: str = PIT_RULE_V2, measure: Measure
     return rows
 
 
+WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # as tools/run_campaign.py
+
+
+def outside_months(files: Sequence[tuple[str, int]], windows: Sequence[tuple[int, int]]) -> list[str]:
+    """The months of the lake files a panel read (`lake/<dataset>/<YYYY-MM>/<file>`) that overlap none of the
+    research windows (value audit F2: there must be none)."""
+    months = sorted({path.split("/")[2] for path, _size in files})
+    inside = set(months_in_windows(months, windows))
+    return [m for m in months if m not in inside]
+
+
+def build_panels(root: Path) -> dict[str, tuple[Panel, list[str]]]:
+    """The two 1d research panels through `load_universe_panel`, which BUILDS the shards the cache lacks (the keys
+    and datasets a campaign uses, so those runs reuse them). Read-only catalog, under the research lock. A panel
+    whose files name a month outside the research windows is refused before anything is measured."""
+    import sqlite3
+
+    from quant_research.backtest.panel_store import PanelStore, Window, load_universe_panel
+    from quant_research.capture.lock import InstanceLock
+    from quant_research.catalog.store import Catalog
+    from quant_research.data.access import PointInTime
+
+    def ns(year: int, month: int) -> int:
+        return int(datetime(year, month, 1, tzinfo=UTC).timestamp()) * 10**9
+
+    out: dict[str, tuple[Panel, list[str]]] = {}
+    with InstanceLock(root / "run" / "research.lock"):
+        catalog = Catalog(sqlite3.connect(f"file:{(root / 'meta' / 'catalog.db').as_posix()}?mode=ro", uri=True))
+        try:
+            pit = PointInTime(catalog)
+            store = PanelStore(root / "cache" / "panels")
+            for name, (first, end) in WINDOWS.items():
+                loaded = load_universe_panel(
+                    pit, root, store, Window(ns(*first), ns(*end)), PanelConfig(DAY_NS), top_m=None, rule=PIT_RULE_V2
+                )
+                print(json.dumps({"panel": name, "built": loaded.built, "reused": loaded.reused}), flush=True)
+                # twice: against the catalog's windows (what the loader filtered by) and against this tool's own
+                # window, so a catalog wider than the plan's reading scope does not pass unseen
+                outside = sorted(
+                    {
+                        *outside_months(loaded.panel.files, catalog.research_windows(KLINES)),
+                        *outside_months(loaded.panel.files, [(ns(*first), ns(*end))]),
+                    }
+                )
+                if outside:
+                    raise ValueError(f"panel {name} read lake months outside the research windows: {outside}")
+                out[name] = (loaded.panel, list(loaded.missing))
+        finally:
+            catalog.close()
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from quant_research.capture.lock import AlreadyRunningError
 
     parser = argparse.ArgumentParser(description="target weight on dead / stale bars (ADR-087 decision 6)")
     parser.add_argument("--root", type=Path, required=True, help="the data root (qr-data)")
     parser.add_argument("--write", action="store_true", help="save the rows under run/dead-exposure/")
+    parser.add_argument("--build", action="store_true", help="build the shards the cache lacks (default: cache only)")
     args = parser.parse_args(argv)
     root = cast("Path", args.root)
     if not (root / "meta" / "catalog.db").is_file():
@@ -186,7 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 3
     audit = runpy.run_path(str(Path(__file__).with_name("audit_values.py")))
     try:
-        rows = run(root, cast("Loader", audit["load_panels"]))
+        rows = run(root, build_panels if args.build else cast("Loader", audit["load_panels"]))
     except AlreadyRunningError as e:
         print(json.dumps({"refused": f"another research process holds run/research.lock: {e}"}))
         return 2

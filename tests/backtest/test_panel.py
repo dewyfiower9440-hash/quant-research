@@ -1,6 +1,7 @@
 """Phase 2 step 3: point-in-time decision panel (synthetic 1m data, real lake layout for the loader)."""
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -665,3 +666,177 @@ def test_a_row_without_any_bar_is_not_stale_and_a_late_bar_is() -> None:
     late = assemble(decisions, ["A"], minutes("A", 15, lag=3 * M), cfg, mark_stale=True)  # at 11m the older bar
     assert late["close"].to_list() == [None, 104.25]
     assert late["bar_stale"].to_list() == [False, True]
+
+
+# --- datafix (value audit F2): a research panel opens no month outside its research windows -------------------------
+
+JUL_2026 = 1_782_864_000 * 10**9  # 2026-07-01: the end of the second research window (the forward holdout starts)
+
+
+def _write_month(root: Path, month: str, frame: pl.DataFrame) -> None:
+    write_frame(
+        frame.drop("available_ns", "symbol"),
+        root / "lake" / "binance.um.bulk.klines_1m" / month / f"A-{month}-v1.parquet",
+        symbol="A",
+    )
+
+
+def _end_of_window(pit: PointInTime, root: Path) -> Panel:
+    return load_panel(
+        pit,
+        root,
+        ["A"],
+        first_bar_ns=JUL_2026 - 40 * M,
+        last_bar_ns=JUL_2026 - 15 * M,
+        config=PanelConfig(5 * M),
+        rule=None,
+    )
+
+
+def test_a_research_panel_never_opens_a_month_outside_its_research_windows(tmp_path: Path) -> None:
+    """The month list runs a day past the last bar (the execution interval), which at a window's end is a holdout
+    month. Its rows were always dropped; now its files are not opened or listed, and the panel is the same."""
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    try:
+        _write_month(tmp_path, "2026-06", minutes("A", 40, start=JUL_2026 - 40 * M))
+        pit = PointInTime(catalog)
+        alone = _end_of_window(pit, tmp_path)
+        assert alone.frame.height > 0
+        _write_month(tmp_path, "2026-07", minutes("A", 40, start=JUL_2026))  # a holdout month's file appears
+        both = _end_of_window(pit, tmp_path)
+        assert [p for p, _s in both.files] == ["lake/binance.um.bulk.klines_1m/2026-06/A-2026-06-v1.parquet"]
+        assert both.frame.equals(alone.frame)
+        # the validator's role reads what it is asked for
+        judged = _end_of_window(PointInTime(catalog, role="validator"), tmp_path)
+        assert any("/2026-07/" in p for p, _s in judged.files)
+    finally:
+        catalog.close()
+
+
+MARK_DS = "binance.um.bulk.mark_klines_1m"
+
+
+def _write_ds(root: Path, dataset: str, month: str, frame: pl.DataFrame) -> None:
+    write_frame(
+        frame.drop("available_ns", "symbol", strict=False),
+        root / "lake" / dataset / month / f"A-{month}-v1.parquet",
+        symbol="A",
+    )
+
+
+def _priced_end_of_window(pit: PointInTime, root: Path, datasets: tuple[str, ...], tf: int) -> Panel:
+    return load_panel(
+        pit,
+        root,
+        ["A"],
+        first_bar_ns=JUL_2026 - 240 * M,
+        last_bar_ns=JUL_2026 - 3 * tf,
+        config=PanelConfig(tf),
+        rule=None,
+        datasets=datasets,
+    )
+
+
+def test_a_dataset_whose_windows_do_not_cover_the_span_is_still_refused_not_read_as_missing(tmp_path: Path) -> None:
+    """datafix review: the per-dataset seal check ran only after a file was read. With the months filtered first, a
+    dataset whose research windows miss the span would have had no file left and its columns silently null
+    (ADR-040: refused, never trimmed)."""
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    try:
+        start = JUL_2026 - 240 * M
+        _write_ds(tmp_path, "binance.um.bulk.klines_1m", "2026-06", minutes("A", 240, start=start))
+        _write_ds(tmp_path, MARK_DS, "2026-06", minutes("A", 240, start=start))
+        pit = PointInTime(catalog)
+        both = ("binance.um.bulk.klines_1m", MARK_DS)
+        ok = _priced_end_of_window(pit, tmp_path, both, 5 * M)
+        assert ok.frame["mark_close"].null_count() < ok.frame.height  # precondition: the mark is read
+        # a later epoch of the mark dataset keeps only the first research window: the span is outside every one
+        from quant_research.catalog.store import SealEpoch, SealWindow
+
+        seal = catalog.seal(MARK_DS)
+        first = catalog.research_windows(MARK_DS)[0]
+        catalog.add_seal_windows(
+            SealEpoch(MARK_DS, seal.epoch + 1, seal.research_until_ns, seal.holdout_until_ns, "test: one window"),
+            [SealWindow("research", first[0], first[1])],
+        )
+        assert catalog.research_windows(MARK_DS) == [first]
+        with pytest.raises(SealViolationError, match=MARK_DS):
+            _priced_end_of_window(pit, tmp_path, both, 5 * M)
+    finally:
+        catalog.close()
+
+
+class _Unfiltered(PointInTime):
+    """The loader before datafix: every month asked for is opened."""
+
+    def readable_months(self, dataset_id: str, months: Sequence[str]) -> list[str]:
+        return list(months)
+
+
+@pytest.mark.parametrize("tf", [5 * M, 60 * M])
+def test_filtering_the_months_changes_no_value_of_the_panel(tmp_path: Path, tf: int) -> None:
+    """Klines, mark, premium, funding and the index price path at a window's end, with files in the month after it:
+    the filtered load equals the unfiltered one in every row of the frame and of the settlements."""
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    try:
+        start = JUL_2026 - 240 * M
+        for month, first in (("2026-06", start), ("2026-07", JUL_2026)):
+            base = minutes("A", 240, start=first)
+            _write_ds(tmp_path, "binance.um.bulk.klines_1m", month, base)
+            _write_ds(tmp_path, MARK_DS, month, minutes("A", 240, start=first, skip=(30, 31)))  # a mark gap
+            _write_ds(tmp_path, "binance.um.bulk.premium_klines_1m", month, base.with_columns(pl.col("close") / 1e4))
+            _write_ds(tmp_path, "binance.um.bulk.index_klines_1m", month, base.with_columns(pl.col("open") + 0.5))
+            funding = pl.DataFrame(
+                {"event_ns": [first + 30 * M + 5 * MS, first + 120 * M], "last_funding_rate": [0.0001, -0.0002]}
+            )
+            _write_ds(tmp_path, "binance.um.bulk.funding", month, funding)
+        default = (
+            "binance.um.bulk.klines_1m",
+            MARK_DS,
+            "binance.um.bulk.premium_klines_1m",
+            "binance.um.bulk.funding",
+        )
+        new = _priced_end_of_window(PointInTime(catalog), tmp_path, default, tf)
+        old = _priced_end_of_window(_Unfiltered(catalog), tmp_path, default, tf)
+        assert any("/2026-07/" in p for p, _s in old.files)  # precondition: the old loader opened the holdout month
+        assert not any("/2026-07/" in p for p, _s in new.files)
+        assert new.frame.height > 0 and new.frame.equals(old.frame)
+        assert new.funding.height > 0 and new.funding.equals(old.funding)
+        assert "index" in new.funding["price_source"].to_list()  # the index price path was taken
+    finally:
+        catalog.close()
+
+
+def test_an_index_whose_windows_miss_the_span_is_refused_when_a_settlement_needs_it(tmp_path: Path) -> None:
+    """datafix re-review: the index file listing is filtered too, so with no index month left the read that checks
+    the span was never reached and the settlement was priced by the futures open instead of being refused."""
+    from quant_research.catalog.store import SealEpoch, SealWindow
+
+    index_ds = "binance.um.bulk.index_klines_1m"
+    default = ("binance.um.bulk.klines_1m", MARK_DS, "binance.um.bulk.funding")
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    try:
+        start = JUL_2026 - 240 * M
+        base = minutes("A", 240, start=start)
+        _write_ds(tmp_path, "binance.um.bulk.klines_1m", "2026-06", base)
+        _write_ds(tmp_path, MARK_DS, "2026-06", minutes("A", 240, start=start, skip=(30, 31)))
+        _write_ds(tmp_path, index_ds, "2026-06", base.with_columns(pl.col("open") + 0.5))
+        funding = pl.DataFrame({"event_ns": [start + 30 * M + 5 * MS], "last_funding_rate": [0.0001]})
+        _write_ds(tmp_path, "binance.um.bulk.funding", "2026-06", funding)
+        pit = PointInTime(catalog)
+        ok = _priced_end_of_window(pit, tmp_path, default, 5 * M)
+        assert ok.funding["price_source"].to_list() == ["index"]  # precondition: the index prices the settlement
+        seal = catalog.seal(index_ds)
+        first = catalog.research_windows(index_ds)[0]
+        catalog.add_seal_windows(
+            SealEpoch(index_ds, seal.epoch + 1, seal.research_until_ns, seal.holdout_until_ns, "test: one window"),
+            [SealWindow("research", first[0], first[1])],
+        )
+        with pytest.raises(SealViolationError, match=index_ds):
+            _priced_end_of_window(pit, tmp_path, default, 5 * M)
+    finally:
+        catalog.close()

@@ -446,6 +446,18 @@ def load_panel(
     if decisions.is_empty():
         raise ValueError(f"no decisions between {first_bar_ns} and {last_bar_ns}")
     latest = int(cast(int, decisions.max()))
+
+    def readable(dataset_id: str, source: str, asked: Sequence[str]) -> list[str]:
+        """The months of `asked` this role opens (value audit F2). A month left out that HAS files is what the loader
+        used to read before it checked the span: the span is checked here instead, without opening them, so a span
+        outside the dataset's research windows is refused as before and never read as missing data (ADR-040). The
+        month after a window's end is left out too, and a span inside the window passes that check."""
+        kept = pit.readable_months(dataset_id, asked)
+        left_out = [m for m in asked if m not in kept]
+        if left_out and bulk_files(data_root, dataset_id, [source], left_out):
+            pit.check_span(dataset_id, first_bar_ns, latest)
+        return kept
+
     members = membership_spans(pit, rule)
     files: list[tuple[str, int]] = []
     parts: list[pl.DataFrame] = []
@@ -454,7 +466,12 @@ def load_panel(
     market: dict[str, pl.DataFrame] = {}
     for dataset_id in (d for d in datasets if d in MARKET_DATASETS):
         lake_symbol = MARKET_DATASETS[dataset_id].lake_symbol
-        read = load_bulk(data_root, dataset_id, [lake_symbol], read_months(dataset_id, first_bar_ns, months_end))
+        read = load_bulk(
+            data_root,
+            dataset_id,
+            [lake_symbol],
+            readable(dataset_id, lake_symbol, read_months(dataset_id, first_bar_ns, months_end)),
+        )
         files += read.files
         market[dataset_id] = pl.DataFrame()
         if read.frame.height:
@@ -465,7 +482,7 @@ def load_panel(
         multiplier = bulk_source(symbol, SPOT)[1]
         for dataset_id in (d for d in datasets if d not in MARKET_DATASETS):
             source = bulk_source(symbol, dataset_id)[0]  # the spot pair is stored under its own name
-            read = load_bulk(data_root, dataset_id, [source], months)
+            read = load_bulk(data_root, dataset_id, [source], readable(dataset_id, source, months))
             files += read.files
             if read.frame.height:
                 pit.check_span(dataset_id, first_bar_ns, latest)  # warm-up included (ADR-040)
@@ -493,15 +510,20 @@ def load_panel(
             )
         )
         priced = settlement_prices(frames.get(FUNDING), frames.get(MARK), None, frames[KLINES])
-        index_files = funding_index_files(data_root, symbol, months, datasets)
+        index_files = funding_index_files(data_root, symbol, pit.readable_months(INDEX, months), datasets)
         # ADR-080 addendum: a funded symbol's index files are part of its data version (and of the panel store's
         # key, `price_datasets`), read or not, so both paths name the same files (review finding)
         files += index_files
-        if index_files and FUNDING in frames and priced["price_source"].is_in(["last", "none"]).any():
+        needs_index = (
+            INDEX not in datasets and FUNDING in frames and bool(priced["price_source"].is_in(["last", "none"]).any())
+        )
+        if needs_index:
             # a settlement minute without a mark is priced by the index first; the index is read only for such a
-            # symbol, its 1m rows kept only for those minutes
-            read = load_bulk(data_root, INDEX, [symbol], months)
-            if read.frame.height:
+            # symbol, its 1m rows kept only for those minutes. `readable` runs even when no index month is left,
+            # so an index whose windows miss the span is refused, not replaced by the futures open
+            index_months = readable(INDEX, symbol, months)
+            read = load_bulk(data_root, INDEX, [symbol], index_months) if index_files else None
+            if read is not None and read.frame.height:
                 pit.check_span(INDEX, first_bar_ns, latest)
                 needed = priced.filter(pl.col("price_source") != "mark").select(
                     (pl.col("event_ns") // MINUTE_NS * MINUTE_NS).alias("event_ns")

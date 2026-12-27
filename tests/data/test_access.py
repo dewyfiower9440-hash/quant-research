@@ -336,3 +336,20 @@ def test_a_holdout_event_received_early_by_a_lagging_clock_stays_hidden(windowed
     )
     seen = PointInTime(windowed, role="research").rows_visible(frame, "trades")
     assert seen["value"].to_list() == [3.0]
+
+
+def test_months_in_windows_keeps_only_months_that_overlap_a_window() -> None:
+    """datafix (value audit F2): a month wholly outside every research window is not read; a month a window's edge
+    cuts through still is (its rows are filtered by `rows_visible`)."""
+    from datetime import UTC, datetime
+
+    from quant_research.data.access import months_in_windows
+
+    def ns(year: int, month: int, day: int = 1) -> int:
+        return int(datetime(year, month, day, tzinfo=UTC).timestamp()) * 10**9
+
+    windows = [(0, ns(2023, 1)), (ns(2024, 12), ns(2026, 7))]
+    months = ["2022-12", "2023-01", "2024-11", "2024-12", "2026-06", "2026-07"]
+    assert months_in_windows(months, windows) == ["2022-12", "2024-12", "2026-06"]
+    assert months_in_windows(["2023-01", "2023-02"], [(0, ns(2023, 1, 15))]) == ["2023-01"]
+    assert months_in_windows(months, []) == []

@@ -42,8 +42,8 @@ class Versions:
     harness: str  # funnel power harness / calibration set version the power came from
     space: str  # search space version
     # c3fix1 (ADR-080 addendum 2): the backtest evaluation rules the conclusion was judged under (the rule values of
-    # the experiment key, `backtest.run.evaluation_rules`, e.g. "funding_rule=2"); "" = judged before any recorded
-    # rule. A change reopens the entry like a data change.
+    # the experiment key, `backtest.run.evaluation_rules`, e.g. "funding_rule=2,tradable_rule=2"); "" = judged before
+    # any recorded rule. A change reopens the entry like a data change.
     rules: str = ""
 
 

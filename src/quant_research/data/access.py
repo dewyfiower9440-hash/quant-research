@@ -40,6 +40,19 @@ class SealViolationError(AppError):
     """A research query reached into the sealed holdout."""
 
 
+def months_in_windows(months: Sequence[str], windows: Sequence[tuple[int, int]]) -> list[str]:
+    """The "YYYY-MM" months whose span [month start, next month start) overlaps one of the [lo, hi) windows."""
+    kept: list[str] = []
+    for month in months:
+        year, number = int(month[:4]), int(month[5:7])
+        start = int(datetime(year, number, 1, tzinfo=UTC).timestamp()) * 10**9
+        following = datetime(year + (number == 12), number % 12 + 1, 1, tzinfo=UTC)
+        end = int(following.timestamp()) * 10**9
+        if any(start < hi and end > lo for lo, hi in windows):
+            kept.append(month)
+    return kept
+
+
 class PointInTime:
     def __init__(
         self,
@@ -108,6 +121,14 @@ class PointInTime:
             raise SealViolationError(
                 f"span [{first_ns}, {last_ns}] of {dataset_id} is not inside one research window {windows}"
             )
+
+    def readable_months(self, dataset_id: str, months: Sequence[str]) -> list[str]:
+        """The lake months of `dataset_id` this role opens (value audit F2). Research: only months that overlap a
+        research window of the dataset, so no file of a holdout month is opened or named in a data version; the
+        rows of such a month were never visible (`rows_visible`). Any other role: the months as asked."""
+        if self.role != "research":
+            return list(months)
+        return months_in_windows(months, self.catalog.research_windows(dataset_id))
 
     def rows_visible(self, frame: pl.DataFrame, dataset_id: str) -> pl.DataFrame:
         """Rows this role may see at all (research: available inside a research window of the latest epoch)."""

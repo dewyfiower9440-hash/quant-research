@@ -169,9 +169,10 @@ def exposure_proxy(spec: StrategySpec, gross_per_decision: Sequence[float]) -> f
 def expected_weight(spec: StrategySpec, sigma_ann: pl.Expr) -> pl.Expr:
     """The weight S2's sizing rule (`backtest.market.prepare`) gives one name with a position: `equal` lev / n,
     `equal_capped` min(lev / n, NAME_CAP), `vol_target` min(target / sigma_ann, lev) / n (no volatility estimate yet:
-    no position, as in `prepare`). `portfolio_vol_target` scales the signalled names by the book's correlation,
-    which S1 does not estimate: its per-name cap NAME_CAP, an upper bound (ADR-070 (d) measures the proxy against
-    S2's real exposure)."""
+    no position, as in `prepare`). Since ADR-087 decision 3 `prepare` gives `equal` / `equal_capped` a weight only
+    with a finite volatility estimate > 0; this proxy does not check that and is an upper bound there too.
+    `portfolio_vol_target` scales the signalled names by the book's correlation, which S1 does not estimate:
+    its per-name cap NAME_CAP, an upper bound (ADR-070 (d) measures the proxy against S2's real exposure)."""
     lev, n = spec.sizing.max_leverage, spec.universe.n
     method = spec.sizing.method
     if method == "equal":
