@@ -77,8 +77,10 @@ def kline_counts(
     off_grid = int((times % step_ns != 0).sum())
     outside = int(((times < first_ns) | (times >= end_ns)).sum())
     have = [c for c in PRICES if c in frame.columns]
-    bad = pl.any_horizontal([pl.col(c).is_null() | ((pl.col(c) <= 0) if positive else pl.lit(False)) for c in have])
-    bad_price = int(frame.select(bad.sum()).item()) if have and rows else 0
+    bad_price = 0
+    if have and rows:  # a frame without price columns (the 5m metrics) has no price to be bad
+        flags = [pl.col(c).is_null() | ((pl.col(c) <= 0) if positive else pl.lit(False)) for c in have]
+        bad_price = int(frame.select(pl.any_horizontal(flags).sum()).item())
     ohlc = 0
     jumps = 0
     if positive and rows and set(PRICES) <= set(frame.columns):

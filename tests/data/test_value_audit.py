@@ -107,6 +107,14 @@ def test_kline_counts_step_of_five_minutes() -> None:
     assert (c.off_grid, c.low_coverage_days) == (0, 0)
 
 
+def test_kline_counts_frame_without_price_columns_counts_times_and_coverage() -> None:
+    times = [T0 + k * 5 * M for k in range(288)] + [T0]  # the 5m metrics: no OHLC, no volume
+    frame = pl.DataFrame({"event_ns": times, "sum_open_interest": [1.0] * 289})
+    c = va.kline_counts(frame, first_ns=T0, end_ns=T0 + D, step_ns=5 * M, spans=[(T0, None)])
+    assert (c.rows, c.duplicates, c.bad_price, c.ohlc, c.jumps, c.negative_volume) == (289, 1, 0, 0, 0, 0)
+    assert (c.member_days, c.low_coverage_days, c.days) == (1, 0, ((T0, 288, None),))
+
+
 def test_kline_counts_empty_frame() -> None:
     c = va.kline_counts(klines([]), first_ns=T0, end_ns=T0 + D, spans=[(T0, None)])
     assert (c.rows, c.member_days, c.low_coverage_days, c.days) == (0, 1, 1, ())
