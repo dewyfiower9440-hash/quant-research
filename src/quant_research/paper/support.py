@@ -48,8 +48,9 @@ def unsupported_reasons(spec: StrategySpec, *, lookback_days: int) -> tuple[str,
     warm_up = portfolio_warmup_bars(window) if spec.sizing.method == "portfolio_vol_target" else window
     # the tick's panel holds (lookback_days - 1) days of decisions plus one (`paper.run.tick`). Measured on a 4-day
     # feed, each window on a fresh ledger: 72 bars still order (the estimate appears at the last decision only),
-    # 73 never do; `portfolio_vol_target` has one or two bars of slack more. The check is on the safe side by that
-    # bar: no allowed window is without orders (windows 50..99 tried), one orderable edge window is refused.
+    # 73 never do. The check is on the safe side by that bar: no allowed window is without orders (windows 50..99
+    # tried), one orderable edge window is refused. The exact edge of `portfolio_vol_target` is not measured
+    # (one review run saw a bar or two of slack, another fixture showed no edge at all).
     if warm_up * TIMEFRAME_NS[spec.timeframe] >= (lookback_days - 1) * DAY_NS:
         reasons.append(
             f"vol_window {window}: its warm-up ({warm_up} bars) does not fit the {lookback_days - 1} days of "

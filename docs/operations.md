@@ -248,7 +248,7 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 ## 16. Phase 6 모의매매 프로세스 (2026-11-19)
 - 등록(**사용자 실행**, 자동 모드 분류기가 거부): `! powershell -NoProfile -File C:/dev/auto/code/tools/register_paper_task.ps1` (Git Bash의 `!`는 백슬래시를 지우므로 슬래시로 적습니다). 작업 `qr-paper`, 10분 간격 tick, 로그 `C:\dev\qr-data\logs\paper.log`, heartbeat `run\paper.heartbeat.json`, 잠금 `run\paper.lock`.
 - 정지: `C:\dev\qr-data\run\STOP` 파일(수집기와 공유). 수집기 rest heartbeat가 120초보다 오래되면 그 tick은 건너뜁니다.
-- 정책: `C:\dev\qr-data\paper\policy.json`(`risk.policy.policy_bytes` 형식) + `policy.sig`(hex) + `policy.key`(HMAC 비밀, 모의매매 전용). 정책이 없거나 만료되면 모든 주문을 거부하고 tick 요약에 `policy` 사유를 남깁니다. 키가 32바이트 미만이거나 소유자 밖의 권한 비트가 있거나 읽히지 않을 때, 한도가 유한하지 않을 때도 같습니다(2026-12-28, ADR-088 결정 4). 키와 서명은 `tools/paper_policy.py`로 만듭니다(§41).
+- 정책: `C:\dev\qr-data\paper\policy.json`(`risk.policy.policy_bytes` 형식) + `policy.sig`(hex) + `policy.key`(HMAC 비밀, 모의매매 전용). 정책이 없거나 만료되면 모든 주문을 거부하고 tick 요약에 `policy` 사유를 남깁니다. 키가 32바이트 미만이거나 소유자 밖의 권한 비트가 있거나 읽히지 않을 때, 한도가 유한하지 않을 때도 주문은 나가지 않습니다(2026-12-28, ADR-088 결정 4). 다만 정책 파일이 있는 상태에서는 그 tick 자체가 실패로 기록됩니다(`paper.tick_failed`, 키 쪽은 `paper.policy_key_weak` / `_unreadable` / `_missing`): tick 요약이 없고 그 tick의 정산과 대조도 돌지 않으므로, 요약의 `policy` 사유가 아니라 로그에서 찾습니다. 키와 서명은 `tools/paper_policy.py`로 만듭니다(§41).
 - 대상 전략: validator.db에서 verdict 통과 + 수명주기 `Validated`/`Paper`인 spec만, 그중 모의매매가 재현할 수 있는 것만 결정합니다(나머지는 tick 요약 `unsupported`, ADR-088 결정 3). 현재 그런 전략은 **0개**이므로 프로세스는 heartbeat만 쓰며 주문을 내지 않습니다.
 - 30일 운영 판정은 `ledger.db`의 `verify_chain`·`reconcile`과 `paper/divergence.py`의 분해 보고로 하며, 시작 시점은 사용자가 작업을 등록한 날입니다.
 
