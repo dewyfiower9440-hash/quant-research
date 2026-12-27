@@ -396,8 +396,9 @@ Stack: Python (uv)
   "ADR-084 보강(초안, 미채택): 펀딩 현금흐름 누락 결함의 설계" in `docs/decisions.md`, adopted by the item below)
 - Funding-omission defect (fimpl, 2026-12-27; "ADR-084 보강: 펀딩 현금흐름 누락 결함(채택)과 씨앗 92" and its
   implementation note at the end of `docs/decisions.md`, runbook frame `docs/operations.md` §34.1; chosen AFTER the
-  three cost-defect probes; NOT registered, nothing probed or measured, the size `c` is not fixed: it must be tied to
-  real research-window funding rates before any probe, own plan): every switch is off by default and then leaves
+  three cost-defect probes; NOT registered, no probe or defect measurement run; the size `c` had to be tied to real
+  research-window funding rates before any probe (fcal, end of this item: no evidence, `c` stays unfixed)): every
+  switch is off by default and then leaves
   tags, experiment keys, arm settings and digests as they were. `SyntheticSpec.settle_funding` (the settlements carry
   the synthetic bar's open as their price; tag `:settled`) and `funding_coupling=(shape, c)` (the SETTLED rate, never
   the funding input column, gets c x 2 x the planted tilt of the bar the paying position earns; one unmixed
@@ -409,7 +410,12 @@ Stack: Python (uv)
   (a calibrated funnel arm; never with `cost_defect`); `DefectSpec` carries exactly one defect (`kind`, `coupling`),
   and `tools/measure_cost_defect.py` takes seed 92 (`funnel_power.DEFECT_FUNDING_SEED`), state `run/funding-defect`
   and the settled harness from a funding spec. Measured on a test market: under the validator's lag stresses the tilt
-  holder pays 0.90 (lag+1) / 0.84 (lagx2) of the unlagged coupling (not tuned)
+  holder pays 0.90 (lag+1) / 0.84 (lagx2) of the unlagged coupling (not tuned). fcal (2026-12-27, "ADR-084 보강: 펀딩 연동
+  계수 `c`의 근거 측정", `docs/measurements/2026-12-27-funding-coupling.md`): `validator/funding_coupling.py` +
+  `tools/measure_funding_coupling.py` measured the real slope once on w1 / w2 (1d, universe v2) under a rule fixed
+  before the run (both windows positive with monthly-block t >= 2; c = the smaller, cut to 2 figures): NO shape has
+  evidence (w1 t 1.48 / -0.18 / 0.41; w2 alone is large), so `c` is not fixed, no probe is planned, the rule is not
+  changed, and the "doubt >= 8" defect requirement stays unmet (user decision). The w2 numbers are post-hoc knowledge
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -586,4 +592,5 @@ Older lines (fixed in code, Windows-only, c3, the migration) were moved verbatim
 - Claude Code runs as root but qr-data, the secrets and the collectors belong to csh: a file root writes there cannot be changed by the csh collectors, and `DATA_ROOT` is deliberately not in the Claude settings → run every command that writes to qr-data as `runuser -u csh -- env DATA_ROOT=/home/csh/dev/qr-data ...`, `chown -R csh:csh` the repository after root ran anything in it, and reach csh's units with `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemctl --user ...` (without it the query fails, and `build_runtime_env.sh` refuses) (2026-12-20)
 - On Linux `memory_sample()["private"]` is RssAnon + VmSwap (touched pages), not the Windows commit charge the campaign gate (2,048 MB) and the measurement tools' free-memory stop (3,000 MB) were tuned on → re-measure on Linux before trusting those thresholds there (2026-12-20)
 - `tools/measure_{f1b_confirm,e2,e3,e7,source5,cost_defect}.py` default their data root to `C:/dev/qr-data` → on Linux always pass `--root /home/csh/dev/qr-data`; `bulk_universe.py` and `phase0_probe.py` have no `--root` and on Linux write to a repo-relative `C:/dev/qr-data/...` folder (`Path("C:/...")` is relative there) → do not run them on Linux until ported; `fetch_external.py --sources coinalyze` needs `--coinalyze-env /home/csh/dev/secrets/coinalyze.env` (2026-12-20)
+- A read-only subagent (`result-verifier`) cannot run `runuser`, so it cannot read qr-data as csh, and the scratchpad is not readable by csh → for a recount on qr-data have it write the script only, read the script, then run it from the main session as csh by piping it to `uv run python -` (say in the record who ran it) (2026-12-27)
 - numpy sums a column-major (F) and a row-major (C) array in different orders: a faster `_matrix` that returned equal values in another layout moved SRs in the last digits (perf1's first run, rejected) → a speed change in the research path keeps each array's layout, and its test compares the contiguity flags too (2026-12-22)
