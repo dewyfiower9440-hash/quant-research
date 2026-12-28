@@ -210,6 +210,55 @@ def restart_can_help(error: Exception) -> bool:
     return isinstance(error, HttpStatusError) or not isinstance(error, ExternalServiceError)
 
 
+UNIVERSE_SYMBOLS_FILE = Path("run") / "universe-symbols.json"  # written by tools/export_universe_symbols.py
+UNIVERSE_FILE_MAX_BYTES = 1_000_000  # the same bounds as D0's reader (d0.jobs.kline_symbols; neither imports the other)
+UNIVERSE_FILE_MAX_NAMES = 1_000
+
+
+def universe_file_symbols(path: Path) -> list[str]:
+    """The names of the exported universe file, each once; [] when it is missing or not `{"symbols": [names]}`.
+    The collector never stops over this file: without it the quote list is the live ranking alone."""
+    try:
+        if path.stat().st_size > UNIVERSE_FILE_MAX_BYTES:
+            log.warning("collector.universe_file_malformed", path=str(path), reason="too large")
+            return []
+        obj = cast("object", json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError) as e:
+        log.warning("collector.universe_file_unreadable", path=str(path), error=type(e).__name__)
+        return []
+    names = cast("dict[str, object]", obj).get("symbols") if isinstance(obj, dict) else None
+    if (
+        not isinstance(names, list)
+        or len(cast("list[object]", names)) > UNIVERSE_FILE_MAX_NAMES
+        or not all(isinstance(n, str) and 0 < len(n) <= 40 and n.isalnum() for n in cast("list[object]", names))
+    ):
+        log.warning("collector.universe_file_malformed", path=str(path))
+        return []
+    return list(dict.fromkeys(cast("list[str]", names)))
+
+
+async def binance_universe(f: Fetcher, settings: Settings) -> tuple[set[str], list[str]]:
+    """(the symbols whose quotes are kept, the symbols of the 5m metrics). Quotes: the live top `binance_top_n`
+    plus the exported universe members (tradepath2a: the validator judges on universe v2, whose members are not
+    all in a live top N). Metrics: the first `binance_metrics_top_n` of the ranking, never the file's names."""
+    ranked = await binance.top_symbols(f, settings.binance_top_n)
+    extra = universe_file_symbols(settings.data_root / UNIVERSE_SYMBOLS_FILE)
+    return set(ranked) | set(extra), ranked[: settings.binance_metrics_top_n]
+
+
+def apply_binance_universe(quotes: set[str], metrics: list[str], fresh: set[str], fresh_metrics: list[str]) -> bool:
+    """Replace both lists in place (the running jobs hold these objects); True when anything changed. An empty
+    ranking (`fresh_metrics`) is an exchange answer without rows: the lists stay as they are."""
+    if not fresh_metrics or (fresh == quotes and fresh_metrics == metrics):
+        return False
+    quotes.clear()
+    quotes.update(fresh)
+    metrics[:] = fresh_metrics
+    return True
+
+
 def throttled[T](
     call: Callable[[], Awaitable[T]], *, every_s: float, monotonic: Callable[[], float] = time.monotonic
 ) -> Callable[[], Coroutine[Any, Any, T]]:
@@ -347,7 +396,7 @@ async def rest_main(
         f_up = Fetcher(cu, "upbit")
         try:
             await binance.measure_clock(f_spot, sinks.clock, sinks)
-            fut_syms = set(await binance.top_symbols(f_fut, settings.binance_top_n))
+            fut_syms, metric_syms = await binance_universe(f_fut, settings)
             try:
                 up_mkts = await upbit.top_krw_markets(f_up, settings.upbit_top_n)
             except ExternalServiceError as e:
@@ -377,6 +426,17 @@ async def rest_main(
                     up_mkts[:] = fresh
                     sinks.write("collector.universe", {"upbit_krw": list(up_mkts), "reason": "daily_refresh"})
 
+            async def refresh_binance_universe() -> None:
+                """Daily (tradepath2a): the ranking and the exported universe file are read again, so a changed
+                membership reaches the quote list without a restart. The record carries both venues' lists: the
+                catalog loader reads a missing list as an empty universe."""
+                fresh, fresh_metrics = await binance_universe(f_fut, settings)
+                if apply_binance_universe(fut_syms, metric_syms, fresh, fresh_metrics):
+                    sinks.write(
+                        "collector.universe",
+                        {"binance_um": sorted(fut_syms), "upbit_krw": list(up_mkts), "reason": "daily_refresh_binance"},
+                    )
+
             def metric_failed(source: str, symbol: str, e: Exception) -> None:
                 message = health.fail(f"metrics:{source}:{symbol}", e)
                 sinks.write(
@@ -393,7 +453,7 @@ async def rest_main(
                     return binance.metrics_refetch(
                         f_fut,
                         sinks,
-                        sorted(fut_syms),
+                        sorted(metric_syms),
                         now_ms=lambda: time.time_ns() // 1_000_000,
                         days=days,
                         stop=stop,
@@ -498,6 +558,15 @@ async def rest_main(
                     "upbit_universe",
                     86_400,
                     refresh_upbit_universe,
+                    health,
+                    stop,
+                    sinks=sinks,
+                    initial_delay_s=86_400,
+                ),
+                periodic(
+                    "binance_universe",
+                    86_400,
+                    refresh_binance_universe,
                     health,
                     stop,
                     sinks=sinks,

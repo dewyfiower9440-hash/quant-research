@@ -25,6 +25,9 @@ D0_SCHEDULE = {
     "upbit-sec": "*-*-* *:00/5:30",
     "ext": "*-*-* *:22:15",
     "binance-contract-ls": "*-*-* *:37:15",
+    # tradepath2a: no Windows task; the minutes follow `d0.budget.kline_share` (hh:01..04 forward, the rest backfill)
+    "binance-klines-1m": "*-*-* *:01:20",
+    "binance-klines-backfill": "*-*-* *:06/10:40",
 }
 posix_only = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="bash scripts")
 

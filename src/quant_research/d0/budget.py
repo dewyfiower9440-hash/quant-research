@@ -104,6 +104,11 @@ ENDPOINTS: dict[str, Endpoint] = {
         "binance", "/futures/data/globalLongShortAccountRatio", 0, "ip", FAPI_DOC + "#long-short-ratio"
     ),
     "basis": Endpoint("binance", "/futures/data/basis", 0, "ip", FAPI_DOC + "#basis"),
+    # tradepath2a, jobs binance-klines-1m / -backfill: one path, two names, because the weight follows `limit`
+    # (docs: [1,100) = 1, [100,500) = 2, [500,1000] = 5, above = 10). `klines_recent` is only ever called with a
+    # limit of at most 99, `klines_page` with 499 (the most bars per weight).
+    "klines_recent": Endpoint("binance", "/fapi/v1/klines", 1, "ip", FAPI_DOC + "#klinecandlestick-data"),
+    "klines_page": Endpoint("binance", "/fapi/v1/klines", 2, "ip", FAPI_DOC + "#klinecandlestick-data"),
     # Data expansion 1, job bithumb-wallet: public deposit / withdrawal status of every asset and network
     "bithumb_assets_status": Endpoint(
         "bithumb",
@@ -158,6 +163,28 @@ def check_plan(calls_per_minute: Mapping[str, int], *, cap: int = D0_WEIGHT_CAP_
     if total > cap:
         raise OverBudgetError(f"planned Binance weight {total}/min exceeds the D0 cap {cap}/min")
     return total
+
+
+# --- tradepath2a: the kline jobs' share of each minute ---------------------------------------------------
+# A reservation over the cap ends the asking job's cycle (it never waits), so a job that filled a minute would
+# make the others skip theirs. The kline jobs therefore spend only their own share of a minute and wait for the
+# next one (docs/measurements/2026-12-28-tradepath2a-endpoints.md holds the table).
+KlineKind = Literal["forward", "backfill"]
+KLINE_SHARE = 50
+KLINE_FORWARD_MINUTES = frozenset({1, 2, 3, 4})  # the hourly job starts at hh:01:20
+KLINE_QUIET_MINUTES = frozenset({7, 8})  # 1h at hh:07:15: 11 + 97 leave nothing
+KLINE_REDUCED_MINUTES = frozenset({37, 38})  # binance-contract-ls at hh:37:15: 11 + 61 + 40 = 112
+KLINE_REDUCED_SHARE = 40
+
+
+def kline_share(kind: KlineKind, minute_of_hour: int) -> int:
+    """The Binance weight a kline job may reserve in this minute of the hour (UTC; the schedule's minutes are the
+    same in every whole-hour zone). The two jobs never share a minute."""
+    if minute_of_hour in KLINE_FORWARD_MINUTES:
+        return KLINE_SHARE if kind == "forward" else 0
+    if kind == "forward" or minute_of_hour in KLINE_QUIET_MINUTES:
+        return 0
+    return KLINE_REDUCED_SHARE if minute_of_hour in KLINE_REDUCED_MINUTES else KLINE_SHARE
 
 
 class Decision(StrEnum):

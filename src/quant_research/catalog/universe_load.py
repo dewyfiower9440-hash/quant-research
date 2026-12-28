@@ -5,7 +5,8 @@ Sources, all already captured:
   base SHIB with multiplier 1000; settled contracts get delist_ns). Universe symbols that are no longer
   listed get a row whose base comes from the symbol (onboard unknown).
 - bulk universe report spans -> rule `binance.um.pit_top100.v1` (month starts, end exclusive).
-- collector.universe records (one per collector start) -> rules `binance.um.collector_top.v1` and
+- collector.universe records (one per collector start and per daily refresh that changed a list)
+  -> rules `binance.um.collector_top.v1` and
   `upbit.collector_krw.v1`: what the live collectors actually covered, as of each start.
 Lineage links (MATIC -> POL) need a curated source and are not created here.
 Idempotent: instruments are found by (venue, symbol, market type); memberships by their primary key.

@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # ADR-008: temporary same-SSD backup until an external target is chosen (does not survive SSD failure).
     backup_root: Path = Field(default_factory=_default_backup_root)
     binance_top_n: int = Field(default=50, ge=1, le=300)
+    # tradepath2a: the 5m metrics keep their own, smaller top. Their daily and hourly passes overlap, and at 100
+    # symbols the overlap would run at about 1,700 calls / 5 min against the documented ~1,000 (the quote call
+    # costs the same for any number of symbols). docs/measurements/2026-12-28-tradepath2a-endpoints.md
+    binance_metrics_top_n: int = Field(default=50, ge=1, le=300)
     upbit_top_n: int = Field(default=20, ge=1, le=100)
 
 

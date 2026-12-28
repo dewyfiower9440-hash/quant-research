@@ -492,6 +492,18 @@ Stack: Python (uv)
   tradepath4: a finite check inside `risk/limits.py`, policy rollback after a restart. Next: `tradepath2` (1d / 4h,
   universe v2 and top-M, dead / stale bars, calibrated cost), `tradepath3` (funding cash flow, extra columns,
   combinations), `tradepath4` (divergence and slippage records, holdout-day guard, shadow stage)
+- Data for the paper process (tradepath2a, 2026-12-28, ADR-089, runbook `docs/operations.md` §42, budget table
+  `docs/measurements/2026-12-28-tradepath2a-endpoints.md`; the second trading-path plan split into 2a = data and
+  2b = the paper process reading it): `tools/export_universe_symbols.py --root ... [--write]` writes the current
+  universe v2 members to `run/universe-symbols.json` (read-only catalog; `stale` when the universe is over 31 days
+  old); D0 jobs `binance-klines-1m` (hourly at hh:01:20, the closed 1m bars after each symbol's cursor) and
+  `binance-klines-backfill` (every 10 minutes, 150 days before a symbol's first bar, then nothing), sources
+  `binance.klines_1m` / `binance.klines_1m_backfill`, **not registered: research and the validator never read
+  them**; each job spends only `d0.budget.kline_share` of a minute (the D0 cap 120 is unchanged, a reservation over
+  it ends a cycle instead of waiting), asks nothing while `1h` / `1d` / `binance-contract-ls` runs or once the
+  minute's shared ledger would pass 100, counts retries against its share and ends after 3 outage failures (5xx, transport) in a row
+  (`jobs._KlinePace`); both run by their systemd timers only, never in `--loop`; T0 quotes = the live top `BINANCE_TOP_N` (100 in the unit) plus the file's
+  symbols, recomputed daily, while the 5m metrics keep `binance_metrics_top_n` 50. Next: `tradepath2b`
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

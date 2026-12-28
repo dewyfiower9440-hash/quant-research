@@ -238,8 +238,8 @@ class LakeFeed:
     def liquidity(self, symbols: list[str], now_ns: int) -> dict[str, float]:
         """Mean daily TRADED quote volume per symbol over the last complete calendar month in the bulk klines
         (the backtest ranks `pit_top_liquidity` by traded quote volume; the bookTicker bars only count samples,
-        A9). Live 1m klines are not collected, so the basis lags by up to a month; symbols without data are
-        absent (they cannot be selected)."""
+        A9). The feed does not read D0's live 1m klines yet (collected since tradepath2a, read from
+        tradepath2b), so the basis lags by up to a month; symbols without data are absent (they cannot be selected)."""
         now = datetime.fromtimestamp(now_ns / 1e9, UTC)
         year, month = now.year, now.month
         out: dict[str, float] = {}

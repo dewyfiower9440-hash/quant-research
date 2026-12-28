@@ -13,6 +13,9 @@ Type=simple
 WorkingDirectory=%h/dev/auto/code
 Environment=DATA_ROOT=%h/dev/qr-data
 Environment=PYTHONUNBUFFERED=1
+# tradepath2a: quotes of the live top 100 plus the exported universe members (run/universe-symbols.json); the 5m
+# metrics keep their top 50 (Settings.binance_metrics_top_n)
+Environment=BINANCE_TOP_N=100
 ExecStart=%h/dev/qr-collector-env/bin/python -m quant_research.capture.run supervisor --log-dir %h/dev/qr-data/logs
 Restart=always
 RestartSec=60

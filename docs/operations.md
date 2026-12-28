@@ -338,7 +338,7 @@ Phase 1은 **IMPLEMENTED / OPERATIONAL_VALIDATION_PENDING**입니다(progress �
 - **자동 복구:** 1초 작업이 5분 동안 성공이 없으면 프로세스가 exit 5로 끝나고 supervisor가 다시 띄운다. 작업당 6시간에 한 번이고, 거절된 뒤에도 실패가 이어지면 5분마다 다시 묻는다. 세는 것은 재시작으로 고칠 수 있는 실패뿐이다: 거래소가 응답하지 않는 경우(재시도 뒤 포기한 요청)는 세지 않는다. 연속 30회 이상 실패해야 하므로 절전 앞뒤의 실패 두 번은 해당하지 않는다. 기록은 `run/rest.stale.json`, 로그는 `collector.stale`.
 - **경보:** 재시작이 일어나면 모니터가 `stale_restart:<작업>:<시각>` critical을 6시간 동안 열어 둔다. 재시작 예산이 없어 프로세스가 계속 실패하는 동안에는 `stale_job:<작업>` critical이 난다(heartbeat가 2분 이상 뒤처져 있으면 판단하지 않는다).
 - **Upbit가 내려가 있을 때 시작하면:** Upbit 목록 없이 시작해 Binance 소스를 먼저 받는다. 목록은 1초 작업이 60초에 한 번씩 다시 시도해 채운다.
-- **Upbit 시장 목록:** 하루 한 번, 그리고 호가 요청이 404일 때 즉시 다시 받는다. 바뀌면 `collector.universe` 레코드(`reason`: `daily_refresh` 또는 `unknown_market`)가 남는다.
+- **Upbit 시장 목록:** 하루 한 번, 그리고 호가 요청이 404일 때 즉시 다시 받는다. 바뀌면 `collector.universe` 레코드(`reason`: `daily_refresh` 또는 `unknown_market`)가 남는다. Binance 호가 목록도 하루 한 번 다시 계산한다(`reason`: `daily_refresh_binance`, §42).
 
 ## 21. 추가 벌크 다운로드의 순서·건너뛰기·진행률 (v2.5 N02, 2026-11-25)
 - **무엇이 느렸나:** 재개할 때마다 달 하나당 카탈로그 조회 1회가 `bulk_file` 전체 스캔이었다(0.26초). 받은 것이 늘수록 한 틱(105분)이 재확인에 다 쓰였다. `exit -9`는 오류가 아니라 틱 예산 종료다.
@@ -948,8 +948,8 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - `qr-collector-supervisor.service`:
     - `Restart=always`라서 멈추면 60초 뒤 다시 시작한다.
     - 정지할 때는 `run/STOP`을 쓰고, supervisor가 자식을 닫을 때까지 기다린다(`TimeoutStopSec=90`).
-  - `qr-d0@<job>.service` + `qr-d0-<job>.timer` 6개:
-    - 시각은 Windows와 같다(`docs/d0.md` Scheduled tasks).
+  - `qr-d0@<job>.service` + `qr-d0-<job>.timer` 8개(Windows 작업에서 온 6개와 tradepath2a의 `binance-klines-1m`, `binance-klines-backfill`: §42):
+    - 앞의 6개는 시각이 Windows와 같다(`docs/d0.md` Scheduled tasks).
     - oneshot이라 앞 실행이 끝나지 않으면 새 실행을 시작하지 않는다.
     - exit 4(잠금 보유)는 실패로 치지 않는다.
     - 실행 제한은 2시간이다.
@@ -982,7 +982,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     # D0
     $U stop 'qr-d0-*.timer'   # 돌던 qr-d0@ 작업이 끝나기를 기다린다
     $B d0 --apply
-    $U start qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer
+    $U start qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer
     # T0 수집기
     $U stop qr-collector-supervisor.service
     $B collector --apply
@@ -990,7 +990,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     ```
   - 유닛 파일을 바꾸면 csh로 `tools/install_systemd_units.sh [--apply]`를 돌린다. `daemon-reload`까지 하고, 유닛을 켜거나 시작하지는 않는다. `--expect-paper`는 §41.
 - 되돌리기:
-  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
+  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
   2. `~csh/.config/systemd/user/qr-*`를 지우고 `daemon-reload`
   3. `loginctl disable-linger csh`
   - Windows 분기 코드는 그대로라서, Windows 작업을 다시 켜면 예전처럼 돈다.
@@ -1074,3 +1074,13 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **해제.** `systemctl --user disable --now qr-paper.service` → `run/paper.expected`와 `run/paper.heartbeat.json` 삭제(표시만 남기면 `heartbeat:paper` 경보가 계속된다, §17과 같다).
 - **통과 전략이 모의매매에 보이지 않을 때.** (a) validator 로그에 `validator.lifecycle_write_failed`가 있으면 판정은 남아 있고 상태만 빠진 것이다: 다음 **판정하는** validator 실행이 대조로 채운다(대기 요청이 없는 실행은 validator.db를 열지 않으므로 채우지 않는다). `Degraded` / `Suspended`였던 전략이면 대조가 고치지 않는다: 사용자가 본다. (b) tick 요약의 `unsupported`에 그 전략이 있으면 모의매매가 아직 재현하지 못하는 것이다(이유가 적혀 있다; 지금은 1h, 봉 열만 읽는 단일 전략만 거래한다: ADR-088 결정 3).
 - **하지 않는 것.** Claude 세션은 키를 만들지 않고, 유닛을 켜지 않고, 실제 정책·ledger.db·validator.db를 열지 않는다.
+
+## 42. 모의매매용 자료 수집: D0 1분봉과 호가 범위 (2026-12-28, task `tradepath2a`, ADR-089)
+- **무엇.** 모의매매가 백테스트와 같은 양(체결가 1분봉, 거래대금)으로 신호·순위·죽은 봉을 계산하도록 D0가 유니버스 v2 구성원의 Binance 선물 1분봉을 받고, T0가 그 구성원의 호가를 받는다. 모의매매가 이 자료를 읽는 것은 `tradepath2b`다. 연구와 validator는 읽지 않는다(catalog에 등록하지 않는다).
+- **종목 파일.** `tools/export_universe_symbols.py --root /home/csh/dev/qr-data [--write]`(csh로; catalog.db를 읽기 전용으로, 유니버스 구성원 표만)가 `run/universe-symbols.json`을 쓴다. 구성원 = 규칙 v2의 열린 구간, 없으면 catalog가 덮는 마지막 달의 구성원. 출력의 `as_of_month`가 그 달이고 `stale: true`면 31일 넘게 묵은 것이다(그래도 쓴다: 고치는 것은 벌크 유니버스 작업이다). **유니버스를 다시 불러온 뒤에는 이 도구를 다시 돌린다.** 반드시 csh로 돌린다(root로 돌리면 `run/`의 파일이 root 소유가 된다). `--now <오프셋 있는 ISO 시각>`은 `stale` 판정의 기준 시각이고, catalog가 없거나 구성원이 없으면 exit 3이다. 파일이 손상되면 D0의 두 작업은 실행이 실패하고 T0는 경고(`collector.universe_file_malformed` / `_unreadable`)만 남기고 순위만으로 돈다. D0는 다음 실행부터, T0는 하루 한 번의 갱신(또는 재시작)에서 새 파일을 읽는다.
+- **D0 작업 둘.** `binance-klines-1m`(매시 01:20, 01~04분에 분당 50까지; 종목마다 커서 뒤의 닫힌 봉)과 `binance-klines-backfill`(10분마다 06:40, 16:40, …; 종목의 첫 봉 앞 150일을 뒤로 채우고, 다 채우면 아무것도 묻지 않는다). 파일이 없으면 둘 다 아무것도 하지 않는다(`d0.klines_no_symbols`). 자료는 `d0/binance.klines_1m/`과 `d0/binance.klines_1m_backfill/`, 커서는 `d0/_state/klines-fwd-<종목>.json`과 `klines-back-<종목>.json`. 두 작업은 타이머로만 돈다(`--loop` 일정에 없다). `1h`·`1d`·`binance-contract-ls`가 도는 동안과 그 분의 D0 장부가 100에 닿은 뒤에는 묻지 않고, 재시도를 다 쓴 실패(5xx·전송 오류)가 3번 잇달으면 그 실행을 끝낸다(`d0.klines_giving_up`; 4xx는 그 종목만 건너뛴다). 분당 몫과 예산표는 `docs/d0.md`와 `docs/measurements/2026-12-28-tradepath2a-endpoints.md`.
+- **켜기(한 번).** §35의 D0 재빌드 순서(타이머 정지 → `$B d0 --apply` → `tools/install_systemd_units.sh --apply`) 뒤에 `$U enable --now qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`. 기존 6개는 `$U start`로 다시 시작한다.
+- **T0.** 유닛의 `BINANCE_TOP_N=100`: 호가는 실시간 상위 100 ∪ 종목 파일, 5분 metrics는 상위 50 그대로(`binance_metrics_top_n`; 두 패스가 겹치는 구간의 호출 수 때문이다). 종목 목록은 시작 때와 하루 한 번 다시 계산한다. 유닛 파일을 바꿨으므로 `tools/install_systemd_units.sh --apply` 뒤 `$U restart qr-collector-supervisor.service`(정지는 `run/STOP`을 거친다; 호가 공백 1~2분).
+- **확인.** `$U list-timers 'qr-d0-*'`에 8개, `d0/logs`의 `d0.run_done`에서 `job`별 `weight`와 `parts`, `d0/_state/weight/<분>.log`의 합이 120 이하, `d0/alerts.log`에 새 줄 없음, `d0/_gaps/d0-binance-klines-1m.jsonl`에 빠진 시간. 소급이 끝났는지는 `klines-back-*.json`의 `done`.
+- **되돌리기.** `$U disable --now qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`; 유닛에서 `BINANCE_TOP_N` 줄을 빼고 재설치·재시작. 받은 파일은 지우지 않는다.
+- **429 / 418.** 기존 규칙 그대로다(§D0: 429는 그 venue의 cooldown, 418은 D0 전체 정지와 `alerts.log`). 한 번이라도 나면 새 타이머 둘을 끄고 원인을 본다.

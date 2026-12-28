@@ -94,7 +94,13 @@ class CycleSkippedError(D0Error):
 
 
 class CallFailedError(D0Error):
-    """A call failed after its bounded retries (or with a non-retryable 4xx)."""
+    """A call failed after its bounded retries (or with a non-retryable 4xx). `transient` is True for the first
+    kind (transport errors, 5xx: the venue or the network is in trouble) and False for an answer that will not
+    change by asking again (a 4xx, a body that is not JSON)."""
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,7 +328,7 @@ class Fetcher:
                     continue
                 failure = f"{endpoint}: transport error after {attempt + 1} tries: {redact(repr(e), secrets)}"
                 if not ep.private:
-                    raise CallFailedError(failure) from e
+                    raise CallFailedError(failure, transient=True) from e
             except httpx.HTTPError as e:  # DecodingError, TooManyRedirects ...: not transient, not a crash either
                 self._count(endpoint, ep.weight)
                 failure = f"{endpoint}: {type(e).__name__}: {redact(str(e), secrets)}"
@@ -346,7 +352,7 @@ class Fetcher:
                 raise CycleSkippedError(reason)
             if outcome.decision is Decision.RETRY:
                 if attempt >= retries:
-                    raise CallFailedError(f"{endpoint}: {outcome.reason} after {attempt + 1} tries")
+                    raise CallFailedError(f"{endpoint}: {outcome.reason} after {attempt + 1} tries", transient=True)
                 self.clock.sleep(backoff_s(attempt, jitter=self.jitter()))
                 attempt += 1
                 continue

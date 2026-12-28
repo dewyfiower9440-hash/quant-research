@@ -1,0 +1,12 @@
+# D0 job binance-klines-backfill (tradepath2a; no Windows task): 150 days of 1m bars before each symbol's first
+# stored bar, a run of at most 540 s every ten minutes until every symbol is filled (then a run asks nothing).
+[Unit]
+Description=quant-research D0 job binance-klines-backfill schedule
+
+[Timer]
+OnCalendar=*-*-* *:06/10:40
+AccuracySec=1s
+Unit=qr-d0@binance-klines-backfill.service
+
+[Install]
+WantedBy=timers.target
