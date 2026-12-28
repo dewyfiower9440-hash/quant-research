@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: tradepath2a
 ---
 
@@ -132,7 +132,7 @@ task: tradepath2a
   작업 두 번의 가중치 장부와 `X-MBX-USED-WEIGHT-1M`, 정시 뒤 자료가 닿는 시각, 소급의 진행 속도, T0의 종목 수·프로세스
   메모리·하루 저장량의 추정, 기존 D0 작업의 공백 없음. 결과를 `docs/measurements/2026-12-28-tradepath2a-deploy.md`에
   적는다(수치는 `result-verifier`로 다시 센다) → 게이트 → 커밋 → push → CI.
-- [ ] 8. 계획 닫기(`status: done`, 마지막 편집; `docs/progress.md`와 Gotchas 먼저) → 게이트 → 커밋 → push → CI → 보고와
+- [x] 8. 계획 닫기(`status: done`, 마지막 편집; `docs/progress.md`와 Gotchas 먼저) → 게이트 → 커밋 → push → CI → 보고와
   `tradepath2b` 제시.
 
 ## 리뷰 반영 (2026-12-28 다시 제시: 1~4단계와 5·6단계의 구현·문서는 작업 트리에 있고 커밋 전이다)
