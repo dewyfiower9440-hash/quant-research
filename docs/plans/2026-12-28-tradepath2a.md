@@ -127,7 +127,7 @@ task: tradepath2a
 - [x] 6. 기록(배포 전): ADR(새 D0 소스의 지위 = 모의매매 전용·미등록, T0 종목 규칙, 가중치 예산), `docs/d0.md`(수집 표,
   예산표, 타이머), `docs/operations.md`(§35의 타이머 목록과 절차, 종목 파일의 갱신 절차), `CLAUDE.md` → 게이트 →
   `docs-drift` → 반영 → 게이트 → 커밋 → push → CI.
-- [ ] 7. 배포와 실측(csh, 다른 측정·게이트와 겹치지 않게): 종목 파일 `--write` → D0 타이머 정지 → `build_runtime_env.sh d0
+- [x] 7. 배포와 실측(csh, 다른 측정·게이트와 겹치지 않게): 종목 파일 `--write` → D0 타이머 정지 → `build_runtime_env.sh d0
   --apply` → `install_systemd_units.sh --apply` → 타이머 시작(새 둘 포함) → T0 supervisor 재시작(공백 기록). 확인: 매시
   작업 두 번의 가중치 장부와 `X-MBX-USED-WEIGHT-1M`, 정시 뒤 자료가 닿는 시각, 소급의 진행 속도, T0의 종목 수·프로세스
   메모리·하루 저장량의 추정, 기존 D0 작업의 공백 없음. 결과를 `docs/measurements/2026-12-28-tradepath2a-deploy.md`에
