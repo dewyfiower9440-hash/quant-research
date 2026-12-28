@@ -1,22 +1,55 @@
-"""What the paper path can reproduce of a validated strategy (tradepath1). Pure.
+"""What the paper path can reproduce of a validated strategy (tradepath1, tradepath2b). Pure.
 
-The paper feed is hourly mid bars built from bookTicker quotes (`paper.feed`): open / high / low / close and what is
-derived from them. A strategy that needs anything else is refused with its reasons: it is not decided, gets no
-orders and is not promoted to Paper. Saying so is the point: before this a combination was compiled as a plain
-spec (its placeholder has no entry, so it gave no weight: promoted to Paper and never traded, without a word), a 1d
-strategy was skipped in silence. Each reason goes away when the paper path learns to do it (plans tradepath2..4)."""
+The paper decisions read D0's traded 1m klines (`paper.klines`, since tradepath2b): 1h / 4h / 1d bars of open /
+high / low / close, volume, quote volume and taker buy quote volume, and what is derived from them. A strategy
+that needs anything else is refused with its reasons: it is not decided, gets no orders and is not promoted to
+Paper. Saying so is the point: before tradepath1 a combination was compiled as a plain spec (its placeholder has
+no entry, so it gave no weight: promoted to Paper and never traded, without a word) and a 1d strategy was skipped
+in silence; before tradepath2b a strategy with a time stop or an ATR stop was traded WITHOUT its stop. Each reason
+goes away when the paper path learns to do it (plans tradepath2c..4)."""
 
 from __future__ import annotations
 
 from quant_research.backtest.market import portfolio_warmup_bars
 from quant_research.strategy.ops import OPS
+from quant_research.strategy.s0 import warmup_bars
 from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
 
 HOUR_NS = 3_600 * 10**9
 DAY_NS = 24 * HOUR_NS
-# the bar columns the feed carries with the backtest's meaning. Its `volume` / `quote_volume` are quote-sample
-# counts and displayed notional, not traded volume, so a spec that reads them is refused too
-FEED_COLUMNS = frozenset({"open", "high", "low", "close", "atr"})
+# the bar columns the kline feed carries with the backtest's meaning (traded values since tradepath2b)
+FEED_COLUMNS = frozenset({"open", "high", "low", "close", "atr", "volume", "quote_volume", "taker_buy_quote_volume"})
+PAPER_TIMEFRAMES = ("1h", "4h", "1d")  # whole hours: the kline reader gives hourly bars
+# `search.campaign` TOP_MS / TIMEFRAMES / WINDOWS: what a cell key can name (a test holds them together)
+TOP_MS = (30, 100)
+CELL_TIMEFRAMES = ("1h", "4h", "1d")
+CELL_WINDOWS = ("w2", "w1")
+
+
+def request_top_m(kind: str | None, fold: str | None) -> int | None:
+    """The universe a passed request was judged on, by the validator's rule (`validator.process.holdout_top_m`,
+    ADR-081 addendum 1; kept here so the paper process does not import the validator's judging code, and held to
+    it by a test): a precheck request on all members (None), a cell request on its cell's top-M, read from the
+    fold `<run id>:<cell key>:<pull>` (top 100 = all members = None). Raises ValueError for a request that names
+    no universe: the strategy is then refused, never traded on a guessed one. Never looser than the validator's
+    reading (`search.campaign.Cell.parse`: the timeframe and the window must be a cell's); stricter only in the
+    number's spelling (digits alone)."""
+    if kind == "precheck":
+        return None
+    if kind != "cell":
+        raise ValueError(f"request kind {kind!r} names no universe")
+    run_id, _, rest = (fold or "").partition(":")
+    key, _, pull = rest.rpartition(":")
+    parts = key.split("|")
+    space = parts[0].split("@")
+    if not run_id or not pull.isdigit() or len(parts) != 3 or len(space) != 2:
+        raise ValueError(f"fold {fold!r} is not <run id>:<cell key>:<pull>")
+    if space[1] not in CELL_TIMEFRAMES or parts[2] not in CELL_WINDOWS:
+        raise ValueError(f"fold {fold!r}: {key!r} is no cell (timeframe {CELL_TIMEFRAMES}, window {CELL_WINDOWS})")
+    top = parts[1].removeprefix("top")
+    if not top.isdigit() or int(top) not in TOP_MS:
+        raise ValueError(f"fold {fold!r}: {parts[1]!r} is no cell's top-M {TOP_MS}")
+    return None if int(top) == max(TOP_MS) else int(top)
 
 
 def data_columns(spec: StrategySpec) -> frozenset[str]:
@@ -28,22 +61,32 @@ def data_columns(spec: StrategySpec) -> frozenset[str]:
     )
 
 
-def unsupported_reasons(spec: StrategySpec, *, lookback_days: int) -> tuple[str, ...]:
+def unsupported_reasons(
+    spec: StrategySpec, *, lookback_days: int, universe_problem: str | None = None
+) -> tuple[str, ...]:
     """Every reason the paper path cannot reproduce `spec`; empty when it can. `lookback_days` is the feed's
-    history (`PaperConfig.lookback_days`)."""
+    history (`PaperConfig.lookback_days`); `universe_problem` says why the universe the strategy was judged on is
+    not known (`request_top_m`)."""
     reasons: list[str] = []
+    if universe_problem is not None:
+        reasons.append(f"universe: {universe_problem}")
     if spec.components:
         reasons.append(
             "combination: the paper path runs one signal; the placeholder has no entry, so it would hold nothing"
         )
-    if TIMEFRAME_NS[spec.timeframe] != HOUR_NS:
-        reasons.append(f"timeframe {spec.timeframe}: the paper feed decides hourly")
+    if spec.timeframe not in PAPER_TIMEFRAMES:
+        reasons.append(f"timeframe {spec.timeframe}: the paper feed gives bars of {', '.join(PAPER_TIMEFRAMES)}")
     if missing := sorted(data_columns(spec) - FEED_COLUMNS):
         reasons.append(f"columns the paper feed does not carry: {', '.join(missing)}")
     if spec.execution.rebalance_bars != 1:
         reasons.append(f"rebalance_bars {spec.execution.rebalance_bars}: paper orders at every tick")
     if spec.execution.min_trade_weight != 0.0:
         reasons.append(f"min_trade_weight {spec.execution.min_trade_weight}: paper has no no-trade band")
+    # tradepath2b: a stop was never looked at, so such a strategy traded without it (F-035); implemented by 2c
+    if spec.exit.time_stop_bars is not None:
+        reasons.append(f"time_stop_bars {spec.exit.time_stop_bars}: paper has no time stop")
+    if spec.exit.stop_loss_atr is not None:
+        reasons.append(f"stop_loss_atr {spec.exit.stop_loss_atr}: paper has no ATR stop")
     window = spec.sizing.vol_window
     warm_up = portfolio_warmup_bars(window) if spec.sizing.method == "portfolio_vol_target" else window
     # the tick's panel holds (lookback_days - 1) days of decisions plus one (`paper.run.tick`). Measured on a 4-day
@@ -55,5 +98,12 @@ def unsupported_reasons(spec: StrategySpec, *, lookback_days: int) -> tuple[str,
         reasons.append(
             f"vol_window {window}: its warm-up ({warm_up} bars) does not fit the {lookback_days - 1} days of "
             "decisions the feed gives, no weight would ever be given"
+        )
+    # tradepath2b: the signal's own windows (nested ones add up) were not looked at; a signal still warming up at
+    # the newest decision gives no view there, and the strategy would hold nothing without a word
+    need = warmup_bars(spec)
+    if need > warm_up and need * TIMEFRAME_NS[spec.timeframe] >= (lookback_days - 1) * DAY_NS:
+        reasons.append(
+            f"signal windows: they need {need} bars, more than the {lookback_days - 1} days of decisions the feed gives"
         )
     return tuple(reasons)

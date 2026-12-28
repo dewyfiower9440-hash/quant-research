@@ -8,6 +8,10 @@ after the order (`quotes_after`). Only compacted lake files are read: raw segmen
 compactable one minute after their hour ends (compaction runs every 10 min), so the lake lags real time
 by roughly 61-71 minutes. The paper tick therefore waits for `coverage_ns()` instead of the wall clock.
 
+Since tradepath2b (ADR-090) the tick DECIDES on D0's traded 1m klines instead (`klines`, `panel_from_klines`,
+`members`): the quote bars above serve the fills and the daily health check only, and `panel_from_bars` /
+`panel_from_quotes` are not called by the tick.
+
 Memory (analysis A-1): a 45-day window of 1 s samples is tens of millions of rows. `LakeFeed` never
 concatenates raw quotes over the decision window: it reduces each immutable lake file to partial minute bars
 on its own (one file in memory at a time), caches the result per (file, size, symbols) for the life of the
@@ -25,8 +29,10 @@ import polars as pl
 
 from quant_research.backtest.panel import MINUTE_NS, Panel, PanelConfig, assemble, decision_grid, settlements
 from quant_research.capture.compress import hour_end_ns
+from quant_research.catalog.universe_load import PIT_RULE_V2
 from quant_research.data.lake import load_bulk, read_lake_file, read_lake_rows, segment_stem
 from quant_research.paper.engine import Quote
+from quant_research.paper.klines import KlineReport, KlineStore
 
 BOOK_TICKER = "binance.um.book_ticker_1s"
 KLINES_BULK = "binance.um.bulk.klines_1m"  # traded quote volume: the backtest's liquidity basis (A9)
@@ -140,6 +146,31 @@ def panel_from_bars(
     return Panel(frame, settlements(None, None), [("paper-feed", bars.height)], config)
 
 
+def newest_bar(now_ns: int, config: PanelConfig) -> int:
+    """Start of the newest bar whose decision (bar end + the decision delay) is not after `now_ns`."""
+    tf = config.timeframe_ns
+    return (now_ns - config.decision_delay_ns) // tf * tf - tf
+
+
+def panel_from_klines(
+    hours: pl.DataFrame,
+    symbols: list[str],
+    config: PanelConfig,
+    *,
+    first_bar_ns: int,
+    last_bar_ns: int,
+    members: pl.DataFrame | None = None,
+) -> Panel:
+    """The backtest's panel (`assemble`, stale bars marked, the universe rule's member spans) from D0's traded
+    klines (tradepath2b). `hours` are whole-hour bars (`paper.klines`): the 1h / 4h / 1d feature bars built from
+    them are the ones built from the minutes. The execution columns (`exec_*`, `complete`) are NOT the backtest's
+    here (they need the minutes after the decision, which do not exist yet for the newest one): the paper path
+    reads targets only, which do not depend on them."""
+    decisions = decision_grid(first_bar_ns, last_bar_ns, config)
+    frame = assemble(decisions, symbols, hours, config, members=members, mark_stale=True)
+    return Panel(frame, settlements(None, None), [("paper-klines", hours.height)], config, universe=PIT_RULE_V2)
+
+
 def panel_from_quotes(
     quotes: pl.DataFrame, symbols: list[str], config: PanelConfig, *, first_decision_ns: int, last_decision_ns: int
 ) -> Panel:
@@ -179,16 +210,27 @@ def bar_mid(bars: pl.DataFrame, symbol: str, at_ns: int) -> float | None:
 
 
 class MarketFeed(Protocol):
-    def bars(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame: ...
+    def bars(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        """1m bars of the quote mid (the daily health check's closes; decisions read `klines`)."""
+        ...
+
+    def klines(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        """Hourly bars of the TRADED 1m klines D0 collects (`paper.klines.HOUR_SCHEMA`), received by the
+        window's end: what the paper decisions read (tradepath2b)."""
+        ...
+
+    def kline_report(self) -> KlineReport:
+        """What the last `klines` call left out: files it could not read, rows it dropped, minutes held twice."""
+        ...
+
+    def members(self) -> pl.DataFrame | None:
+        """The member spans of universe v2 (symbol, from_ns, to_ns); None when there is no catalog."""
+        ...
 
     def quotes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame: ...
 
     def covers(self, window: FeedWindow) -> bool:
         """True when every quote of the window is readable (nothing of it is still waiting for compaction)."""
-        ...
-
-    def liquidity(self, symbols: list[str], now_ns: int) -> dict[str, float]:
-        """Traded quote volume per symbol (mean per day of the last complete month available)."""
         ...
 
 
@@ -202,6 +244,38 @@ class LakeFeed:
     max_file_rows: int = 0
     _coverage: tuple[tuple[str, int], int | None] | None = None
     _liquidity: dict[str, dict[str, float]] = field(default_factory=lambda: {})
+    _klines: KlineStore | None = None
+
+    def kline_store(self) -> KlineStore:
+        if self._klines is None:
+            self._klines = KlineStore(self.data_root / "d0")
+        return self._klines
+
+    def klines(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        return self.kline_store().hours(symbols, window.first_ns, window.last_ns, now_ns=window.last_ns)
+
+    def kline_report(self) -> KlineReport:
+        return self.kline_store().report()
+
+    def members(self) -> pl.DataFrame | None:
+        """Universe v2's member spans from the catalog (read-only), as `backtest.panel.membership_spans` reads
+        them. None without a catalog: then the caller's symbols are all members."""
+        path = self.data_root / "meta" / "catalog.db"
+        if not path.exists():
+            return None
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "select i.venue_symbol, m.from_ns, m.to_ns from universe_membership m join instrument i "
+                "using (instrument_id) where m.rule_version = ? and i.venue = 'binance'",
+                (PIT_RULE_V2,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return pl.DataFrame(
+            {"symbol": [r[0] for r in rows], "from_ns": [r[1] for r in rows], "to_ns": [r[2] for r in rows]},
+            schema={"symbol": pl.String, "from_ns": pl.Int64, "to_ns": pl.Int64},
+        )
 
     def _file_bars(self, path: Path, symbols: tuple[str, ...]) -> pl.DataFrame:
         key = (str(path), path.stat().st_size, symbols)
@@ -238,8 +312,8 @@ class LakeFeed:
     def liquidity(self, symbols: list[str], now_ns: int) -> dict[str, float]:
         """Mean daily TRADED quote volume per symbol over the last complete calendar month in the bulk klines
         (the backtest ranks `pit_top_liquidity` by traded quote volume; the bookTicker bars only count samples,
-        A9). The feed does not read D0's live 1m klines yet (collected since tradepath2a, read from
-        tradepath2b), so the basis lags by up to a month; symbols without data are absent (they cannot be selected)."""
+        A9). Not read by the tick since tradepath2b (it ranks on D0's klines, `klines`) and
+        by nothing else; removing it is proposed for tradepath2c. Symbols without data are absent."""
         now = datetime.fromtimestamp(now_ns / 1e9, UTC)
         year, month = now.year, now.month
         out: dict[str, float] = {}

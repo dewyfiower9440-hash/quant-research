@@ -251,6 +251,9 @@ class Fetcher:
     weight_used: int = 0  # Binance weight of the calls this run actually sent
     calls: dict[str, int] = field(default_factory=dict[str, int])
     stopped: str | None = None  # set on 418 before the stop file is written
+    # `X-MBX-USED-WEIGHT-1M` as Binance reported it in this run: the last value and the largest (None: no header)
+    ip_used_last: int | None = None
+    ip_used_max: int | None = None
     _ip_used: dict[int, int] = field(default_factory=dict[int, int], repr=False)  # last header value per minute
 
     def _minute(self) -> int:
@@ -345,6 +348,8 @@ class Fetcher:
             used = used_weight_1m(rheaders)
             if used is not None and ep.venue == "binance":
                 self._ip_used[self._minute()] = used
+                self.ip_used_last = used
+                self.ip_used_max = used if self.ip_used_max is None else max(self.ip_used_max, used)
             if outcome.decision is Decision.COOLDOWN:
                 reason = outcome.reason + _upbit_error_name(r) if ep.private else outcome.reason
                 self.guard.set_cooldown(ep.cooldown_key, outcome.wait_s, reason)

@@ -24,6 +24,7 @@ from quant_research.paper.feed import (
     panel_from_quotes,
     quotes_after,
 )
+from quant_research.paper.klines import HOUR_SCHEMA, KlineReport
 from quant_research.paper.ledger import OrderIntent, PaperLedger
 from quant_research.paper.run import (
     FILL_PAD_NS,
@@ -174,6 +175,40 @@ class _FrameFeed:
 
     def bars(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
         return mid_minute_bars(self._window(symbols, window))
+
+    def klines(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        """Hourly bars in the kline reader's shape (tradepath2b), cut from the fixture's mid bars: the closed
+        minutes, each with its symbol's traded quote volume (`liq`, per minute); a symbol without one has no
+        klines at all. `available_ns` = the bar's last minute + 2 min, as the reader models it."""
+        last = window.last_ns if self.visible_until is None else min(window.last_ns, self.visible_until)
+        minutes = mid_minute_bars(self._window(symbols, window)).filter(pl.col("event_ns") + M <= last)
+        traded = pl.DataFrame(
+            {"symbol": list(self.liq), "_qv": [float(v) for v in self.liq.values()]},
+            schema={"symbol": pl.String, "_qv": pl.Float64},
+        )
+        minutes = minutes.join(traded, on="symbol", how="inner").sort(["symbol", "event_ns"])
+        return (
+            minutes.group_by("symbol", (pl.col("event_ns") // H * H).alias("hour"), maintain_order=True)
+            .agg(
+                pl.col("open").first(),
+                pl.col("high").max(),
+                pl.col("low").min(),
+                pl.col("close").last(),
+                pl.col("volume").sum(),
+                pl.col("_qv").sum().alias("quote_volume"),
+                (pl.col("_qv").sum() / 2).alias("taker_buy_quote_volume"),
+                pl.len().cast(pl.Int64).alias("minutes"),
+                (pl.col("event_ns").max() + 2 * M).alias("available_ns"),
+            )
+            .rename({"hour": "event_ns"})
+            .select(list(HOUR_SCHEMA))
+        )
+
+    def kline_report(self) -> KlineReport:
+        return KlineReport()
+
+    def members(self) -> pl.DataFrame | None:
+        return None  # no catalog: every symbol the tick is given is a member
 
     def quotes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
         self.quote_windows.append(window)
@@ -632,7 +667,8 @@ def test_symbols_without_traded_volume_are_never_selected_and_no_data_means_no_d
     settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
     blind = _FrameFeed(q, visible_until=NOW, liq={})
     out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[strat], feed=blind)
-    assert out["submitted"] == 0 and out.get("no_liquidity") == [strat.spec_hash] and ledger.open_orders() == []
+    # tradepath2b: the traded volume is the klines' own column; members without any kline are named, nothing decided
+    assert out["submitted"] == 0 and out.get("no_data") == SYMBOLS and ledger.open_orders() == []
     ledger.close()
 
 
@@ -694,13 +730,15 @@ def test_a_combination_is_refused_by_name_instead_of_being_promoted_and_never_tr
 
 
 def test_a_daily_strategy_is_reported_as_unsupported_not_skipped_in_silence(tmp_path: Path) -> None:
+    """tradepath2b: a 1d strategy is decided from D0's klines when its windows fit the feed. On this 4-day feed
+    they do not, and that is still said by name (the reason changed from the timeframe to the window)."""
     settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
     daily = Strategy(
         "h-1d", StrategySpec.model_validate({**strat.spec.model_dump(mode="json"), "timeframe": "1d"}), "Validated"
     )
     feed = _FrameFeed(q, visible_until=NOW)
     out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[daily], feed=feed)
-    assert cast(dict[str, list[str]], out["unsupported"])["h-1d"][0].startswith("timeframe 1d")
+    assert cast(dict[str, list[str]], out["unsupported"])["h-1d"][0].startswith("vol_window 48")
     assert out["submitted"] == 0
     ledger.close()
 

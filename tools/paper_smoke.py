@@ -5,9 +5,10 @@
 Runs `paper.run.tick` once per hour over the newest `--hours` hours the lake covers, with the v1 trend template
 (equal weights, top-5 by liquidity: a stand-in, not a candidate), an EPHEMERAL HMAC policy key (never the real one)
 and a fresh ledger under qr-data/paper/smoke-<UTC time>. It checks what a live paper run depends on: orders are
-planned and settled from lake quotes, positions reconcile with fills, the ledger's hash chain verifies, and the
-scheduled-task side (heartbeat, STOP file) is left to tools/register_paper_task.ps1 (user-run). Nothing is written
-to qr-data/run, so the monitor does not start expecting a paper heartbeat."""
+planned and settled from lake quotes, positions reconcile with fills, the ledger's hash chain verifies. Since
+tradepath2b the decisions read D0's traded klines (`<data root>/d0/binance.klines_1m*`): hours D0 has no bar for
+decide nothing. The scheduled-task side (heartbeat, STOP file) is left to tools/register_paper_task.ps1
+(user-run). Nothing is written to qr-data/run, so the monitor does not start expecting a paper heartbeat."""
 
 from __future__ import annotations
 

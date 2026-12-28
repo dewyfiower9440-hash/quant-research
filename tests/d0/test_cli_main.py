@@ -91,6 +91,8 @@ def test_once_runs_the_job_writes_a_part_and_logs_the_run(
     assert done[0]["job"] == "1m"
     assert done[0]["parts"] == {"binance.premium_index": 1}
     assert done[0]["weight"] == 11
+    # tradepath2b: the IP's own counter as the venue reported it (the last and the largest value of the run)
+    assert (done[0]["ip_used_1m"], done[0]["ip_used_1m_max"]) == (100, 100)
     assert not (tmp_path / "_state" / "locks" / "1m.lock").exists()
 
 

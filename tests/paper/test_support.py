@@ -5,7 +5,14 @@ from __future__ import annotations
 
 import pytest
 
-from quant_research.paper.support import FEED_COLUMNS, unsupported_reasons
+from quant_research.paper.support import (
+    CELL_TIMEFRAMES,
+    CELL_WINDOWS,
+    FEED_COLUMNS,
+    TOP_MS,
+    request_top_m,
+    unsupported_reasons,
+)
 from quant_research.strategy.spec import Combiner, StrategySpec, combination
 from quant_research.strategy.templates import templates
 
@@ -31,14 +38,95 @@ def test_a_combination_is_refused_because_paper_cannot_run_its_ingredients() -> 
     assert any(r.startswith("combination") for r in reasons)
 
 
-@pytest.mark.parametrize("timeframe", ["4h", "1d"])
-def test_a_timeframe_other_than_one_hour_is_refused(timeframe: str) -> None:
+@pytest.mark.parametrize("timeframe", ["5m", "15m"])
+def test_a_timeframe_the_hourly_kline_bars_cannot_give_is_refused(timeframe: str) -> None:
+    """tradepath2b: 4h and 1d are built from D0's klines now; anything under an hour still is not."""
     reasons = unsupported_reasons(_hourly(timeframe=timeframe), lookback_days=45)
     assert any(r.startswith(f"timeframe {timeframe}") for r in reasons)
 
 
+@pytest.mark.parametrize("timeframe", ["4h", "1d"])
+def test_four_hour_and_daily_strategies_are_supported_when_their_windows_fit(timeframe: str) -> None:
+    spec = _hourly(timeframe=timeframe, sizing__vol_window=60)  # a v5 daily volatility window
+    assert unsupported_reasons(spec, lookback_days=140) == ()
+
+
+@pytest.mark.parametrize("op", ["volume", "quote_volume", "taker_buy_quote_volume"])
+def test_the_traded_volume_columns_are_supported_since_the_feed_reads_klines(op: str) -> None:
+    assert op in FEED_COLUMNS
+    assert unsupported_reasons(_hourly(signal={"op": op}), lookback_days=45) == ()
+
+
+def test_a_time_stop_and_an_atr_stop_are_refused_instead_of_being_dropped() -> None:
+    """F-035: the check never looked at `exit`, so a strategy with a stop was traded without it."""
+    timed = unsupported_reasons(_hourly(exit={"time_stop_bars": 24}), lookback_days=45)
+    assert len(timed) == 1 and timed[0].startswith("time_stop_bars 24")
+    stopped = unsupported_reasons(_hourly(exit={"stop_loss_atr": 2.5}), lookback_days=45)
+    assert len(stopped) == 1 and stopped[0].startswith("stop_loss_atr 2.5")
+
+
+def test_a_signal_window_longer_than_the_feed_is_refused_and_one_that_fits_is_not() -> None:
+    from quant_research.strategy.s0 import warmup_bars
+
+    def spec(window: int) -> StrategySpec:
+        signal = {"op": "zscore", "window": window, "args": [{"op": "close"}]}
+        return _hourly(signal=signal, sizing__vol_window=24)
+
+    long = spec(44 * 24)
+    assert warmup_bars(long) == 44 * 24
+    reasons = unsupported_reasons(long, lookback_days=45)
+    assert len(reasons) == 1 and reasons[0].startswith("signal windows")
+    assert unsupported_reasons(spec(44 * 24 - 1), lookback_days=45) == ()
+
+
+def test_an_unknown_judging_universe_is_a_reason() -> None:
+    reasons = unsupported_reasons(_hourly(), lookback_days=45, universe_problem="no request")
+    assert reasons == ("universe: no request",)
+
+
 @pytest.mark.parametrize(
-    "op", ["funding_rate", "premium_close", "stable_usd", "mark_close", "oi_value", "spot_close", "quote_volume"]
+    ("kind", "fold"),
+    [
+        ("precheck", None),
+        ("precheck", "anything"),
+        ("cell", "c3:momentum@1d|top30|w1:4"),
+        ("cell", "c3:momentum@1d|top100|w2:0"),
+        ("cell", "run:with:colons:xs_momentum@4h|top30|w2:12"),
+        ("cell", "c3:momentum@1d|top50|w1:4"),
+        ("cell", "c3:momentum@1d|top30|w1"),
+        ("cell", "c3"),
+        ("cell", None),
+        (None, "c3:momentum@1d|top30|w1:4"),
+        ("cell", "c3:m@1d|top30|w9:4"),  # the review's cases: no cell's window, timeframe, or family@timeframe
+        ("cell", "c3:m@1d|top30|:4"),
+        ("cell", "c3:m@7m|top30|w1:4"),
+        ("cell", "c3:m@1d|top100|:0"),
+        ("cell", "c3:m@1d@x|top30|w1:4"),
+        ("cell", "c3:m|top30|w1:4"),
+        ("cell", "c3:m@1d|top0|w1:4"),
+    ],
+)
+def test_the_judging_universe_is_read_exactly_as_the_validator_reads_it(kind: str | None, fold: str | None) -> None:
+    from quant_research.search.campaign import TIMEFRAMES, WINDOWS
+    from quant_research.search.campaign import TOP_MS as CAMPAIGN_TOP_MS
+    from quant_research.validator.process import REQUEST_KINDS, Request, holdout_top_m
+    from quant_research.validator.store import ValidatorError
+
+    assert (TOP_MS, CELL_TIMEFRAMES, CELL_WINDOWS) == (CAMPAIGN_TOP_MS, TIMEFRAMES, WINDOWS)
+    req = Request(1, 1, "h", "k", 0.0, "r", False, next((k for k in REQUEST_KINDS if k == kind), None), fold)
+    try:
+        expected: int | str | None = holdout_top_m(req)
+    except ValidatorError:
+        expected = "refused"
+    try:
+        got: int | str | None = request_top_m(kind, fold)
+    except ValueError:
+        got = "refused"
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    "op", ["funding_rate", "premium_close", "stable_usd", "mark_close", "oi_value", "spot_close", "taker_ls"]
 )
 def test_a_column_the_feed_does_not_carry_is_refused_by_name(op: str) -> None:
     assert op not in FEED_COLUMNS
@@ -78,6 +166,22 @@ def test_the_portfolio_sizing_needs_its_correlation_warm_up_inside_the_feed_too(
 
 
 def test_every_reason_of_a_strategy_is_reported_not_only_the_first() -> None:
-    spec = _hourly(timeframe="1d", signal={"op": "funding_rate"}, execution__rebalance_bars=7)
+    spec = _hourly(
+        timeframe="15m", signal={"op": "funding_rate"}, execution__rebalance_bars=7, exit={"time_stop_bars": 5}
+    )
     reasons = unsupported_reasons(spec, lookback_days=45)
-    assert [r.split(" ")[0].rstrip(":") for r in reasons] == ["timeframe", "columns", "rebalance_bars", "vol_window"]
+    assert [r.split(" ")[0].rstrip(":") for r in reasons] == [
+        "timeframe",
+        "columns",
+        "rebalance_bars",
+        "time_stop_bars",
+    ]
+    daily = unsupported_reasons(_hourly(timeframe="1d"), lookback_days=45)  # 96 daily bars do not fit 44 days
+    assert len(daily) == 1 and daily[0].startswith("vol_window")
+
+
+@pytest.mark.parametrize("fold", ["c3:m@1d|top 30|w1:4", "c3:m@1d|top+30|w1:4", "c3:m@1d|top3_0|w1:4"])
+def test_a_number_the_validator_would_read_loosely_is_refused_by_paper(fold: str) -> None:
+    """`int()` reads these as 30; paper takes digits alone: stricter, never looser."""
+    with pytest.raises(ValueError, match="top-M"):
+        request_top_m("cell", fold)
