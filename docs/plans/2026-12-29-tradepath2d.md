@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: tradepath2d
 ---
 
@@ -113,9 +113,9 @@ ledger.db / validator.db / research.db 열기; 연구 경로(`backtest/**`, `val
   `tools/paper_smoke.py` 맞춤(`uv run pyright tools/paper_smoke.py`).
 - [x] 6. 기록: ADR-092(규칙, 위 남는 차이 1~4), `docs/operations.md` §45와 §44의 한 줄, `CLAUDE.md` 항목,
   `docs/progress.md`, 필요하면 `docs/failures.md`.
-- [ ] 7. 게이트 → `code-reviewer` → `docs-drift` → 반영(`task:tradepath2d` 줄 뒤) → 게이트 → 재리뷰(고친 부분) → 커밋 →
+- [x] 7. 게이트 → `code-reviewer` → `docs-drift` → 반영(`task:tradepath2d` 줄 뒤) → 게이트 → 재리뷰(고친 부분) → 커밋 →
   push → CI.
-- [ ] 8. 계획 닫기(`status: done`, 마지막 편집) → 게이트 → 커밋 → push → CI → 보고와 `tradepath3` 제시.
+- [x] 8. 계획 닫기(`status: done`, 마지막 편집) → 게이트 → 커밋 → push → CI → 보고와 `tradepath3` 제시.
 
 ## 멈춤 조건
 - 1단계에서 조사가 코드와 어긋난다. 표 추가로 끝나지 않는 장부 변경이 필요하다.

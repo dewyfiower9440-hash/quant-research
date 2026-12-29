@@ -444,13 +444,17 @@ def test_a_held_symbol_whose_stop_could_not_be_evaluated_is_named(strat: Strateg
 
 
 @pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("run", [4, 1])
 @pytest.mark.parametrize(("time_stop", "atr_k", "every"), [(3, None, 1), (2, None, 4), (None, 1.5, 1), (4, 2.0, 2)])
 def test_stop_step_and_stop_weights_follow_the_event_engine_decision_by_decision(
-    strat: Strategy, seed: int, time_stop: int | None, atr_k: float | None, every: int
+    strat: Strategy, seed: int, run: int, time_stop: int | None, atr_k: float | None, every: int
 ) -> None:
     """The composition itself (not only the pure rules) against `run_event`: one symbol walked decision by
     decision through `stop_step` / `stop_weights` with fills at the decision price. The engine closes an ATR stop
-    inside the interval and paper at the next decision, so stops, entries and held intervals are the same."""
+    inside the interval and paper at the next decision, so stops, entries and held intervals are the same.
+    `run` is how many decisions a desire lasts: 4 lets positions get old enough for the time stop, 1 (a new draw
+    at every decision) meets side -> other -> side at consecutive decisions and a desire that leaves the side
+    between rebalance bars (with 4 alone a swapped ATR / unblock order went unnoticed: re-review)."""
     from quant_research.backtest.engines import rebalance_schedule, run_event
     from quant_research.backtest.market import Targets
 
@@ -464,7 +468,7 @@ def test_stop_step_and_stop_weights_follow_the_event_engine_decision_by_decision
     atr = np.full((n, 1), 2.0)
     atr[rng.random((n, 1)) < 0.1] = NAN
     desire = (
-        np.repeat(rng.choice([-1, 0, 1], size=n // 4 + 1, p=[0.35, 0.2, 0.45]), 4)[:n].astype(np.int8).reshape(n, 1)
+        np.repeat(rng.choice([-1, 0, 1], size=n // run + 1, p=[0.35, 0.2, 0.45]), run)[:n].astype(np.int8).reshape(n, 1)
     )
     m = _market(price, low, high, atr)
     res = run_event(
