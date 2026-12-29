@@ -360,7 +360,7 @@ def test_the_backfill_walks_back_from_the_first_bar_to_its_floor_without_holes_o
     root, clock, server, f = setup(tmp_path, at(3, 1, 20, day=5), ["BTCUSDT", "ETHUSDT"])
     forward(root, f)
     first = at(2, 1, 0, day=5) // 10**6
-    clock.t = at(3, 6, 40, day=5)
+    clock.t = at(3, 16, 40, day=5)  # hh:06 is a minute of the mark klines since tradepath3a: nothing is asked there
     n_before = len(server.kline_calls)
     assert backfill(root, f) == 6  # 1,440 bars in pages of 499: three calls per symbol
     assert {lim for *_, lim, _ in server.kline_calls[n_before:]} == {499}
@@ -372,8 +372,8 @@ def test_the_backfill_walks_back_from_the_first_bar_to_its_floor_without_holes_o
         "empty": 0,
         "done": True,
     }
-    assert f.guard.minute_weight(at(3, 6, 0, day=5) // MIN_NS) <= budget.kline_share("backfill", 6)
-    clock.t = at(3, 16, 40, day=5)
+    assert f.guard.minute_weight(at(3, 16, 0, day=5) // MIN_NS) <= budget.kline_share("backfill", 16)
+    clock.t = at(3, 26, 40, day=5)
     assert backfill(root, f) == 0  # filled: nothing is asked again
 
 

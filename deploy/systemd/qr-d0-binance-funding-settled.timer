@@ -1,0 +1,13 @@
+# D0 job binance-funding-settled (tradepath3a; no Windows task): the funding settlements of the universe's
+# symbols after each symbol's cursor, fetched in the minutes hh:11..hh:13 (docs/d0.md).
+[Unit]
+Description=quant-research D0 job binance-funding-settled schedule
+
+[Timer]
+OnCalendar=*-*-* *:11:20
+AccuracySec=1s
+Persistent=true
+Unit=qr-d0@binance-funding-settled.service
+
+[Install]
+WantedBy=timers.target

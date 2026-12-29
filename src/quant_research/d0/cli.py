@@ -67,6 +67,8 @@ JOB_PERIOD_S: dict[JobName, int] = {
     "ext": 3_600,
     "binance-contract-ls": 3_600,
     "binance-klines-1m": 3_600,  # the backfill has no slot: a run of it that did not happen is not a gap
+    "binance-mark-klines-1m": 3_600,  # tradepath3a
+    "binance-funding-settled": 3_600,  # tradepath3a
 }
 LAST_RUN = "last-run-{job}"  # state: the start of the job's last attempt (run, failure or lock skip)
 
@@ -163,7 +165,8 @@ def due_jobs(t_s: int) -> list[JobName]:
     1d at 00:17:15, ext at hh:22:15 (data expansion 2: bithumb-wallet, upbit-wallet, deribit-rv and the Coinalyze
     series by their own rhythm, jobs.ext_due), binance-contract-ls at hh:37:15. Matches the scheduled tasks
     (tools/register_d0_task.ps1). The kline jobs of tradepath2a (binance-klines-1m at hh:01:20,
-    binance-klines-backfill at hh:06:40 every 10 minutes) are NOT here: they run by their systemd timers only,
+    binance-klines-backfill at hh:06:40 every 10 minutes) and of tradepath3a (binance-mark-klines-1m at hh:05:20,
+    binance-funding-settled at hh:11:20) are NOT here: they run by their systemd timers only,
     because the loop runs its jobs one after another and a backfill of up to 540 s would keep 1m from running."""
     tm = time.gmtime(t_s)
     due: list[JobName] = []

@@ -109,6 +109,17 @@ ENDPOINTS: dict[str, Endpoint] = {
     # limit of at most 99, `klines_page` with 499 (the most bars per weight).
     "klines_recent": Endpoint("binance", "/fapi/v1/klines", 1, "ip", FAPI_DOC + "#klinecandlestick-data"),
     "klines_page": Endpoint("binance", "/fapi/v1/klines", 2, "ip", FAPI_DOC + "#klinecandlestick-data"),
+    # tradepath3a, job binance-mark-klines-1m: the same weights by `limit` (docs; one live answer of 2026-12-29
+    # had the traded klines' 12 slots with the volume slots "0"), called with at most 99 / with 499.
+    "mark_klines_recent": Endpoint(
+        "binance", "/fapi/v1/markPriceKlines", 1, "ip", FAPI_DOC + "#mark-price-klinecandlestick-data"
+    ),
+    "mark_klines_page": Endpoint(
+        "binance", "/fapi/v1/markPriceKlines", 2, "ip", FAPI_DOC + "#mark-price-klinecandlestick-data"
+    ),
+    # tradepath3a, job binance-funding-settled: no request weight (its answers carry no used-weight header);
+    # an IP limit of 500 / 5 min shared with fundingInfo for limit <= 200 (docs). Reserved as 1 (ledger rule).
+    "funding_rate": Endpoint("binance", "/fapi/v1/fundingRate", 0, "ip", FAPI_DOC + "#get-funding-rate-history"),
     # Data expansion 1, job bithumb-wallet: public deposit / withdrawal status of every asset and network
     "bithumb_assets_status": Endpoint(
         "bithumb",
@@ -169,20 +180,30 @@ def check_plan(calls_per_minute: Mapping[str, int], *, cap: int = D0_WEIGHT_CAP_
 # A reservation over the cap ends the asking job's cycle (it never waits), so a job that filled a minute would
 # make the others skip theirs. The kline jobs therefore spend only their own share of a minute and wait for the
 # next one (docs/measurements/2026-12-28-tradepath2a-endpoints.md holds the table).
-KlineKind = Literal["forward", "backfill"]
+KlineKind = Literal["forward", "backfill", "mark", "funding"]
 KLINE_SHARE = 50
 KLINE_FORWARD_MINUTES = frozenset({1, 2, 3, 4})  # the hourly job starts at hh:01:20
 KLINE_QUIET_MINUTES = frozenset({7, 8})  # 1h at hh:07:15: 11 + 97 leave nothing
 KLINE_REDUCED_MINUTES = frozenset({37, 38})  # binance-contract-ls at hh:37:15: 11 + 61 + 40 = 112
 KLINE_REDUCED_SHARE = 40
+# tradepath3a: the mark klines (hourly at hh:05:20) and the funding settlements (hourly at hh:11:20) have
+# minutes of their own, in which the backfill asks nothing
+KLINE_MARK_MINUTES = frozenset({5, 6, 9, 10})
+KLINE_FUNDING_MINUTES = frozenset({11, 12, 13})
 
 
 def kline_share(kind: KlineKind, minute_of_hour: int) -> int:
     """The Binance weight a kline job may reserve in this minute of the hour (UTC; the schedule's minutes are the
-    same in every whole-hour zone). The two jobs never share a minute."""
-    if minute_of_hour in KLINE_FORWARD_MINUTES:
-        return KLINE_SHARE if kind == "forward" else 0
-    if kind == "forward" or minute_of_hour in KLINE_QUIET_MINUTES:
+    same in every whole-hour zone). No two of the jobs share a minute."""
+    owners: tuple[tuple[KlineKind, frozenset[int]], ...] = (
+        ("forward", KLINE_FORWARD_MINUTES),
+        ("mark", KLINE_MARK_MINUTES),
+        ("funding", KLINE_FUNDING_MINUTES),
+    )
+    for owner, minutes in owners:
+        if minute_of_hour in minutes:
+            return KLINE_SHARE if kind == owner else 0
+    if kind != "backfill" or minute_of_hour in KLINE_QUIET_MINUTES:
         return 0
     return KLINE_REDUCED_SHARE if minute_of_hour in KLINE_REDUCED_MINUTES else KLINE_SHARE
 

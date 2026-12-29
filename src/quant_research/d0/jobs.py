@@ -21,10 +21,15 @@ hh:37 = 1m + binance-contract-ls <= 72 (the tasks run it at hh:37:15, ext at hh:
   In practice less: both kline jobs ask nothing while 1h, 1d or binance-contract-ls runs (its lock) or once the
   minute's shared ledger reached 100, and count every retry against their share (`_KlinePace`). Timers only,
   never in `--loop`
+- binance-mark-klines-1m (tradepath3a) time 1 + one weight-1 call per symbol, at most 50 in each of hh:05, 06,
+  09, 10 -> 1m + 50 = 61; binance-funding-settled (tradepath3a) time 1 + one call per symbol (no request weight,
+  reserved as 1), at most 50 in each of hh:11..13. The backfill asks nothing in those seven minutes. Same pace
+  rules, timers only
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -73,6 +78,8 @@ JobName = Literal[
     "ext",
     "binance-klines-1m",
     "binance-klines-backfill",
+    "binance-mark-klines-1m",
+    "binance-funding-settled",
 ]
 JOBS: tuple[JobName, ...] = (
     "1m",
@@ -88,6 +95,8 @@ JOBS: tuple[JobName, ...] = (
     "ext",
     "binance-klines-1m",
     "binance-klines-backfill",
+    "binance-mark-klines-1m",
+    "binance-funding-settled",
 )
 STALE_LOCK_S: dict[JobName, float] = {
     "1m": 120,
@@ -103,6 +112,8 @@ STALE_LOCK_S: dict[JobName, float] = {
     "ext": 1800,  # sub-job budgets: Coinalyze 120 s, the others one or two calls of <= 10 s each
     "binance-klines-1m": 900,  # a run ends after 285 s
     "binance-klines-backfill": 900,  # a run ends after 540 s; the next one starts 600 s after it began
+    "binance-mark-klines-1m": 900,  # a run ends after 335 s
+    "binance-funding-settled": 900,  # a run ends after 155 s
 }
 
 
@@ -756,7 +767,7 @@ KLINE_LEDGER_CEILING = 100
 KLINE_YIELD_TO: tuple[JobName, ...] = ("1h", "1d", "binance-contract-ls")
 KLINE_MAX_FAILURES = 3  # failed calls in a row (each already retried by the Fetcher) end the run
 _KLINE_SAFE = re.compile(r"[A-Za-z0-9]+")
-KlineState = Literal["fwd", "back"]
+KlineState = Literal["fwd", "back", "mark", "fund"]
 
 
 def kline_key(kind: KlineState, symbol: str) -> str:
@@ -895,7 +906,10 @@ class _KlineSink:
 
     def add(self, symbol: str, r: Response, bars: list[list[Json]]) -> None:
         payload: Json = {"symbol": symbol, "interval": "1m", "columns": list(KLINE_COLUMNS), "rows": cast(Json, bars)}
-        self.rows.append(self.run.record(r.recv_ns, payload, _int(bars[-1][6])))
+        self.put(r, payload, _int(bars[-1][6]))
+
+    def put(self, r: Response, payload: Json, event_ms: int | None) -> None:
+        self.rows.append(self.run.record(r.recv_ns, payload, event_ms))
 
     def flush(self) -> None:
         rows, states = self.rows, self.states
@@ -981,28 +995,62 @@ def job_binance_klines_1m(run: Run) -> int:
     behind, weight-2 pages of 499. An empty window moves `scanned_ms` (never past the last ten minutes) so a
     contract without bars is not asked for the same window again; `first_ms`, the oldest bar this job stored, is
     where the backfill starts. Each minute's spend stays inside `budget.kline_share`. Returns the klines calls."""
+    return _forward_bars(run, _FORWARD)
+
+
+@dataclass(frozen=True, slots=True)
+class _ForwardPlan:
+    """What tells the two hourly 1m-bar jobs apart: the traded klines and the mark klines (tradepath3a)."""
+
+    kind: KlineKind  # whose minutes it spends
+    state: KlineState  # its cursors' names
+    source: str
+    recent: str  # the endpoint name for up to KLINE_RECENT_LIMIT bars (weight 1)
+    page: str  # the endpoint name for pages of KLINE_PAGE_LIMIT (weight 2)
+    first_span: int  # the bars a symbol's first run stores
+    budget_s: float
+
+
+_FORWARD = _ForwardPlan("forward", "fwd", KLINE_SOURCE, "klines_recent", "klines_page", 60, KLINE_FORWARD_BUDGET_S)
+MARK_SOURCE = "binance.mark_klines_1m"
+MARK_FIRST_SPAN = 120  # no backfill: the paper process needs the mark only after a position's entry
+MARK_BUDGET_S = 335.0  # hh:05:20 + 335 s: its minutes (hh:05, 06, 09, 10) are over
+_MARK = _ForwardPlan(
+    "mark", "mark", MARK_SOURCE, "mark_klines_recent", "mark_klines_page", MARK_FIRST_SPAN, MARK_BUDGET_S
+)
+
+
+def job_binance_mark_klines_1m(run: Run) -> int:
+    """Hourly (tradepath3a): the closed 1m MARK price bars of every symbol of the export file after its cursor,
+    by the rules of `job_binance_klines_1m` (a symbol's first run stores the last MARK_FIRST_SPAN bars; there
+    is no backfill). Its own source, cursors and minutes (`budget.kline_share("mark", ...)`). Not registered
+    in the catalog: only the paper process reads it (liquidation, funding price)."""
+    return _forward_bars(run, _MARK)
+
+
+def _forward_bars(run: Run, plan: _ForwardPlan) -> int:
     started = run.now_ns()
     measure_clock(run)
     symbols = kline_symbols(run.root)
     if symbols is None:
         log.warning("d0.klines_no_symbols", job=run.job, file=str(run.root.parent / KLINE_SYMBOLS_FILE))
         return 0
-    pace = _KlinePace(run, "forward", started, KLINE_FORWARD_BUDGET_S)
+    pace = _KlinePace(run, plan.kind, started, plan.budget_s)
     pace.charge(reserved_weight("fapi_time"))
     now_ms = _kline_now_ms(run)
     end_open = (now_ms - KLINE_LAG_MS) // MINUTE_MS * MINUTE_MS - MINUTE_MS  # the newest closed bar's open time
-    sink = _KlineSink(run, KLINE_SOURCE)
+    sink = _KlineSink(run, plan.source)
     try:
         for symbol in symbols:
-            key = kline_key("fwd", symbol)
+            key = kline_key(plan.state, symbol)
             st = store.load_state(run.root, key) or {}
             newest, scanned, first = _int(st.get("newest_ms")), _int(st.get("scanned_ms")), _int(st.get("first_ms"))
             seen = [t for t in (newest, scanned) if t is not None]
-            start = max(seen) + MINUTE_MS if seen else end_open - (KLINE_FIRST_SPAN - 1) * MINUTE_MS
+            start = max(seen) + MINUTE_MS if seen else end_open - (plan.first_span - 1) * MINUTE_MS
             while start <= end_open:
                 behind = (end_open - start) // MINUTE_MS + 1
                 endpoint, limit = (
-                    ("klines_recent", behind) if behind <= KLINE_RECENT_LIMIT else ("klines_page", KLINE_PAGE_LIMIT)
+                    (plan.recent, behind) if behind <= KLINE_RECENT_LIMIT else (plan.page, KLINE_PAGE_LIMIT)
                 )
                 if not pace.take(reserved_weight(endpoint)):
                     log.warning("d0.klines_budget", job=run.job, next_symbol=symbol, calls=sink.calls)
@@ -1033,6 +1081,95 @@ def job_binance_klines_1m(run: Run) -> int:
                 sink.states[key] = _forward_state(newest, scanned, first)
                 if sink.calls % KLINE_FLUSH_CALLS == 0:
                     sink.flush()
+    finally:
+        sink.flush()
+    return sink.calls
+
+
+# --- tradepath3a: the funding settlements of the universe's symbols, for the paper process --------------
+FUNDING_SOURCE = "binance.funding_settled"
+FUNDING_LIMIT = 100  # <= 200: the 500 / 5 min IP limit shared with fundingInfo (docs); a run asks each symbol once
+FUNDING_FIRST_SPAN_MS = 24 * 3_600_000  # a symbol's first run stores the last day's settlements
+FUNDING_BUDGET_S = 155.0  # hh:11:20 + 155 s: its minutes (hh:11, 12, 13) are over
+
+
+def funding_rows(body: Json, *, symbol: str, after_ms: int) -> list[dict[str, Json]]:
+    """The settlements of an answer that may be stored: rows of this symbol with a funding time after `after_ms`
+    and a rate, each time once, oldest first, as the exchange gave them (the time can lie a millisecond or more
+    past the hour; `markPrice` is kept whatever it holds)."""
+    if not isinstance(body, list):
+        raise ValueError("fundingRate answer is not a list")
+    kept: dict[int, dict[str, Json]] = {}
+    for row in body:
+        if not isinstance(row, dict) or row.get("symbol") != symbol:
+            continue
+        at_ms = row.get("fundingTime")
+        if not isinstance(at_ms, int) or isinstance(at_ms, bool) or at_ms <= after_ms:
+            continue
+        if not isinstance(row.get("fundingRate"), str):
+            continue
+        kept.setdefault(at_ms, row)
+    return [kept[t] for t in sorted(kept)]
+
+
+def job_binance_funding_settled(run: Run) -> int:
+    """Hourly (tradepath3a): for every symbol of the export file its funding settlements after the cursor (a
+    symbol's first run: the last day), one call per symbol and run (a full page is continued by the next run).
+    Spends `budget.kline_share("funding", ...)` in its own minutes, ends after KLINE_MAX_FAILURES outage failures
+    in a row. Not registered in the catalog: only the paper process reads it. Returns the calls."""
+    started = run.now_ns()
+    measure_clock(run)
+    symbols = kline_symbols(run.root)
+    if symbols is None:
+        log.warning("d0.klines_no_symbols", job=run.job, file=str(run.root.parent / KLINE_SYMBOLS_FILE))
+        return 0
+    pace = _KlinePace(run, "funding", started, FUNDING_BUDGET_S)
+    pace.charge(reserved_weight("fapi_time"))
+    now_ms = _kline_now_ms(run)
+    sink = _KlineSink(run, FUNDING_SOURCE)
+
+    def keep(symbol: str, key: str, r: Response, after_ms: int) -> None:
+        rows = funding_rows(r.body, symbol=symbol, after_ms=after_ms)
+        if rows:
+            newest = cast(int, rows[-1]["fundingTime"])
+            sink.put(r, {"symbol": symbol, "rows": cast(Json, rows)}, newest)
+            sink.states[key] = {"newest_ms": newest}
+
+    try:
+        for symbol in symbols:
+            key = kline_key("fund", symbol)
+            newest = _int((store.load_state(run.root, key) or {}).get("newest_ms"))
+            after_ms = newest if newest is not None else now_ms - FUNDING_FIRST_SPAN_MS
+            if not pace.take(reserved_weight("funding_rate")):
+                log.warning("d0.funding_budget", job=run.job, next_symbol=symbol, calls=sink.calls)
+                return sink.calls
+            params: dict[str, str | int] = {"symbol": symbol, "startTime": after_ms + 1, "limit": FUNDING_LIMIT}
+            sink.calls += 1
+            sent_before = run.fetcher.weight_used
+            try:
+                r = run.fetcher.get("funding_rate", params)
+            except CallFailedError as e:
+                # as for the klines: only an outage counts towards giving up, a 4xx is this symbol's answer
+                pace.failures = pace.failures + 1 if e.transient else 0
+                log.warning("d0.funding_failed", symbol=symbol, error=str(e))
+                if pace.failures >= KLINE_MAX_FAILURES:
+                    log.warning("d0.funding_giving_up", job=run.job, symbol=symbol, calls=sink.calls)
+                    return sink.calls
+                continue
+            except CycleSkippedAfterError as e:
+                with contextlib.suppress(ValueError):  # an answer that is no list: nothing of it is kept
+                    keep(symbol, key, e.response, after_ms)
+                raise
+            finally:
+                pace.settle(reserved_weight("funding_rate"), run.fetcher.weight_used - sent_before)
+            pace.failures = 0
+            try:
+                keep(symbol, key, r, after_ms)
+            except ValueError as e:
+                log.warning("d0.funding_failed", symbol=symbol, error=str(e))
+            run.sleep(KLINE_PACE_S)
+            if sink.calls % KLINE_FLUSH_CALLS == 0:
+                sink.flush()
     finally:
         sink.flush()
     return sink.calls
@@ -1340,4 +1477,6 @@ RUNNERS: dict[JobName, Callable[[Run], object]] = {
     "ext": job_ext,
     "binance-klines-1m": job_binance_klines_1m,
     "binance-klines-backfill": job_binance_klines_backfill,
+    "binance-mark-klines-1m": job_binance_mark_klines_1m,
+    "binance-funding-settled": job_binance_funding_settled,
 }
