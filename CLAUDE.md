@@ -595,6 +595,29 @@ Stack: Python (uv)
   (engine: liquidation before the ATR stop); `paper/monitor.py` daily returns and the health check do not include
   funding (tradepath4); a process idle over 7 days books no older settlement; the whole path is still not held
   to the backtest. Next: `tradepath3b` (extra columns), `tradepath3c` (combinations), `tradepath4`
+- Source inventory, public fetches and new panel columns (srcloop1 / srcloop1b, 2026-12-30, ADR-094 **draft, not
+  adopted**, runbook `docs/operations.md` §47; nothing registered, measured or run as a campaign, the fetched VALUES
+  were never read, no strategy has passed yet): `data/source_inventory.py` + `tools/source_inventory.py --root ...
+  [--write]` count what the lake holds of each dataset from file names (`run/source-inventory/rows-<UTC>.jsonl`):
+  **registered in the catalog does not mean files in the lake** (eight datasets were registered only; record
+  `docs/measurements/2026-12-30-source-inventory.md`). Fetched with `tools/fetch_external.py` (User-Agent
+  `external-fetch`): fng, coinmetrics, dvol, deribit funding / index (both windows; record
+  `docs/measurements/2026-12-30-source-fetch.md`); coinbase, bybit flow and deribit trades were still being fetched
+  by the csh unit `qr-srcloop-fetch` on 2026-12-30 (their seven columns are unconfirmed until the inventory is taken
+  again). The fixed column list is `docs/measurements/2026-12-30-source-columns.md`: `backtest/panel.py`
+  `MARKET_DATASETS` (6 datasets, 16 columns; `MarketSource.series`, `lake_symbols` used by the loader and the shard
+  key; backward as-of by decision time, a daily value at most a day old, an hourly one two hours) and
+  `SYMBOL_DATASETS` (4 datasets, 8 columns; `_join_symbol_sources` gathers 1m rows into the decision's OWN bar, a
+  close or a sum, null without minutes or when not yet known, never carried, never 0; `bulk_source` maps a contract
+  to `{base}USD_PERP` / `{base}-USD` with the price multiplier); every column is a data operator of its own name
+  (`strategy/ops.py`) and a data need of its own name (`search/pipeline.DATA_COLUMNS`); no family reads one
+  (`REQUIRED_DATA` unchanged; existing spec hashes and dataset lists are held by
+  `tests/strategy/test_source_columns.py`), and the paper process reports such a strategy as `unsupported`. Any edit
+  of `panel.py` / `panel_store.py` / `data/access.py` / `data/lake.py` changes every shard key (`_source_hash`): all
+  shards built before `aefb88e` are rebuilt on demand. Open: per-symbol sources cover few symbols (flow 5, Bybit 2,
+  Coinbase 10, COIN-M 50; the 0.8 input rule is not relaxed), a 4h / 1d panel gets only the newest HOUR of an hourly
+  market value, no freshness condition for a sparse close (Coinbase), name matching by base-asset letters only.
+  Next: `srcloop2` (source cards, family frames, harness shapes), `srcloop3` (the loop driver, v6)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

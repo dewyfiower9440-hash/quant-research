@@ -20,7 +20,7 @@ from typing import cast
 import numpy as np
 import polars as pl
 
-from quant_research.backtest.panel import Panel, slice_panel
+from quant_research.backtest.panel import MARKET_DATASETS, SYMBOL_DATASETS, Panel, slice_panel
 from quant_research.backtest.panel_store import DEFAULT_DATASETS
 from quant_research.backtest.run import RunConfig, RunOutcome, experiment_config, run_backtest
 from quant_research.catalog.store import Catalog
@@ -42,7 +42,7 @@ from quant_research.search.s1 import S1Config
 from quant_research.search.s1_stage import S1Scored, reuse_s1, run_s1
 from quant_research.search.s2_stage import S2Scored, run_s2, s2_engine_config
 from quant_research.strategy.canonical import spec_hash
-from quant_research.strategy.ops import KLINES, METRICS, SPOT, STABLECOINS, TAKER_BUY_QUOTE
+from quant_research.strategy.ops import KLINES, METRICS, OPS, SPOT, STABLECOINS, TAKER_BUY_QUOTE
 from quant_research.strategy.space import Point, build_point, space_of
 from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec
 from quant_research.strategy.templates import REQUIRED_DATA
@@ -163,6 +163,18 @@ DATA_COLUMNS: dict[str, tuple[str, str]] = {
     "taker_buy_share": (TAKER_BUY_QUOTE, KLINES),  # t5fix1: a klines column, so no extra dataset is read
     # P4b-2 (ADR-084 decision 3): a market-level column, the same value on every member row of a decision
     "stablecoin_supply": ("stable_usd", STABLECOINS),
+    # srcloop1b step 8: every other column of the panel's market-level and per-symbol registries is a need of its
+    # own name (no family names one yet; `missing_inputs(..., also=)` checks it like any input, at the same 0.8)
+    # A panel carries such a column only when its dataset is asked for: `spec_panel_datasets` goes by the family's
+    # `REQUIRED_DATA`, so a family that reads one must name the need there (srcloop2; a spec of an existing family
+    # that reads a new column would get a panel without it)
+    **{
+        name: (name, op.datasets[0])
+        for name, op in OPS.items()
+        if op.kind == "data"
+        and op.datasets[0] != STABLECOINS
+        and op.datasets[0] in {*MARKET_DATASETS, *SYMBOL_DATASETS}
+    },
 }
 
 

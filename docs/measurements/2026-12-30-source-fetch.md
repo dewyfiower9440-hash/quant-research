@@ -50,4 +50,16 @@
 
 ## 재집계
 
+`result-verifier`가 lake의 파일 이름만으로 다시 셌다(값은 열지 않음): `alternative.fng_1d` 107개월(2018-02..2026-12),
+`coinmetrics.asset_1d` 84, `deribit.dvol_1h` 70(2021-03부터), `deribit.funding_1h` 84, `deribit.index_1h` 84;
+w1 / w2는 36 / 19(DVOL은 22 / 19), 사이 23, 뒤 6; 종목은 `MARKET` / `BTC`, `ETH`. 대장의 값과 모두 일치했다.
+연구가 여는 월과 지연은 카탈로그가 필요해 재집계하지 않았다.
+
 ## 2차 결과
+
+- **아직 끝나지 않았다**(2026-12-29 22:09 UTC, 시작 뒤 6.75시간): 유닛은 `active`, 로그는 `start coinbase` 한 줄.
+  `coinbase.candles_1m`은 `BTC-USD` 84개월, `ETH-USD` 84, `SOL-USD` 67, `XRP-USD` 27개월째(파일 이름만 셈), 259 MB.
+  속도는 추정(10개 페어에 17~21시간)과 맞는다: Coinbase만 약 13시간이 더 걸린다(추정). `bybit`와 `deribit-trades`는
+  시작 전이고 소요는 **미확인**이다. 디스크 여유 63 GB(멈춤 기준 20 GB).
+- 그래서 `coinbase_close`, `bybit_*`, `deribit_opt_*` 열은 '받은 뒤 확인'으로 남는다: 끝나면 대장을 다시 내어 두 창에
+  걸치는지 재집계하고, 걸치지 않는 자료의 열은 목록과 코드에서 뺀다(`srcloop2`의 첫 단계).

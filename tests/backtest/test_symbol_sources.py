@@ -159,6 +159,38 @@ def test_a_bar_whose_last_minute_is_not_known_yet_is_null() -> None:
     assert out["coinbase_close"].null_count() == out.height
 
 
+def test_a_sum_over_null_values_is_null_and_a_partly_null_bar_sums_what_it_has() -> None:
+    """Review of step 7: polars sums an all-null group to 0; the bar must stay null."""
+    nulled = pl.when(pl.col("event_ns") < JAN + H + 30 * M).then(None).otherwise(pl.col("buy_quote"))
+    flows = _flows(list(range(240))).with_columns(nulled.alias("buy_quote"))  # hour 0 all null, hour 1 half
+    out = _assembled({AGG_FLOW: _visible(flows, "AUSDT", lag=0)})
+    assert out["flow_buy_quote"].to_list() == [None, 30.0, 60.0, 60.0]
+    assert out["flow_sell_quote"].to_list() == [120.0] * 4
+
+
+def test_a_bar_with_one_minute_known_late_is_null_although_its_last_minute_is_known() -> None:
+    """Review of step 7: a bar is known when its LATEST-known minute is, not when its last minute is."""
+    late = JAN + 3 * H  # minute 65 (hour 1) becomes known after the decision of hour 1 (JAN + 2h + 1m)
+    known = pl.when(pl.col("event_ns") == JAN + 65 * M).then(late).otherwise(pl.col("available_ns"))
+    rows = _visible(_closes(list(range(240)), 10.0), "AUSDT", lag=0).with_columns(known.alias("available_ns"))
+    out = _assembled({COINBASE: rows})
+    assert out["coinbase_close"].to_list() == [69.0, None, 189.0, 249.0]
+
+
+@pytest.mark.parametrize(("timeframe", "count"), [(4 * H, 3), (D, 1)])
+def test_a_longer_bar_gathers_its_own_minutes(timeframe: int, count: int) -> None:
+    minutes = list(range(1_440))
+    extras = {
+        COINBASE: _visible(_closes(minutes, 10.0), "AUSDT", lag=0),
+        AGG_FLOW: _visible(_flows(minutes), "AUSDT", lag=0),
+    }
+    decisions = pl.Series("decision_ns", [JAN + k * timeframe + M for k in range(1, count + 1)])
+    out = assemble(decisions, ["AUSDT"], KLINES_A, PanelConfig(timeframe), extras=extras).sort("decision_ns")
+    per_bar = timeframe // M
+    assert out["coinbase_close"].to_list() == [10.0 + k * per_bar - 1 for k in range(1, count + 1)]
+    assert out["flow_buy_quote"].to_list() == [float(per_bar)] * count
+
+
 def test_a_source_asked_for_without_rows_gives_null_columns_of_the_right_type() -> None:
     out = _assembled({AGG_FLOW: pl.DataFrame(), BYBIT_FLOW: pl.DataFrame()})
     for column in ("flow_buy_quote", "flow_large_sell_quote", "bybit_buy_quote", "bybit_sell_quote"):

@@ -6,11 +6,19 @@ from collections.abc import Mapping
 import polars as pl
 import pytest
 
-from quant_research.backtest.panel import PanelConfig, assemble, decision_grid
+from quant_research.backtest.panel import MARKET_DATASETS, SYMBOL_DATASETS, PanelConfig, assemble, decision_grid
 from quant_research.strategy.compile import EXPANDING_MIN_HISTORY, compile_spec, evaluate, order
 from quant_research.strategy.ops import OPS
 from quant_research.strategy.spec import Node, parse_spec
 
+# srcloop1b step 8: the columns of the panel's market-level and per-symbol registries (stable_usd is listed below)
+SOURCE_COLUMNS = tuple(
+    sorted(
+        n
+        for n, s in OPS.items()
+        if s.kind == "data" and s.datasets[0] in {*MARKET_DATASETS, *SYMBOL_DATASETS} and n != "stable_usd"
+    )
+)
 COLUMNS = (
     "open",
     "high",
@@ -27,6 +35,7 @@ COLUMNS = (
     "taker_ls",
     "spot_close",
     "stable_usd",
+    *SOURCE_COLUMNS,
 )
 
 
@@ -56,6 +65,7 @@ def panel(values: dict[str, list[float]], *, members: dict[str, list[bool]] | No
                     "taker_ls": 1 - c / 2000,
                     "spot_close": c * 0.999,
                     "stable_usd": 1.0e9 + 1.0e6 * math.sin(t),  # P4b-2: a market column, one value per decision
+                    **{name: c * (2.0 + j) for j, name in enumerate(SOURCE_COLUMNS)},
                 }
             )
     return order(pl.DataFrame(rows))

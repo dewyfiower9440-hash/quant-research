@@ -52,6 +52,11 @@ def _data(column: str, dataset: str) -> OpSpec:
     return OpSpec("data", 0, 0, False, (dataset,), column=column)
 
 
+_ASSETS = ("btc", "eth")
+_COINMETRICS = ("cm_mvrv", "cm_addr", "cm_tx")  # MVRV, active addresses, transaction count
+_OPTION_FLOW = ("deribit_opt_call", "deribit_opt_put")  # option notional traded in the hour, calls / puts
+_AGG_FLOW = ("flow_buy_quote", "flow_sell_quote", "flow_large_buy_quote", "flow_large_sell_quote")
+
 OPS: dict[str, OpSpec] = {
     # data (panel columns; lag = the dataset's lag policy, applied by the point-in-time panel)
     "open": _data("open", KLINES),
@@ -70,6 +75,19 @@ OPS: dict[str, OpSpec] = {
     "spot_close": _data("spot_close", SPOT),  # spot close at the contract's price level (multiplier applied)
     # P4b-2: USD-pegged stablecoin supply (market level; registered lag 2 days after the day: day D from D+3 00:00)
     "stable_usd": _data("stable_usd", STABLECOINS),
+    # srcloop1b step 8: the other columns of `backtest.panel.MARKET_DATASETS` (market level: one value per decision)
+    # and of `SYMBOL_DATASETS` (per symbol: the decision's own bar, null without data). A test holds this list to
+    # the two registries. No family reads them yet
+    "fng": _data("fng", FNG),  # fear-and-greed index of the day
+    **{f"{name}_{asset}": _data(f"{name}_{asset}", COINMETRICS) for name in _COINMETRICS for asset in _ASSETS},
+    **{f"dvol_{asset}": _data(f"dvol_{asset}", DVOL) for asset in _ASSETS},  # implied volatility index, hourly close
+    **{f"deribit_funding_{asset}": _data(f"deribit_funding_{asset}", DERIBIT_FUNDING) for asset in _ASSETS},
+    **{f"{name}_{asset}": _data(f"{name}_{asset}", DERIBIT_TRADES) for asset in _ASSETS for name in _OPTION_FLOW},
+    "cm_close": _data("cm_close", CM_KLINES),  # COIN-M perpetual close at the contract's price level
+    **{name: _data(name, AGG_FLOW) for name in _AGG_FLOW},  # taker buy / sell notional of the bar, and large trades
+    "coinbase_close": _data("coinbase_close", COINBASE),  # Coinbase spot close at the contract's price level
+    "bybit_buy_quote": _data("bybit_buy_quote", BYBIT_FLOW),
+    "bybit_sell_quote": _data("bybit_sell_quote", BYBIT_FLOW),
     "atr": OpSpec("data", 0, 0, True, (KLINES,), column="atr"),  # mean true range over `window` bars
     # arithmetic
     "add": OpSpec("arith", 2, 2, False, commutative=True),
