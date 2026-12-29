@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: tradepath3a
 ---
 
@@ -143,7 +143,7 @@ ledger.db / validator.db / research.db 열기; 연구 경로(`backtest/**`, `val
   손절 없는 전략의 상태, `stop_step` 전체를 엔진과 걷기.
 - [x] 8. 기록: ADR-093, `docs/operations.md` §46, `CLAUDE.md`, `docs/progress.md`. 게이트 → `code-reviewer` →
   `docs-drift` → 반영 → 게이트 → 재리뷰 → 커밋 → push → CI.
-- [ ] 9. 계획 닫기(마지막 편집) → 게이트 → 커밋 → push → CI → 보고와 `tradepath3b` 제시.
+- [x] 9. 계획 닫기(마지막 편집) → 게이트 → 커밋 → push → CI → 보고와 `tradepath3b` 제시.
 
 ## 멈춤 조건
 - 1단계의 응답·한도·코드가 조사와 어긋난다(예: `fundingRate`를 이 한도 안에서 종목별로 받을 수 없다).

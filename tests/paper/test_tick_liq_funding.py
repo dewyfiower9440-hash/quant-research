@@ -764,3 +764,29 @@ def test_a_settlement_behind_an_open_entry_order_without_a_fill_is_named_and_nam
     paid, _unpriced, _missing, waiting, lapsing = book_funding_payments(paper.ledger, paper.feed, now_ns=late)
     assert (waiting, lapsing) == ({}, {}) and paid[h] == pytest.approx(-3.0 * 80.0 * 0.0002)
     assert (new, event) in paper.ledger.funding_booked(h)
+
+
+def test_a_strategy_without_any_fill_has_its_held_up_settlement_named_too(tmp_path: Path) -> None:
+    """Fourth review (low): the test above uses a strategy that already has fills; a strategy whose only order
+    is still open must be looked at as well."""
+    from quant_research.paper.engine import client_id
+    from quant_research.paper.ledger import OrderIntent
+    from quant_research.paper.run import FUNDING_LAPSE_NS, book_funding_payments
+
+    paper = _plain(tmp_path)
+    other, new = "h-without-fills", "NEWUSDT"
+    event = ENTER + 12 * H
+    cid = client_id(paper.cfg.run_id, other, new, event - H, 0)
+    paper.ledger.submit(
+        OrderIntent(cid, paper.cfg.run_id, other, paper.cfg.venue, new, "buy", 2.0, None, False, event - H)
+    )
+    paper.ledger.ack(cid, f"paper-{cid[:8]}")
+    assert other not in paper.ledger.strategies_with_fills()
+    paper.feed.funding = _settlements([(new, event, 0.0002, 80.0, event + M)])
+    late = event + FUNDING_LAPSE_NS + M
+    paper.clock["t"], paper.feed.visible_until = late, late
+    paid, _unpriced, _missing, waiting, lapsing = book_funding_payments(paper.ledger, paper.feed, now_ns=late)
+    assert (paid, waiting, lapsing) == ({}, {other: [new]}, {other: [new]})
+    paper.ledger.fill(cid, 2.0, 80.0, fee=0.0, liquidity="taker", at_ns=event - 30 * M)
+    paid = book_funding_payments(paper.ledger, paper.feed, now_ns=late)[0]
+    assert paid == {other: pytest.approx(-2.0 * 80.0 * 0.0002)}
