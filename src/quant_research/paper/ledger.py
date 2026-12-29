@@ -591,6 +591,15 @@ class PaperLedger:
         )
         return [(str(r[0]), int(r[1])) for r in rows]
 
+    def oldest_open_decisions(self) -> dict[tuple[str, str], int]:
+        """(spec hash, symbol) -> the earliest decision_ns among that strategy's open orders in the symbol
+        (tradepath3a: a settlement at or after it cannot be booked yet)."""
+        rows = self.conn.execute(
+            "select spec_hash, symbol, min(decision_ns) from order_ "
+            "where state in ('PENDING_SUBMIT','ACKED','PARTIALLY_FILLED','UNCERTAIN') group by spec_hash, symbol"
+        )
+        return {(str(r[0]), str(r[1])): int(r[2]) for r in rows}
+
     def strategies_with_fills(self) -> list[str]:
         """The spec hash of every strategy that has a fill (tradepath3a: whose funding is to be booked)."""
         rows = self.conn.execute(

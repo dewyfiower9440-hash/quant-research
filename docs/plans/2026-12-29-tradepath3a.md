@@ -141,7 +141,7 @@ ledger.db / validator.db / research.db 열기; 연구 경로(`backtest/**`, `val
 - [x] 7. tick: 청산가 → 청산 판정(ATR보다 먼저) → 펀딩 → 자기자본. 테스트 먼저(실패 확인): 청산이 장부에서 닫히고
   차단됨, 재시작 뒤 유지, 늦게 온 마크 분, 마크 없음(청산 없음·`liq_unevaluated`), 정산 한 번만, 정산 시각의 수량,
   손절 없는 전략의 상태, `stop_step` 전체를 엔진과 걷기.
-- [ ] 8. 기록: ADR-093, `docs/operations.md` §46, `CLAUDE.md`, `docs/progress.md`. 게이트 → `code-reviewer` →
+- [x] 8. 기록: ADR-093, `docs/operations.md` §46, `CLAUDE.md`, `docs/progress.md`. 게이트 → `code-reviewer` →
   `docs-drift` → 반영 → 게이트 → 재리뷰 → 커밋 → push → CI.
 - [ ] 9. 계획 닫기(마지막 편집) → 게이트 → 커밋 → push → CI → 보고와 `tradepath3b` 제시.
 

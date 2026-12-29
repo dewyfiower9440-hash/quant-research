@@ -736,3 +736,31 @@ def test_a_mark_minute_without_a_low_or_a_high_decides_nothing_and_one_without_a
     assert paid[h] == pytest.approx(-held[symbol] * 55.0 * 0.0002)  # the record's price, not the empty open
     source = paper.ledger.conn.execute("select price_source from funding_payment").fetchone()[0]
     assert source == "record"
+
+
+def test_a_settlement_behind_an_open_entry_order_without_a_fill_is_named_and_named_as_lapsing(
+    tmp_path: Path,
+) -> None:
+    """Third review: with no fill yet the known quantity at the settlement is 0, and the settlement was named
+    neither as waiting nor as lapsing; the order's fill, written later with an earlier time, then met a
+    settlement that had left the window. Also for a symbol the strategy never traded."""
+    from quant_research.paper.run import FUNDING_LAPSE_NS, book_funding_payments
+
+    paper = _plain(tmp_path)
+    h = paper.strategy.spec_hash
+    event = ENTER + 12 * H
+    new = "NEWUSDT"  # never traded by the strategy: only the open entry order names it
+    paper.feed.funding = _settlements([(new, event, 0.0002, 80.0, event + M)])
+    entry = _order(paper, new, "buy", 3.0, event - H)
+    now = event + 2 * H
+    paper.clock["t"], paper.feed.visible_until = now, now
+    paid, _unpriced, _missing, waiting, lapsing = book_funding_payments(paper.ledger, paper.feed, now_ns=now)
+    assert (paid, waiting, lapsing) == ({}, {h: [new]}, {})
+    late = event + FUNDING_LAPSE_NS + M
+    paper.clock["t"], paper.feed.visible_until = late, late
+    assert book_funding_payments(paper.ledger, paper.feed, now_ns=late)[3:] == ({h: [new]}, {h: [new]})
+    # the fill arrives with its own, earlier time: the settlement is booked on the quantity held then
+    paper.ledger.fill(entry, 3.0, 80.0, fee=0.0, liquidity="taker", at_ns=event - 30 * M)
+    paid, _unpriced, _missing, waiting, lapsing = book_funding_payments(paper.ledger, paper.feed, now_ns=late)
+    assert (waiting, lapsing) == ({}, {}) and paid[h] == pytest.approx(-3.0 * 80.0 * 0.0002)
+    assert (new, event) in paper.ledger.funding_booked(h)

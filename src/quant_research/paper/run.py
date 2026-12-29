@@ -1145,9 +1145,13 @@ def book_funding_payments(
     Returns (paid now per spec hash, unpriced, missing, waiting, lapsing): `missing` = positions held longer
     than `FUNDING_LATE_NS` without any settlement record in that time; `lapsing` = symbols with a settlement
     that is still waiting or unpriced `FUNDING_LAPSE_NS` after its time (it leaves the window within a day
-    and is then never booked: nothing is booked on a guess, the operator is told)."""
-    fills = {h: ledger.strategy_fills(h) for h in ledger.strategies_with_fills()}
-    symbols = sorted({f[1] for own in fills.values() for f in own})
+    and is then never booked: nothing is booked on a guess, the operator is told). A settlement held up by an
+    open order is named whatever the fills so far say, also for a symbol or a strategy without any fill yet
+    (third review: an entry order that stays open hid the settlements behind it)."""
+    oldest_open = ledger.oldest_open_decisions()
+    hashes = sorted({*ledger.strategies_with_fills(), *(h for h, _s in oldest_open)})
+    fills = {h: ledger.strategy_fills(h) for h in hashes}
+    symbols = sorted({*(f[1] for own in fills.values() for f in own), *(s for _h, s in oldest_open)})
     paid: dict[str, float] = {}
     unpriced: dict[str, list[str]] = {}
     missing: dict[str, list[str]] = {}
@@ -1170,15 +1174,13 @@ def book_funding_payments(
     for h, own in fills.items():
         booked = ledger.funding_booked(h)
         traded = {f[1] for f in own}
-        oldest_open = {
-            s: min(d for _id, d in pending) for s in sorted(traded) if (pending := ledger.open_orders_of(h, s))
-        }
         for symbol, event_ns, rate, record in events:
-            if symbol not in traded or (symbol, event_ns) in booked:
+            if (symbol, event_ns) in booked:
                 continue
-            if symbol in oldest_open and oldest_open[symbol] <= event_ns:
-                if funding_cash(own, symbol, event_ns, price=0.0, rate=0.0)[0] != 0.0:
-                    held_up(waiting, h, symbol, event_ns)
+            if oldest_open.get((h, symbol), event_ns + 1) <= event_ns:
+                held_up(waiting, h, symbol, event_ns)
+                continue
+            if symbol not in traded:
                 continue
             if funding_cash(own, symbol, event_ns, price=0.0, rate=0.0)[0] != 0.0:
                 todo.append((h, symbol, event_ns, rate, record))
