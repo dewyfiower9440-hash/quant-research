@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from quant_research.d0 import budget, store
+from quant_research.d0 import jobs as jobs_module
 from quant_research.d0.cli import JOB_PERIOD_S, due_jobs
 from quant_research.d0.jobs import (
     FUNDING_SOURCE,
@@ -39,6 +40,8 @@ class FakeFutures:
         self.funding_calls: list[tuple[str, int, int, int]] = []  # symbol, startTime, limit, clock ns
         self.funding_status: dict[int, int] = {}
         self.funding_all_status: int | None = None
+        self.funding_fail_first = 0  # every symbol answers 503 this many times before it answers
+        self.funding_failed: dict[str, int] = {}
         self.funding_body: dict[int, object] = {}  # the n-th funding call answers with this body
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -58,6 +61,9 @@ class FakeFutures:
         n = len(self.funding_calls)
         self.funding_calls.append((symbol, start, limit, self.clock.t))
         status = self.funding_status.get(n, self.funding_all_status)
+        if self.funding_failed.get(symbol, 0) < self.funding_fail_first:
+            self.funding_failed[symbol] = self.funding_failed.get(symbol, 0) + 1
+            status = 503
         if status is not None:
             return httpx.Response(status, json={"code": -1, "msg": "x"})  # no weight header: an IP-limit endpoint
         if n in self.funding_body:
@@ -266,3 +272,52 @@ def test_the_funding_job_spends_only_its_share_in_its_own_minutes(tmp_path: Path
         minute = t_ns // (60 * 10**9) % 60
         per_minute[minute] = per_minute.get(minute, 0) + 1
     assert set(per_minute) <= {11, 12, 13} and max(per_minute.values()) <= 50
+
+
+# --- review follow-ups (tradepath3a step 2) -------------------------------------------------------------
+
+
+def test_funding_rows_drops_a_settlement_dated_after_now() -> None:
+    rows: list[store.Json] = [settlement("BTCUSDT", 2_000), settlement("BTCUSDT", 9_000)]
+    kept = funding_rows(rows, symbol="BTCUSDT", after_ms=1_000, until_ms=5_000)
+    assert [r["fundingTime"] for r in kept] == [2_000]
+
+
+def test_a_settlement_dated_in_the_future_never_moves_the_cursor_past_now(tmp_path: Path) -> None:
+    root, clock, server, f = setup(tmp_path, at(9, 11, 20, day=2), ["BTCUSDT"])
+    now_ms = clock.t // 10**6
+    good = now_ms - HOUR_MS
+    server.funding_body = {0: [settlement("BTCUSDT", good), settlement("BTCUSDT", now_ms + 30 * 24 * HOUR_MS)]}
+    assert funding(root, f) == 1
+    assert funding_times(root, "BTCUSDT") == [good]
+    assert store.load_state(root, kline_key("fund", "BTCUSDT")) == {"newest_ms": good}
+    clock.t = at(16, 11, 20, day=2)  # the 16:00 settlement is still taken
+    assert funding(root, f) == 1
+    assert len(funding_times(root, "BTCUSDT")) == 2
+
+
+def test_a_full_page_is_continued_by_the_next_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jobs_module, "FUNDING_LIMIT", 2)
+    root, clock, server, f = setup(tmp_path, at(9, 11, 20, day=2), ["BTCUSDT"])
+    assert funding(root, f) == 1
+    first = funding_times(root, "BTCUSDT")
+    assert len(first) == 2 and server.funding_calls[0][2] == 2  # the two oldest of the day's three
+    clock.t = at(10, 11, 20, day=2)
+    assert funding(root, f) == 1
+    later = funding_times(root, "BTCUSDT")
+    assert later[:2] == first and len(later) == 3 and later == sorted(set(later))
+
+
+def test_retried_funding_calls_count_against_the_jobs_share(tmp_path: Path) -> None:
+    root, _clock, server, f = setup(tmp_path, at(9, 11, 20, day=2), [f"S{i}USDT" for i in range(40)])
+    server.funding_fail_first = 2  # every symbol answers 503 twice, then 200: 120 requests
+    assert funding(root, f) == 40
+    assert len(server.funding_calls) == 120
+    per_minute: dict[int, int] = {}
+    for *_, t_ns in server.funding_calls:
+        minute = t_ns // (60 * 10**9) % 60
+        per_minute[minute] = per_minute.get(minute, 0) + 1
+    # the clock call is charged to the first minute; a call is admitted while the share has room for one more,
+    # so a minute can end at most two retries over it
+    assert set(per_minute) <= {11, 12, 13} and max(per_minute.values()) <= 50 + 2
+    assert sum(len(funding_times(root, f"S{i}USDT")) for i in range(40)) == 120

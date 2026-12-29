@@ -1011,7 +1011,9 @@ class _ForwardPlan:
     budget_s: float
 
 
-_FORWARD = _ForwardPlan("forward", "fwd", KLINE_SOURCE, "klines_recent", "klines_page", 60, KLINE_FORWARD_BUDGET_S)
+_FORWARD = _ForwardPlan(
+    "forward", "fwd", KLINE_SOURCE, "klines_recent", "klines_page", KLINE_FIRST_SPAN, KLINE_FORWARD_BUDGET_S
+)
 MARK_SOURCE = "binance.mark_klines_1m"
 MARK_FIRST_SPAN = 120  # no backfill: the paper process needs the mark only after a position's entry
 MARK_BUDGET_S = 335.0  # hh:05:20 + 335 s: its minutes (hh:05, 06, 09, 10) are over
@@ -1090,13 +1092,15 @@ def _forward_bars(run: Run, plan: _ForwardPlan) -> int:
 FUNDING_SOURCE = "binance.funding_settled"
 FUNDING_LIMIT = 100  # <= 200: the 500 / 5 min IP limit shared with fundingInfo (docs); a run asks each symbol once
 FUNDING_FIRST_SPAN_MS = 24 * 3_600_000  # a symbol's first run stores the last day's settlements
+FUNDING_AHEAD_MS = 60_000  # a settlement dated further ahead of the measured exchange clock is not stored
 FUNDING_BUDGET_S = 155.0  # hh:11:20 + 155 s: its minutes (hh:11, 12, 13) are over
 
 
-def funding_rows(body: Json, *, symbol: str, after_ms: int) -> list[dict[str, Json]]:
+def funding_rows(body: Json, *, symbol: str, after_ms: int, until_ms: int | None = None) -> list[dict[str, Json]]:
     """The settlements of an answer that may be stored: rows of this symbol with a funding time after `after_ms`
     and a rate, each time once, oldest first, as the exchange gave them (the time can lie a millisecond or more
-    past the hour; `markPrice` is kept whatever it holds)."""
+    past the hour; `markPrice` is kept whatever it holds). A row dated after `until_ms` (the exchange's clock
+    now) is dropped: stored, it would move the cursor past every settlement still to come."""
     if not isinstance(body, list):
         raise ValueError("fundingRate answer is not a list")
     kept: dict[int, dict[str, Json]] = {}
@@ -1105,6 +1109,8 @@ def funding_rows(body: Json, *, symbol: str, after_ms: int) -> list[dict[str, Js
             continue
         at_ms = row.get("fundingTime")
         if not isinstance(at_ms, int) or isinstance(at_ms, bool) or at_ms <= after_ms:
+            continue
+        if until_ms is not None and at_ms > until_ms:
             continue
         if not isinstance(row.get("fundingRate"), str):
             continue
@@ -1129,7 +1135,7 @@ def job_binance_funding_settled(run: Run) -> int:
     sink = _KlineSink(run, FUNDING_SOURCE)
 
     def keep(symbol: str, key: str, r: Response, after_ms: int) -> None:
-        rows = funding_rows(r.body, symbol=symbol, after_ms=after_ms)
+        rows = funding_rows(r.body, symbol=symbol, after_ms=after_ms, until_ms=now_ms + FUNDING_AHEAD_MS)
         if rows:
             newest = cast(int, rows[-1]["fundingTime"])
             sink.put(r, {"symbol": symbol, "rows": cast(Json, rows)}, newest)
@@ -1145,7 +1151,8 @@ def job_binance_funding_settled(run: Run) -> int:
                 return sink.calls
             params: dict[str, str | int] = {"symbol": symbol, "startTime": after_ms + 1, "limit": FUNDING_LIMIT}
             sink.calls += 1
-            sent_before = run.fetcher.weight_used
+            # the endpoint has no request weight, so the Fetcher's weight does not move: its attempts are counted
+            sent_before = run.fetcher.calls.get("funding_rate", 0)
             try:
                 r = run.fetcher.get("funding_rate", params)
             except CallFailedError as e:
@@ -1161,7 +1168,8 @@ def job_binance_funding_settled(run: Run) -> int:
                     keep(symbol, key, e.response, after_ms)
                 raise
             finally:
-                pace.settle(reserved_weight("funding_rate"), run.fetcher.weight_used - sent_before)
+                attempts = run.fetcher.calls.get("funding_rate", 0) - sent_before
+                pace.settle(reserved_weight("funding_rate"), attempts * reserved_weight("funding_rate"))
             pace.failures = 0
             try:
                 keep(symbol, key, r, after_ms)

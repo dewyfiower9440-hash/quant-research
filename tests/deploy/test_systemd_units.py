@@ -25,7 +25,7 @@ D0_SCHEDULE = {
     "upbit-sec": "*-*-* *:00/5:30",
     "ext": "*-*-* *:22:15",
     "binance-contract-ls": "*-*-* *:37:15",
-    # tradepath2a: no Windows task; the minutes follow `d0.budget.kline_share` (hh:01..04 forward, the rest backfill)
+    # tradepath2a: no Windows task; the minutes follow `d0.budget.kline_share` (hh:01..04 forward)
     "binance-klines-1m": "*-*-* *:01:20",
     "binance-klines-backfill": "*-*-* *:06/10:40",
     # tradepath3a: the mark klines' minutes are hh:05, 06, 09, 10, the funding settlements' hh:11..13

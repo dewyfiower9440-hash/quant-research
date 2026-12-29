@@ -128,7 +128,7 @@ ledger.db / validator.db / research.db 열기; 연구 경로(`backtest/**`, `val
   `fundingTime` 밀리초·`markPrice`·`symbol` 필수 여부)과 가중치 헤더 → `docs/measurements/2026-12-29-tradepath3a-endpoints.md`;
   (b) `d0/budget.py`에서 두 작업의 분과 몫; (c) `prepare`의 목표 비중이 `_empty_funding()`에 달려 있지 않음;
   (d) `strategy_equity`·건강 점검·모니터에서 현금을 읽는 곳 전부. 어긋나면 멈추고 다시 제시한다.
-- [ ] 2. D0 작업 둘(테스트 먼저: 커서, 닫힌 봉만, 몫과 한도, 3회 실패, 다른 작업이 도는 분에는 묻지 않음, 응답 형식
+- [x] 2. D0 작업 둘(테스트 먼저: 커서, 닫힌 봉만, 몫과 한도, 3회 실패, 다른 작업이 도는 분에는 묻지 않음, 응답 형식
   오류), 타이머 유닛과 설치 스크립트, `docs/d0.md`. 게이트 → `code-reviewer` → 반영 → 커밋 → push → CI.
 - [ ] 3. 배포: `qr-d0-env` 재빌드, 타이머 설치·시작, 첫 두 주기의 파일 이름·행 수·`ip_used_1m_max` 확인(값은 읽지
   않는다), 결과를 측정 문서에.

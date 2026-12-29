@@ -1778,3 +1778,4 @@
 - 계획 전 조사(Explore, 공식 문서 조회)와 사용자 결정: `tradepath3`를 나눈다(3a = 청산 + 펀딩, 3b = 추가 열, 3c = 조합).
 - 1단계: 계획 저장. 엔드포인트 시험 호출 4회(`docs/measurements/2026-12-29-tradepath3a-endpoints.md`): 마크 봉은 체결 봉과 같은 12칸, `fundingRate`는 가중치 헤더가 없고 `fundingTime`이 격자에서 0~1 ms 뒤. `symbol` 없는 호출이 전 종목을 주는 것을 보았으나(문서에 없는 동작) 쓰지 않는다. 분 배정: 마크 hh:05·06·09·10, 정산 hh:11~13. (c)(d)의 코드 확인은 4·7단계에서 테스트로 묶는다.
 - 2단계: D0 작업 `binance-mark-klines-1m`(정방향 체결봉 작업을 `_forward_bars`로 일반화) / `binance-funding-settled`, 타이머 유닛 둘, `docs/d0.md` 절. `tests/d0/test_mark_funding.py` 10개(먼저 작성). 기존 테스트 한 곳의 시각을 바꿨다(소급 실행의 시험 시각 hh:06 → hh:16: hh:06이 마크 작업의 분이 됐다).
+- 2단계 리뷰(`code-reviewer`: 커밋 가능, low 3건) 반영: 정산 작업의 재시도를 시도 횟수로 자기 몫에 센다(가중치 0이라 세지 않던 것), `funding_rows(..., until_ms=)`가 거래소 시계보다 60초 넘게 앞선 정산을 버린다(커서가 미래로 가면 뒤 정산이 버려진다), `_FORWARD`가 `KLINE_FIRST_SPAN`을 쓴다. 테스트 4개 추가(미래 시각 2, 가득 찬 페이지 잇기, 재시도의 몫). 커밋 `1324d39`(CI 52489401087 성공)는 반영 전 내용이다.
