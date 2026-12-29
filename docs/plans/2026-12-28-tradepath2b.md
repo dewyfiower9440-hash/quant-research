@@ -126,12 +126,12 @@ task: tradepath2b
   않는다; 고친 목록을 기록한다).
 - [x] 5. 지원 판정: 손절 거부, 주기, 열, 신호 창 + 변동성 준비. 테스트 먼저(손절이 있는 전략이 지금 통과하는 것을 실패로
   본다). 구현 → 게이트.
-- [ ] 6. D0 요약의 IP 사용량 값. 테스트 먼저 → 구현 → 게이트 → `code-reviewer`와 `security-auditor`(2~6단계) → 반영 →
+- [x] 6. D0 요약의 IP 사용량 값. 테스트 먼저 → 구현 → 게이트 → `code-reviewer`와 `security-auditor`(2~6단계) → 반영 →
   게이트 → 커밋 → push → CI.
-- [ ] 7. 기록: ADR-090(모의매매의 자료 규약: 체결 1분봉, 결정 시각, 유니버스와 상위 M, 죽은 봉·묵은 봉, 거부 목록, 남은
+- [x] 7. 기록: ADR-090(모의매매의 자료 규약: 체결 1분봉, 결정 시각, 유니버스와 상위 M, 죽은 봉·묵은 봉, 거부 목록, 남은
   차이 = 2c), F-035(손절이 조용히 무시되던 결함), `docs/operations.md`, `docs/d0.md`, `CLAUDE.md` → 게이트 → `docs-drift`
   → 반영 → 게이트 → 커밋 → push → CI.
-- [ ] 8. D0 재빌드(타이머 정지 → `build_runtime_env.sh d0 --apply` → 시작)와 확인(csh): 다음 매시 실행의 요약에 IP 사용량
+- [x] 8. D0 재빌드(타이머 정지 → `build_runtime_env.sh d0 --apply` → 시작)와 확인(csh): 다음 매시 실행의 요약에 IP 사용량
   값이 실리는지, 소급의 완료 여부와 총 저장량, 새 읽기 모듈로 실제 D0 파일의 개수 확인(위 데이터 범위). 결과를
   `docs/measurements/2026-12-28-tradepath2b-d0-check.md`에 적는다(수치는 `result-verifier`로 다시 센다) → 게이트 → 커밋
   → push → CI.
