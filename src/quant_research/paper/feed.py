@@ -1,16 +1,16 @@
 """Paper market feed from the collected 1 s top-of-book samples (Phase 6 step 16; v2.2 A1 memory bound).
 
 The T0 collector stores `binance.um.book_ticker_1s` (ADR-003); the paper engine builds 1-minute mid-price
-bars from it (open/high/low/close of the mid, volume = sample count, quote_volume = displayed notional) and
-assembles the same point-in-time panel the backtest uses, with `available_ns` = the sample's `received_ns`
-(no modelled lag: these rows were observed live). Fills are simulated against the raw quotes that arrived
-after the order (`quotes_after`). Only compacted lake files are read: raw segments are hourly and become
-compactable one minute after their hour ends (compaction runs every 10 min), so the lake lags real time
-by roughly 61-71 minutes. The paper tick therefore waits for `coverage_ns()` instead of the wall clock.
+bars from it (open/high/low/close of the mid, volume = sample count, quote_volume = displayed notional) for
+the daily health check; no panel is assembled from them any more (tradepath2c).
+Fills are simulated against the raw quotes that arrived after the order (`quotes_after`).
+Only compacted lake files are read: raw segments are hourly and become compactable one minute after their
+hour ends (compaction runs every 10 min), so the lake lags real time by roughly 61-71 minutes.
+The paper tick therefore waits for `coverage_ns()` instead of the wall clock.
 
 Since tradepath2b (ADR-090) the tick DECIDES on D0's traded 1m klines instead (`klines`, `panel_from_klines`,
-`members`): the quote bars above serve the fills and the daily health check only, and `panel_from_bars` /
-`panel_from_quotes` are not called by the tick.
+`members`): the quote bars above serve the fills and the daily health check only. The quote-bar panels and the
+monthly bulk liquidity the tick used before that were removed by tradepath2c.
 
 Memory (analysis A-1): a 45-day window of 1 s samples is tens of millions of rows. `LakeFeed` never
 concatenates raw quotes over the decision window: it reduces each immutable lake file to partial minute bars
@@ -30,12 +30,11 @@ import polars as pl
 from quant_research.backtest.panel import MINUTE_NS, Panel, PanelConfig, assemble, decision_grid, settlements
 from quant_research.capture.compress import hour_end_ns
 from quant_research.catalog.universe_load import PIT_RULE_V2
-from quant_research.data.lake import load_bulk, read_lake_file, read_lake_rows, segment_stem
+from quant_research.data.lake import read_lake_file, read_lake_rows, segment_stem
 from quant_research.paper.engine import Quote
 from quant_research.paper.klines import KlineReport, KlineStore
 
 BOOK_TICKER = "binance.um.book_ticker_1s"
-KLINES_BULK = "binance.um.bulk.klines_1m"  # traded quote volume: the backtest's liquidity basis (A9)
 HOUR_NS = 3_600 * 10**9
 QUOTE_COLUMNS = ("symbol", "event_ns", "received_ns", "bid_price", "bid_qty", "ask_price", "ask_qty")
 _QUOTE_SCHEMA = {
@@ -138,14 +137,6 @@ def mid_minute_bars(quotes: pl.DataFrame) -> pl.DataFrame:
     return merge_partial_bars([_partial_bars(quotes)])
 
 
-def panel_from_bars(
-    bars: pl.DataFrame, symbols: list[str], config: PanelConfig, *, first_decision_ns: int, last_decision_ns: int
-) -> Panel:
-    decisions = decision_grid(first_decision_ns, last_decision_ns, config)
-    frame = assemble(decisions, symbols, bars, config)
-    return Panel(frame, settlements(None, None), [("paper-feed", bars.height)], config)
-
-
 def newest_bar(now_ns: int, config: PanelConfig) -> int:
     """Start of the newest bar whose decision (bar end + the decision delay) is not after `now_ns`."""
     tf = config.timeframe_ns
@@ -169,18 +160,6 @@ def panel_from_klines(
     decisions = decision_grid(first_bar_ns, last_bar_ns, config)
     frame = assemble(decisions, symbols, hours, config, members=members, mark_stale=True)
     return Panel(frame, settlements(None, None), [("paper-klines", hours.height)], config, universe=PIT_RULE_V2)
-
-
-def panel_from_quotes(
-    quotes: pl.DataFrame, symbols: list[str], config: PanelConfig, *, first_decision_ns: int, last_decision_ns: int
-) -> Panel:
-    return panel_from_bars(
-        mid_minute_bars(quotes),
-        symbols,
-        config,
-        first_decision_ns=first_decision_ns,
-        last_decision_ns=last_decision_ns,
-    )
 
 
 def quotes_after(quotes: pl.DataFrame, symbol: str, since_ns: int, *, until_ns: int | None = None) -> list[Quote]:
@@ -243,7 +222,6 @@ class LakeFeed:
     files_read: int = 0
     max_file_rows: int = 0
     _coverage: tuple[tuple[str, int], int | None] | None = None
-    _liquidity: dict[str, dict[str, float]] = field(default_factory=lambda: {})
     _klines: KlineStore | None = None
 
     def kline_store(self) -> KlineStore:
@@ -308,34 +286,6 @@ class LakeFeed:
 
     def quotes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
         return load_quotes(self.data_root, symbols, window)
-
-    def liquidity(self, symbols: list[str], now_ns: int) -> dict[str, float]:
-        """Mean daily TRADED quote volume per symbol over the last complete calendar month in the bulk klines
-        (the backtest ranks `pit_top_liquidity` by traded quote volume; the bookTicker bars only count samples,
-        A9). Not read by the tick since tradepath2b (it ranks on D0's klines, `klines`) and
-        by nothing else; removing it is proposed for tradepath2c. Symbols without data are absent."""
-        now = datetime.fromtimestamp(now_ns / 1e9, UTC)
-        year, month = now.year, now.month
-        out: dict[str, float] = {}
-        remaining = list(symbols)
-        for _ in range(3):  # each symbol's newest complete month, at most three back (A6-A12 review: the bulk
-            year, month = (year - 1, 12) if month == 1 else (year, month - 1)  # download fills a month per symbol)
-            key = f"{year:04d}-{month:02d}"
-            known = self._liquidity.setdefault(key, {})
-            need = [s for s in remaining if s not in known]
-            if need:
-                read = load_bulk(self.data_root, KLINES_BULK, need, [key])
-                if read.frame.height:
-                    days = read.frame.group_by("symbol").agg(
-                        (pl.col("quote_volume").sum() / (pl.col("event_ns").n_unique() / 1_440)).alias("per_day")
-                    )
-                    known.update({str(s): float(v) for s, v in days.iter_rows()})
-            for s in [s for s in remaining if s in known]:
-                out[s] = known[s]
-                remaining.remove(s)
-            if not remaining:
-                break
-        return out
 
     def covers(self, window: FeedWindow) -> bool:
         """The lake reaches the window's end AND every raw segment whose hour overlaps the window has its lake

@@ -6,7 +6,8 @@ that needs anything else is refused with its reasons: it is not decided, gets no
 Paper. Saying so is the point: before tradepath1 a combination was compiled as a plain spec (its placeholder has
 no entry, so it gave no weight: promoted to Paper and never traded, without a word) and a 1d strategy was skipped
 in silence; before tradepath2b a strategy with a time stop or an ATR stop was traded WITHOUT its stop. Each reason
-goes away when the paper path learns to do it (plans tradepath2c..4)."""
+goes away when the paper path learns to do it (plans tradepath2d..4; the rebalance schedule and the no-trade
+band are reproduced since tradepath2c)."""
 
 from __future__ import annotations
 
@@ -78,11 +79,8 @@ def unsupported_reasons(
         reasons.append(f"timeframe {spec.timeframe}: the paper feed gives bars of {', '.join(PAPER_TIMEFRAMES)}")
     if missing := sorted(data_columns(spec) - FEED_COLUMNS):
         reasons.append(f"columns the paper feed does not carry: {', '.join(missing)}")
-    if spec.execution.rebalance_bars != 1:
-        reasons.append(f"rebalance_bars {spec.execution.rebalance_bars}: paper orders at every tick")
-    if spec.execution.min_trade_weight != 0.0:
-        reasons.append(f"min_trade_weight {spec.execution.min_trade_weight}: paper has no no-trade band")
-    # tradepath2b: a stop was never looked at, so such a strategy traded without it (F-035); implemented by 2c
+    # tradepath2c: the rebalance schedule and the no-trade band are reproduced (`paper.rules`), no longer refused
+    # tradepath2b: a stop was never looked at, so such a strategy traded without it (F-035); implemented by 2d
     if spec.exit.time_stop_bars is not None:
         reasons.append(f"time_stop_bars {spec.exit.time_stop_bars}: paper has no time stop")
     if spec.exit.stop_loss_atr is not None:

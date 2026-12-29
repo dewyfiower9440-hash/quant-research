@@ -11,7 +11,6 @@ import numpy as np
 import polars as pl
 import pytest
 
-from quant_research.backtest.panel import PanelConfig
 from quant_research.config import Settings
 from quant_research.data.lake import write_frame
 from quant_research.paper.feed import (
@@ -21,7 +20,6 @@ from quant_research.paper.feed import (
     bar_mid,
     latest_mid,
     mid_minute_bars,
-    panel_from_quotes,
     quotes_after,
 )
 from quant_research.paper.klines import HOUR_SCHEMA, KlineReport
@@ -74,7 +72,7 @@ def _quotes(symbols: list[str], hours: int, seed: int = 1) -> pl.DataFrame:
     return pl.DataFrame(rows)
 
 
-def test_minute_bars_and_panel_from_quotes() -> None:
+def test_minute_bars_and_the_quote_stream() -> None:
     q = _quotes(["AAAUSDT", "BBBUSDT"], hours=3)
     bars = mid_minute_bars(q)
     assert bars.height == 2 * 180 and set(bars.columns) >= {
@@ -88,10 +86,6 @@ def test_minute_bars_and_panel_from_quotes() -> None:
     }
     assert (bars["volume"] == 6.0).all() and (bars["high"] >= bars["low"]).all()
     assert (bars["available_ns"] >= bars["event_ns"]).all()  # available after the minute started
-    cfg = PanelConfig(H, decision_delay_ns=0, latency_ns=0)
-    panel = panel_from_quotes(q, ["AAAUSDT", "BBBUSDT"], cfg, first_decision_ns=T0 + H, last_decision_ns=T0 + 2 * H)
-    assert panel.frame["decision_ns"].n_unique() == 2 and set(panel.frame["symbol"].unique()) == {"AAAUSDT", "BBBUSDT"}
-    assert panel.frame["close"].null_count() == 0
     stream = quotes_after(q, "AAAUSDT", T0 + H, until_ns=T0 + H + 30 * S)
     assert len(stream) == 4 and all(s.symbol == "AAAUSDT" and s.at_ns >= T0 + H for s in stream)
     assert latest_mid(q, "BBBUSDT", T0 + 5 * S) is not None and latest_mid(q, "ZZZ", T0) is None
@@ -163,9 +157,6 @@ class _FrameFeed:
     def _window(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
         last = window.last_ns if self.visible_until is None else min(window.last_ns, self.visible_until)
         return self.q.filter(pl.col("symbol").is_in(symbols) & pl.col("received_ns").is_between(window.first_ns, last))
-
-    def liquidity(self, symbols: list[str], now_ns: int) -> dict[str, float]:
-        return {s: v for s, v in self.liq.items() if s in symbols}
 
     def covers(self, window: FeedWindow) -> bool:
         top = self.q["received_ns"].max()
@@ -574,21 +565,6 @@ def test_paper_selects_the_universe_by_traded_quote_volume_like_the_backtest(tmp
     ledger.close()
 
 
-def test_lake_feed_liquidity_is_last_complete_months_mean_daily_quote_volume(tmp_path: Path) -> None:
-    from quant_research.paper.feed import KLINES_BULK
-
-    month_dir = tmp_path / "lake" / KLINES_BULK / "2026-10"
-    for k, sym in enumerate(["AAAUSDT", "BBBUSDT"]):
-        n = 31 * 1_440
-        frame = pl.DataFrame({"event_ns": np.arange(n, dtype=np.int64), "quote_volume": np.full(n, 10.0 * (k + 1))})
-        write_frame(frame, month_dir / f"{sym}-2026-10-20261102T000000000Z.parquet", symbol=sym)
-    feed = LakeFeed(tmp_path)
-    now = int(datetime(2026, 11, 20, tzinfo=UTC).timestamp()) * S
-    liq = feed.liquidity(["AAAUSDT", "BBBUSDT", "ZZZUSDT"], now)
-    assert liq == pytest.approx({"AAAUSDT": 10.0 * 1_440, "BBBUSDT": 20.0 * 1_440})  # per-day mean; ZZZ absent
-    assert feed.liquidity(["AAAUSDT"], now) == pytest.approx({"AAAUSDT": 10.0 * 1_440})  # cached month
-
-
 def test_approved_strategies_needs_a_passed_verdict_a_paper_state_and_carries_the_s3_baseline(tmp_path: Path) -> None:
     """A9: the paper process's read of validator.db / research.db (lifecycle state, passed verdict, the S3 daily
     returns as the degradation baseline)."""
@@ -654,16 +630,9 @@ def test_the_paper_loop_honours_stop_waits_for_a_fresh_collector_and_ticks(tmp_p
     assert asyncio.run(loop(settings, cfg, interval_s=0.0, duration_s=None, symbols=SYMBOLS)) == 0  # stops at once
 
 
-def test_symbols_without_traded_volume_are_never_selected_and_no_data_means_no_decision(tmp_path: Path) -> None:
+def test_members_without_any_kline_mean_no_decision(tmp_path: Path) -> None:
     """A6-A12 review finding 1: a missing symbol got quote volume 0 and was still ranked (ties broken
     alphabetically); with no data at all the 'top n' was the first n names."""
-    from quant_research.paper.run import select_by_liquidity
-
-    frame = pl.DataFrame({"symbol": ["AAAUSDT", "BBBUSDT", "CCCUSDT"], "member": [True, True, True]})
-    picked = select_by_liquidity(frame, {"CCCUSDT": 1.0, "BBBUSDT": 5.0}, n=2)
-    assert picked.filter(pl.col("selected"))["symbol"].to_list() == ["BBBUSDT", "CCCUSDT"]  # AAA has no data
-    only_one = select_by_liquidity(frame, {"CCCUSDT": 1.0}, n=2)
-    assert only_one.filter(pl.col("selected"))["symbol"].to_list() == ["CCCUSDT"]
     settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
     blind = _FrameFeed(q, visible_until=NOW, liq={})
     out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[strat], feed=blind)
@@ -672,39 +641,17 @@ def test_symbols_without_traded_volume_are_never_selected_and_no_data_means_no_d
     ledger.close()
 
 
-def test_liquidity_takes_each_symbols_newest_month_so_a_partly_downloaded_month_does_not_hide_it(
-    tmp_path: Path,
-) -> None:
-    """A6-A12 review finding 2: the bulk download goes symbol by symbol; a month holding only some symbols was
-    cached and the others vanished (counted as the least liquid) until the download finished."""
-    from quant_research.paper.feed import KLINES_BULK
-
-    def write(sym: str, month: str, qv: float) -> None:
-        n = 30 * 1_440
-        frame = pl.DataFrame({"event_ns": np.arange(n, dtype=np.int64), "quote_volume": np.full(n, qv)})
-        write_frame(
-            frame, tmp_path / "lake" / KLINES_BULK / month / f"{sym}-{month}-20261102T000000000Z.parquet", symbol=sym
-        )
-
-    write("AAAUSDT", "2026-10", 1.0)  # October already downloaded for AAA only
-    write("AAAUSDT", "2026-09", 9.0)
-    write("BBBUSDT", "2026-09", 2.0)
-    now = int(datetime(2026, 11, 20, tzinfo=UTC).timestamp()) * S
-    liq = LakeFeed(tmp_path).liquidity(["AAAUSDT", "BBBUSDT"], now)
-    assert liq == pytest.approx({"AAAUSDT": 1.0 * 1_440, "BBBUSDT": 2.0 * 1_440})  # BBB from its newest month
-
-
-def test_a_spec_with_a_rebalance_schedule_is_not_decided_by_paper(tmp_path: Path) -> None:
-    """B5 review 5: paper orders every tick at the latest target and does not implement `rebalance_bars` /
-    `min_trade_weight`; such a spec would trade far more than its backtest. It is left alone and reported."""
+def test_a_spec_with_a_rebalance_schedule_orders_only_on_its_schedule(tmp_path: Path) -> None:
+    """B5 review 5: paper ordered every tick at the latest target, so such a spec would have traded far more than
+    its backtest and was refused. Since tradepath2c the tick follows the engines' schedule: NOW's decision
+    (hour 99 of the fixture's day grid) is not one of the 24-bar rebalance bars, so nothing goes out, by name."""
     settings, ledger, policy, strat, cfg, q, _clock = _paper_setup(tmp_path)
     body = strat.spec.model_dump(mode="json")
     body["execution"] = {**body["execution"], "rebalance_bars": 24}
     scheduled = Strategy(strat.spec_hash, StrategySpec.model_validate(body), strat.state)
     feed = _FrameFeed(q, visible_until=NOW)
     out = tick(settings, cfg, ledger, policy, now_ns=NOW, symbols=SYMBOLS, strategies=[scheduled], feed=feed)
-    reasons = cast(dict[str, list[str]], out["unsupported"])[strat.spec_hash]
-    assert len(reasons) == 1 and reasons[0].startswith("rebalance_bars")
+    assert "unsupported" not in out and out["off_schedule"] == [strat.spec_hash]
     assert out["submitted"] == 0 and ledger.open_orders() == []
     ledger.close()
 

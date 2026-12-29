@@ -8,7 +8,8 @@ heartbeat, a STOP file, dependence on the collector heartbeat; one tick every `-
      holdout verdict passed and that the paper path can reproduce (`paper.support`; the others are reported in
      the summary's `unsupported` and neither decided nor promoted), build the backtest's panel of the
      strategy's timeframe from D0's traded klines (tradepath2b: universe v2 members, the judged top-M, stale and
-     dead bars), compile the spec, take the newest decision's target weights, size them with the paper capital,
+     dead bars), compile the spec, take the newest decision's target weights and, on the strategy's
+     rebalance bars, size them on its own compounding equity outside the no-trade band (`paper.rules`),
      check the risk policy (`risk.limits`, signed policy or refuse everything), submit idempotent orders;
   3. reconcile positions; write the heartbeat; record divergence inputs for the measurement report.
 
@@ -33,6 +34,8 @@ import numpy as np
 import polars as pl
 import structlog
 
+from quant_research.backtest.costs import CostModel
+from quant_research.backtest.engines import forced_exit_rate
 from quant_research.backtest.market import prepare
 from quant_research.backtest.panel import PanelConfig, select_top_liquidity
 from quant_research.backtest.panel_store import rank_volumes, top_m_by_month
@@ -41,7 +44,7 @@ from quant_research.capture.lock import AlreadyRunningError, InstanceLock
 from quant_research.capture.run import Health
 from quant_research.config import Settings, load_settings
 from quant_research.log import configure_logging
-from quant_research.paper.engine import plan_orders, simulate_fills, slippage_bps
+from quant_research.paper.engine import client_id, plan_orders, simulate_fills, slippage_bps
 from quant_research.paper.feed import (
     FeedWindow,
     LakeFeed,
@@ -52,15 +55,16 @@ from quant_research.paper.feed import (
     panel_from_klines,
     quotes_after,
 )
-from quant_research.paper.ledger import OrderIntent, PaperLedger
+from quant_research.paper.ledger import OrderIntent, PaperLedger, Side
 from quant_research.paper.monitor import (
     StrategyFill,
     check_paper_health,
     daily_returns_from_fills,
     promote_validated,
 )
+from quant_research.paper.rules import FLAT, band_holds, on_schedule, strategy_equity
 from quant_research.paper.support import request_top_m, unsupported_reasons
-from quant_research.risk.limits import Exposure, Limits, approve_in_order
+from quant_research.risk.limits import Exposure, approve_in_order
 from quant_research.risk.policy import (
     FakeVerifier,
     Policy,
@@ -81,18 +85,11 @@ HOUR_NS = 3_600 * 10**9
 POLICY_KEY_BYTES = 32  # what tools/paper_policy.py init-key writes; a shorter key is refused
 DAY_NS = 24 * HOUR_NS
 MINUTE_NS = 60 * 10**9
+QTY_STEP = 1e-6  # `plan_orders` rounds an order down to this step: a close may be that much short
+PAPER_FEE = CostModel().fee  # the backtest's fee rate on every fill (ADR-091)
+FORCED_EXIT_RATE = forced_exit_rate(CostModel(), "L1")  # a close booked without a quote (ADR-087, ADR-091)
 FILL_PAD_NS = 5 * 60 * 10**9  # quotes this long before the earliest arrival (reference mid for slippage)
 HEALTH_LOOKBACK_DAYS = 45  # the daily health check's mid closes (quote bars: one lake file per hour)
-DEFAULT_LIMITS = Limits(
-    max_gross_notional=20_000.0,
-    max_symbol_notional=8_000.0,
-    max_leverage=2.0,
-    max_daily_loss=500.0,
-    max_weekly_loss=1_500.0,
-    max_total_loss=3_000.0,
-    max_orders_per_minute=30,
-    max_order_notional=5_000.0,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +243,30 @@ def health_due(feed: MarketFeed, *, now_ns: int, last_day: int | None) -> bool:
     return feed.covers(FeedWindow(midnight - HOUR_NS, midnight - 1))
 
 
+def run_health_check(
+    feed: MarketFeed,
+    ledger: PaperLedger,
+    lifecycle: LifecycleLedger,
+    traded: Sequence[Strategy],
+    cfg: PaperConfig,
+    *,
+    now_ns: int,
+    last_day: int | None,
+) -> int | None:
+    """The loop's daily health check, when it is due (`health_due`). Returns the UTC day it last ran for:
+    today's after a run, `last_day` unchanged otherwise. It reads the closes of every symbol the checked
+    strategies filled (`health_symbols`): the check marks fills only, and the feed keeps every minute bar it
+    read (the whole universe was 16 x more)."""
+    if not health_due(feed, now_ns=now_ns, last_day=last_day):
+        return last_day
+    names = health_symbols(ledger, [s.spec_hash for s in traded])
+    bars = feed.bars(names, FeedWindow(now_ns - HEALTH_LOOKBACK_DAYS * DAY_NS, now_ns))
+    moved = paper_health(ledger, lifecycle, bars, list(traded), cfg, now_ns=now_ns)
+    if moved:
+        log.warning("paper.degraded", moved=moved)
+    return now_ns // DAY_NS
+
+
 def paper_verifier(data_root: Path) -> Verifier:
     """HMAC with <data_root>/paper/policy.key (made by tools/paper_policy.py init-key). Nothing verifies (fail
     closed) without a key, with one shorter than `POLICY_KEY_BYTES`, with one that anybody but its owner can read
@@ -287,7 +308,22 @@ def load_policy(data_root: Path, store: PolicyStore, *, now_ns: int) -> None:
         store.apply(message, bytes.fromhex(sig.read_text(encoding="utf-8").strip()), now_ns=now_ns)
 
 
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """A strategy's newest decision: its signed target weights (symbols without a view left out), whether that
+    decision is one of its rebalance bars (`paper.rules.on_schedule`), and the symbols whose newest bar is dead."""
+
+    weights: dict[str, float]
+    on_schedule: bool
+    dead: frozenset[str]
+
+
 def target_weights(spec: StrategySpec, frame: pl.DataFrame, config: PanelConfig) -> dict[str, float]:
+    """The newest decision's signed target weights per symbol: `newest_decision(...).weights`."""
+    return newest_decision(spec, frame, config).weights
+
+
+def newest_decision(spec: StrategySpec, frame: pl.DataFrame, config: PanelConfig) -> Decision:
     """The newest decision's signed target weights per symbol (0 when the spec has no view), as the backtest's
     `prepare` gives them on a real panel (tradepath2b): a `pit_top_liquidity` spec selects its n symbols by the
     30-day traded quote volume (`select_top_liquidity`), a bar that traded nothing carries no target (ADR-087:
@@ -301,9 +337,13 @@ def target_weights(spec: StrategySpec, frame: pl.DataFrame, config: PanelConfig)
         spec, compiled, frame, _empty_funding(), fidelity="L1", config_latency_ns=config.latency_ns, dead_bars=True
     )
     if targets.weight.shape[0] == 0:
-        return {}
+        return Decision({}, False, frozenset())
     last = targets.weight[-1]
-    return {s: float(w) for s, w in zip(market.symbols, last, strict=True) if math.isfinite(float(w)) and w != 0.0}
+    weights = {s: float(w) for s, w in zip(market.symbols, last, strict=True) if math.isfinite(float(w)) and w != 0.0}
+    dead: frozenset[str] = frozenset()
+    if market.dead is not None:
+        dead = frozenset(s for s, gone in zip(market.symbols, market.dead[-1], strict=True) if bool(gone))
+    return Decision(weights, on_schedule(market.decisions, spec.execution.rebalance_bars), dead)
 
 
 def tradable(
@@ -377,20 +417,6 @@ def apply_top_m(frame: pl.DataFrame, spans: pl.DataFrame | None, m: int) -> pl.D
     return out.with_columns((pl.col("member") & pl.col("_top").fill_null(False)).alias("member")).drop("_month", "_top")
 
 
-def select_by_liquidity(frame: pl.DataFrame, liquidity: dict[str, float], *, n: int) -> pl.DataFrame:
-    """Not used by the tick since tradepath2b (it ranks like the backtest, `select_top_liquidity` on the 30-day
-    traded quote volume of D0's klines); kept with its test, removal is proposed for tradepath2c.
-
-    `selected` = the n members with the largest traded quote volume (one value per symbol for the month, ties by
-    name). Symbols without a value are never selected (A6-A12 review: they were ranked as 0 and could be picked;
-    the backtest's selector leaves them out). Ranking the monthly value directly also avoids weighting it by the
-    number of bookTicker bars, which a collection gap would distort."""
-    top = [s for s, _v in sorted(liquidity.items(), key=lambda kv: (-kv[1], kv[0]))]
-    members = set(frame.filter(pl.col("member"))["symbol"].unique().to_list())
-    chosen = [s for s in top if s in members][:n]
-    return frame.with_columns((pl.col("member") & pl.col("symbol").is_in(chosen)).alias("selected"))
-
-
 def _empty_funding() -> pl.DataFrame:
     return pl.DataFrame(schema={"symbol": pl.String, "event_ns": pl.Int64, "rate": pl.Float64, "mark": pl.Float64})
 
@@ -452,7 +478,9 @@ def tick(
         )
         fills = simulate_fills(intent, stream, arrive_ns=arrive, max_wait_ns=cfg.max_wait_ns)
         for f in fills:
-            ledger.fill(o.client_id, f.qty, f.price, fee=f.qty * f.price * 0.0005, liquidity=f.liquidity, at_ns=f.at_ns)
+            ledger.fill(
+                o.client_id, f.qty, f.price, fee=f.qty * f.price * PAPER_FEE, liquidity=f.liquidity, at_ns=f.at_ns
+            )
             summary["settled"] = int(cast(int, summary["settled"])) + 1
         still = ledger.order(o.client_id)
         if still is not None and still.state in ("ACKED", "PARTIALLY_FILLED"):  # the whole window was simulated
@@ -556,13 +584,37 @@ def tick(
         summary["waiting_bars"] = len(stale)
         return summary
     prices = {s: m for s in fresh if (m := bar_mid(hours, s, now_ns)) is not None}  # the newest hour's close
-    # a position without a price gets no order (`plan_orders` skips it): a symbol that left the universe and
-    # whose bars ended is held until somebody closes it, so it is named at every tick that gets this far
-    unpriced = sorted({s for (_h, s), qty in held.items() if abs(qty) > 1e-12 and s not in prices})
+    # the newest close the window holds for each symbol, carried when its newest hour is missing (as the backtest
+    # marks a position on a bar without data): the strategy's equity and a forced exit read it
+    marks = {
+        str(s): float(c)
+        for s, c in hours.sort("event_ns")
+        .group_by("symbol", maintain_order=True)
+        .agg(pl.col("close").last())
+        .iter_rows()
+    }
+    # a position without a price gets no order (`plan_orders` skips it): a held symbol with no close in the
+    # window, or a member whose newest bar has not arrived, is named at every tick that gets this far
+    # tradepath2c: a held symbol that is no member any more is closed, at the last close the window holds for it
+    # (D0 collects no bar of it, so it has no fresh price); the backtest has no such rule (a position in a symbol
+    # whose bars ended stays there), this is the paper process's own
+    left = {s for (_h, s), qty in held.items() if abs(qty) > FLAT and s not in current and s in marks}
+    order_prices = {**{s: marks[s] for s in left}, **prices}
+    unpriced = sorted({s for (_h, s), qty in held.items() if abs(qty) > FLAT and s not in order_prices})
     if unpriced:
         summary["held_without_price"] = unpriced
         log.warning("paper.held_without_price", symbols=unpriced)
-    capital_each = cfg.capital / max(1, len(kept))  # equal capital per approved strategy
+    # tradepath2c (ADR-091): weights are fractions of the strategy's OWN compounding equity, as in the engines:
+    # its starting capital (equal per approved strategy) + the cash flow of its fills + its positions at `marks`
+    capital_each = cfg.capital / max(1, len(kept))
+    if kept and not no_data:  # it moves with the number of strategies (ADR-091): every deciding tick says it
+        summary["capital_each"] = capital_each
+    dead_of: dict[str, frozenset[str]] = {}
+    off_schedule: list[str] = []
+    equity_unknown: list[str] = []
+    exhausted: list[str] = []
+    equities: dict[str, float] = {}
+    band_held: dict[str, list[str]] = {}
     targets: dict[str, dict[str, float]] = {}
     decided: dict[str, int] = {}
     deciding = [] if no_data else kept
@@ -578,9 +630,52 @@ def tick(
                 continue
             if st.top_m not in frames:
                 frames[st.top_m] = apply_top_m(panel.frame, spans, cast(int, st.top_m))
-            weights = target_weights(st.spec, frames[st.top_m], config)
-            targets[st.spec_hash] = {s: w * capital_each for s, w in weights.items()}
+            decision = newest_decision(st.spec, frames[st.top_m], config)
+            own = {s: q for (h, s), q in held.items() if h == st.spec_hash and abs(q) > FLAT}
+            # what it holds stays as it is unless a rule below says otherwise (a target of the held notional = no order)
+            # ... and what MUST be closed is closed whatever the schedule or the equity says: a dead bar (the
+            # engines) and a symbol that left the universe, also while D0 still has bars of it (paper's rule)
+            keep = {s: 0.0 if s in decision.dead or s in left else q * prices[s] for s, q in own.items() if s in prices}
             decided[st.spec_hash] = last_bar + tf + config.decision_delay_ns
+            dead_of[st.spec_hash] = decision.dead
+            if not decision.on_schedule:
+                targets[st.spec_hash] = keep  # between rebalance bars nothing else goes out
+                off_schedule.append(st.spec_hash)
+                continue
+            equity = strategy_equity(capital_each, ledger.strategy_fills(st.spec_hash), marks)
+            if equity is None:  # a held symbol without any bar in the window: no size can be computed
+                targets[st.spec_hash] = keep
+                equity_unknown.append(st.spec_hash)
+                continue
+            equities[st.spec_hash] = equity
+            if equity <= 0:  # nothing left to size on: close what is held, open nothing
+                targets[st.spec_hash] = {}
+                exhausted.append(st.spec_hash)
+                continue
+            band = st.spec.execution.min_trade_weight
+            wanted = {s: w * equity for s, w in decision.weights.items()}
+            banded = sorted(
+                s
+                for s, w in decision.weights.items()
+                if s in prices and band_holds(w, own.get(s, 0.0), prices[s], equity, band)
+            )
+            for s in banded:
+                wanted[s] = keep[s]
+            if banded:
+                band_held[st.spec_hash] = banded
+            targets[st.spec_hash] = wanted
+    if off_schedule:
+        summary["off_schedule"] = sorted(off_schedule)
+    if equities:
+        summary["equity"] = {h: equities[h] for h in sorted(equities)}
+    if equity_unknown:
+        summary["equity_unknown"] = sorted(equity_unknown)
+        log.warning("paper.equity_unknown", strategies=sorted(equity_unknown))
+    if exhausted:
+        summary["equity_exhausted"] = sorted(exhausted)
+        log.error("paper.equity_exhausted", strategies=sorted(exhausted))
+    if band_held:
+        summary["band_held"] = {h: band_held[h] for h in sorted(band_held)}
     if decided:
         summary["decisions"] = {h: decided[h] for h in sorted(decided)}
     # every strategy trades against ITS OWN position at ITS OWN decision time (`paper.engine.plan_orders`, one call
@@ -590,6 +685,48 @@ def tick(
     # an approved strategy that was not decided at this tick (a member without klines) is left as it is
     undecided = {st.spec_hash for st in kept} - set(targets)
     holders = {h for (h, _s), q in held.items() if abs(q) > 1e-12} - undecided
+    # tradepath2c: a position that must be closed and that quotes could not close is closed here. "Must" = its
+    # newest bar is dead, its symbol left the universe, or its strategy is no longer approved; "could not" = the
+    # newest order of that strategy in that symbol was a reduce-only order for the WHOLE position (a close, not a
+    # partial reduction: review), placed at this decision or the one before (not an old leftover), and it was
+    # canceled after its whole fill window without a single fill. Quotes come first
+    approved = {st.spec_hash for st in kept}
+    span_of = {st.spec_hash: TIMEFRAME_NS[st.spec.timeframe] for st in kept}
+    forced_n = 0
+    for (spec_hash, symbol), qty in sorted(filled.items()):
+        if abs(qty) <= FLAT or spec_hash in undecided or held.get((spec_hash, symbol), 0.0) != qty:
+            continue  # nothing held, a strategy left as it is, or an order of it is still open
+        must = spec_hash not in approved or symbol in left or symbol in dead_of.get(spec_hash, frozenset())
+        mark = marks.get(symbol)
+        if not must or mark is None:
+            continue
+        decision_ns = decided.get(spec_hash, decision_1h)
+        last = ledger.last_order(spec_hash, symbol)
+        if (
+            last is None
+            or last.state != "CANCELED"
+            or last.filled_qty != 0.0
+            or not last.reduce_only
+            or last.qty < abs(qty) - QTY_STEP
+            or last.decision_ns < decision_ns - span_of.get(spec_hash, HOUR_NS)
+        ):
+            continue
+        forced_id = client_id(cfg.run_id, spec_hash, symbol, decision_ns, 1)  # sequence 0 is the ordinary order
+        if ledger.order(forced_id) is not None:
+            continue
+        side: Side = "sell" if qty > 0 else "buy"
+        ledger.submit(
+            OrderIntent(forced_id, cfg.run_id, spec_hash, cfg.venue, symbol, side, abs(qty), None, True, decision_ns)
+        )
+        ledger.ack(forced_id, f"paper-forced-{forced_id[:8]}")
+        fee = abs(qty) * mark * FORCED_EXIT_RATE
+        ledger.fill(forced_id, abs(qty), mark, fee=fee, liquidity="taker", at_ns=now_ns, forced=True)
+        log.warning("paper.forced_exit", spec_hash=spec_hash, symbol=symbol, qty=qty, price=mark, fee=fee)
+        held[(spec_hash, symbol)] = 0.0
+        filled[(spec_hash, symbol)] = 0.0
+        forced_n += 1
+    if forced_n:
+        summary["forced_exits"] = forced_n
     for spec_hash in sorted(set(targets) | holders):
         intents.extend(
             plan_orders(
@@ -599,14 +736,14 @@ def tick(
                 decision_ns=decided.get(spec_hash, decision_1h),
                 targets=targets.get(spec_hash, {}),
                 positions={s: q for (h, s), q in held.items() if h == spec_hash},
-                prices=prices,
+                prices=order_prices,
                 min_notional=cfg.min_notional,
                 filled={s: q for (h, s), q in filled.items() if h == spec_hash},
             )
         )
     intents = [i for i in intents if ledger.order(i.client_id) is None]  # an existing id is not re-checked
-    exposure = account_exposure(ledger, prices, capital=cfg.capital, now_ns=now_ns)
-    signed = [(i.symbol, i.qty * prices.get(i.symbol, 0.0) * (1 if i.side == "buy" else -1)) for i in intents]
+    exposure = account_exposure(ledger, order_prices, capital=cfg.capital, now_ns=now_ns)
+    signed = [(i.symbol, i.qty * order_prices.get(i.symbol, 0.0) * (1 if i.side == "buy" else -1)) for i in intents]
     for intent, violations in zip(intents, approve_in_order(signed, exposure, active.limits), strict=True):
         if violations:
             summary["refused"] = int(cast(int, summary["refused"])) + 1
@@ -672,17 +809,9 @@ async def loop(
                     if lifecycle is not None:
                         ref = f"paper:{cfg.run_id}"
                         promote_validated(lifecycle, [s.spec_hash for s in traded], evidence_ref=ref)
-                        if health_due(feed, now_ns=now_ns, last_day=health_day):
-                            first_ns = now_ns - HEALTH_LOOKBACK_DAYS * DAY_NS
-                            # the closes of every symbol the checked strategies filled: the check marks
-                            # fills only, and the feed keeps every minute bar it read (the whole universe
-                            # was 16 x more)
-                            names = health_symbols(ledger, [s.spec_hash for s in traded])
-                            bars = feed.bars(names, FeedWindow(first_ns, now_ns))
-                            moved = paper_health(ledger, lifecycle, bars, traded, cfg, now_ns=now_ns)
-                            if moved:
-                                log.warning("paper.degraded", moved=moved)
-                            health_day = now_ns // DAY_NS
+                        health_day = run_health_check(
+                            feed, ledger, lifecycle, traded, cfg, now_ns=now_ns, last_day=health_day
+                        )
                     summary = tick(
                         settings, cfg, ledger, policy, now_ns=now_ns, symbols=symbols, strategies=strategies, feed=feed
                     )

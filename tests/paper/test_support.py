@@ -134,15 +134,10 @@ def test_a_column_the_feed_does_not_carry_is_refused_by_name(op: str) -> None:
     assert any(r.startswith("columns") and op in r for r in reasons)
 
 
-def test_a_rebalance_schedule_and_a_no_trade_band_are_refused() -> None:
-    assert any(
-        r.startswith("rebalance_bars")
-        for r in unsupported_reasons(_hourly(execution__rebalance_bars=24), lookback_days=45)
-    )
-    assert any(
-        r.startswith("min_trade_weight")
-        for r in unsupported_reasons(_hourly(execution__min_trade_weight=0.02), lookback_days=45)
-    )
+def test_a_rebalance_schedule_and_a_no_trade_band_are_reproduced_not_refused() -> None:
+    """tradepath2c: the tick follows the engines' schedule and band (`tests/paper/test_tick_rules.py`)."""
+    assert unsupported_reasons(_hourly(execution__rebalance_bars=24), lookback_days=45) == ()
+    assert unsupported_reasons(_hourly(execution__min_trade_weight=0.02), lookback_days=45) == ()
 
 
 def test_a_vol_window_that_fills_the_decision_window_is_refused_and_one_bar_shorter_is_not() -> None:
@@ -173,7 +168,6 @@ def test_every_reason_of_a_strategy_is_reported_not_only_the_first() -> None:
     assert [r.split(" ")[0].rstrip(":") for r in reasons] == [
         "timeframe",
         "columns",
-        "rebalance_bars",
         "time_stop_bars",
     ]
     daily = unsupported_reasons(_hourly(timeframe="1d"), lookback_days=45)  # 96 daily bars do not fit 44 days

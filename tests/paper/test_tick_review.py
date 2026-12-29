@@ -216,9 +216,11 @@ def test_the_lake_feed_reports_what_its_reader_left_out(tmp_path: Path) -> None:
     assert feed.kline_report() == KlineReport()
 
 
-def test_a_held_symbol_that_left_the_universe_is_named_when_it_has_no_price(tmp_path: Path) -> None:
-    """Re-review finding 2: a position in a symbol that is no member any more and has no fresh bar gets no order
-    (no price to size it with) and, since only members are `stale`, nothing named it. The tick now says so."""
+def test_a_held_symbol_that_left_the_universe_gets_a_closing_order_at_its_last_close(tmp_path: Path) -> None:
+    """Re-review finding 2 (tradepath2b): a position in a symbol that is no member any more and has no fresh bar
+    got no order (no price to size it with) and nothing named it; it was then named in `held_without_price`.
+    Since tradepath2c it is closed: the order is sized at the last close the window holds for it
+    (`tests/paper/test_forced_exit.py` follows that order to its fill, or to a forced exit)."""
     settings, ledger, policy, strat, cfg, q, clock = _paper_setup(tmp_path)
     wide = _wide(strat)
     feed = _ReviewFeed(q, visible_until=NOW)
@@ -235,9 +237,11 @@ def test_a_held_symbol_that_left_the_universe_is_named_when_it_has_no_price(tmp_
     clock["t"], feed.visible_until = after, after
     out = tick(settings, cfg, ledger, policy, now_ns=after, symbols=None, strategies=[wide], feed=feed)
 
-    assert out["held_without_price"] == [GONE] and "stale" not in out and "waiting_bars" not in out
-    assert GONE not in {o.symbol for o in ledger.open_orders()}  # still held: closing it is not decided here
-    assert (wide.spec_hash, GONE) in ledger.strategy_positions()
+    assert "held_without_price" not in out and "stale" not in out and "waiting_bars" not in out
+    closing = [o for o in ledger.open_orders() if o.symbol == GONE]
+    held = ledger.strategy_positions()[(wide.spec_hash, GONE)]
+    assert len(closing) == 1 and closing[0].side == ("sell" if held > 0 else "buy")
+    assert closing[0].qty == pytest.approx(abs(held), abs=1e-6)  # the whole position, to the quantity step
     ledger.close()
 
 

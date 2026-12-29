@@ -443,7 +443,7 @@ Stack: Python (uv)
   Open: delisted symbols whose files end (stale, the
   position stays), the effect of dead bars on 1h / 4h results (datafill counted the bars from the lake, two items
   below; no 1h / 4h shard was built), the paper side (dead / stale rules applied since tradepath2b, the forced-exit cost
-  still absent (tradepath2c); the vol condition is checked before deciding since tradepath1: a vol warm-up of the
+  since tradepath2c; the vol condition is checked before deciding since tradepath1: a vol warm-up of the
   feed's decision span, 139 of its 140 days since tradepath2b, or longer is refused in the tick's `unsupported`), `search/s1.py` `expected_weight` no longer equals `prepare` for
   `equal` / `equal_capped` (its docstring says so since datafix). `tools/measure_dead_exposure.py --root ... [--build] [--write]`
 - Research panels open research-window months only (datafix, 2026-12-27, F-032, "ADR-087 보강 3" in
@@ -490,7 +490,7 @@ Stack: Python (uv)
   with a non-finite limit. Linux unit `deploy/systemd/qr-paper.service`, `tools/build_runtime_env.sh paper`
   (copied install, `/home/csh/dev/qr-paper-env`), `tools/install_systemd_units.sh --expect-paper`. Deferred to
   tradepath4: a finite check inside `risk/limits.py`, policy rollback after a restart. The supported set is wider
-  since tradepath2b (two items below: 1h / 4h / 1d, volume columns, 139 of 140 days). Next then: `tradepath2` (1d / 4h,
+  since tradepath2b (two items below: 1h / 4h / 1d, volume columns, 139 of 140 days) and tradepath2c (`rebalance_bars` / `min_trade_weight` no longer refused). Next then: `tradepath2` (1d / 4h,
   universe v2 and top-M, dead / stale bars, calibrated cost), `tradepath3` (funding cash flow, extra columns,
   combinations), `tradepath4` (divergence and slippage records, holdout-day guard, shadow stage)
 - Data for the paper process (tradepath2a, 2026-12-28, ADR-089, runbook `docs/operations.md` §42, budget table
@@ -515,7 +515,7 @@ Stack: Python (uv)
   1d with the research decision time = bar end + 1 min, symbols = the catalog's v2 members of the 140-day
   lookback, `apply_top_m` for a strategy whose passed request was a top-30 cell, dead bar = target 0, stale bar =
   no order; decides nothing on `no_data` / `klines_unreadable` / `no_universe`, waits `settle_ns` 10 min for
-  today's members only; a held symbol without a price is named in `held_without_price` and NOT closed). `tests/paper/test_parity.py` holds the newest row's target weights to
+  today's members only; a held symbol without a price is named in `held_without_price` and NOT closed: closed since tradepath2c when the window holds a close for it). `tests/paper/test_parity.py` holds the newest row's target weights to
   `prepare(..., dead_bars=True)` on the same bars (OHLC bit-equal, volumes rel 1e-12, weights rel 1e-9).
   `paper/support.py` now also refuses time stops and ATR stops (they were traded WITHOUT the stop), signal windows
   that do not fit, and a strategy whose judged universe is unknown (`request_top_m`, held to
@@ -523,9 +523,27 @@ Stack: Python (uv)
   the future): paper never reads it. `d0.run_done` logs `ip_used_1m` / `ip_used_1m_max`. Differences that remain
   are listed in ADR-090 (panel length vs the validator's warm-up for EMA-like values is NOT measured; past members
   have no D0 bars; REST vs bulk klines unverified because the overlap is holdout). `LakeFeed.liquidity` and
-  `select_by_liquidity` are unused. The catalog's universe is stale (2026-11): the bulk universe port comes before
-  the paper unit is started. Next: `tradepath2c` (rebalance schedule, band, stops, equity-based sizing, fees and
-  calibrated cost, forced-exit cost)
+  `select_by_liquidity` were unused (removed by tradepath2c). The catalog's universe is stale (2026-11): the bulk universe port comes before
+  the paper unit is started. Next: `tradepath2c` (the item below)
+- The paper process orders by the engines' rules (tradepath2c, 2026-12-29, ADR-091, runbook `docs/operations.md`
+  §44; nothing installed or started, no real DB opened, no strategy has passed yet): `paper/rules.py` (pure:
+  `on_schedule` = the engines' `rebalance_schedule` at the newest decision, `strategy_equity` = starting capital +
+  the strategy's fills + its positions at the newest close the window holds, `band_holds` = the engines' band
+  condition); the tick (`paper/run.py` `newest_decision`) orders only on a rebalance bar (`off_schedule`), sizes
+  `weight x equity` (`equity`, `equity_unknown`, `equity_exhausted`), leaves a same-side change inside the band
+  (`band_held`), charges `CostModel().fee`. A position that MUST be closed (dead bar, a symbol that left the
+  universe, a strategy no longer approved) gets a reduce-only order at quotes first; when that order (the whole position, of this
+  decision or the one before) was canceled without a single fill, the next tick closes it in the ledger at the last close the window holds for
+  `forced_exit_rate` (`fill.forced` = 1, migration `paper/migrations/0002_fill_forced.sql`, summary
+  `forced_exits`; a fictional fill, later than the engines' and also after a mere quote-collection gap). Closing a
+  symbol that left the universe is paper's OWN rule (the backtest keeps such a position). `support.py` no longer
+  refuses `rebalance_bars` / `min_trade_weight`; stops are still refused. The rules are held to the engines by
+  tests, the whole position path is NOT (quotes vs `exec_open`). The starting capital is `capital / strategies`, so
+  it moves when the number of strategies does. `run_health_check` is the loop's health block as a tested function.
+  Summary `capital_each` says the value each deciding tick used (a drop can make a losing strategy `equity_exhausted`).
+  Removed: `LakeFeed.liquidity` (with `KLINES_BULK`), `select_by_liquidity`, `panel_from_bars`, `panel_from_quotes`, `DEFAULT_LIMITS`
+  (`mid_minute_bars` and `plan_portfolio` stay: tests need them). Next: `tradepath2d` (time and ATR stops with
+  per-position state in the ledger)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

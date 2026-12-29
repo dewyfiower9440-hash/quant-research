@@ -79,6 +79,15 @@ def chain_hash(prev_hash: str, kind: str, ref: str, payload: str, at_ns: int) ->
     return hashlib.sha256(f"{prev_hash}|{kind}|{ref}|{payload}|{at_ns}".encode()).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class LastOrder:
+    state: OrderState
+    filled_qty: float
+    reduce_only: bool
+    qty: float
+    decision_ns: int
+
+
 class PaperLedger:
     def __init__(self, conn: sqlite3.Connection, *, now_ns: Callable[[], int] = time.time_ns) -> None:
         self.conn = conn
@@ -221,7 +230,19 @@ class PaperLedger:
         """The venue state is unknown: query only from here on (§11); a resubmit is refused by `submit`."""
         return self._move(client_id, "UNCERTAIN", "uncertain", {"why": why})
 
-    def fill(self, client_id: str, qty: float, price: float, *, fee: float, liquidity: str, at_ns: int) -> OrderRow:
+    def fill(
+        self,
+        client_id: str,
+        qty: float,
+        price: float,
+        *,
+        fee: float,
+        liquidity: str,
+        at_ns: int,
+        forced: bool = False,
+    ) -> OrderRow:
+        """`forced` (tradepath2c): booked without a quote, at the last close the paper process knew. Its journal
+        entry says so; an ordinary fill's entry is unchanged."""
         cur = self.order(client_id)
         if cur is None:
             raise LedgerError(f"unknown order {client_id}")
@@ -234,12 +255,19 @@ class PaperLedger:
         if dst not in TRANSITIONS[cur.state]:
             raise LedgerError(f"order {client_id}: {cur.state} -> {dst} is not allowed")
         with self.transaction():
-            self._append(
-                "fill", client_id, {"qty": qty, "price": price, "fee": fee, "liquidity": liquidity, "at_ns": at_ns}
-            )
+            payload: dict[str, object] = {
+                "qty": qty,
+                "price": price,
+                "fee": fee,
+                "liquidity": liquidity,
+                "at_ns": at_ns,
+            }
+            if forced:
+                payload["forced"] = True
+            self._append("fill", client_id, payload)
             self.conn.execute(
-                "insert into fill(client_id, qty, price, fee, at_ns, liquidity) values (?,?,?,?,?,?)",
-                (client_id, qty, price, fee, at_ns, liquidity),
+                "insert into fill(client_id, qty, price, fee, at_ns, liquidity, forced) values (?,?,?,?,?,?,?)",
+                (client_id, qty, price, fee, at_ns, liquidity, int(forced)),
             )
             self.conn.execute(
                 "update order_ set state = ?, filled_qty = filled_qty + ?, updated_ns = ? where client_id = ?",
@@ -304,6 +332,19 @@ class PaperLedger:
             rest = float(qty) - float(filled)
             out[key] = out.get(key, 0.0) + (rest if side == "buy" else -rest)
         return out
+
+    def last_order(self, spec_hash: str, symbol: str) -> LastOrder | None:
+        """The newest order of one strategy in one symbol."""
+        row = self.conn.execute(
+            "select state, filled_qty, reduce_only, qty, decision_ns from order_ "
+            "where spec_hash = ? and symbol = ? "
+            "order by created_ns desc, rowid desc limit 1",
+            (spec_hash, symbol),
+        ).fetchone()
+        if row is None:
+            return None
+        state = cast(OrderState, str(row[0]))
+        return LastOrder(state, float(row[1]), bool(row[2]), float(row[3]), int(row[4]))
 
     def strategy_fills(self, spec_hash: str) -> list[tuple[int, str, float, float, float]]:
         """(at_ns, symbol, signed qty, price, fee) of one strategy's fills, in time order."""
