@@ -12,7 +12,9 @@ a dataset stored by day.
 
 It lists folders and file NAMES and reads the catalog read-only. It opens no lake file and reads no value, so it
 shows nothing about how a dataset relates to returns. A name it cannot place is counted (`unplaced`), never dropped.
-`--write` saves `run/source-inventory/rows.jsonl` (one row per dataset) and never overwrites. Exit 0 done, 3 refused.
+`--write` saves `run/source-inventory/rows-<UTC>.jsonl` (one row per dataset; a new file per run, so the inventory
+can be taken again after a fetch) and never overwrites. The first run (2026-12-29) is `rows.jsonl`.
+Exit 0 done, 3 refused.
 """
 
 from __future__ import annotations
@@ -33,12 +35,17 @@ from quant_research.data.source_inventory import bulk_symbol, folder_kind, summa
 from quant_research.errors import AppError
 
 OUT_DIR = "source-inventory"
-OUT_NAME = "rows.jsonl"
+OUT_NAME = "rows-{stamp}.jsonl"
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # as tools/run_campaign.py
 
 
 def _ns(year: int, month: int) -> int:
     return int(datetime(year, month, 1, tzinfo=UTC).timestamp()) * 10**9
+
+
+def stamp() -> str:
+    """The UTC second a run saves under."""
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def windows_ns() -> dict[str, tuple[int, int]]:
@@ -161,7 +168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not (root / "meta" / "catalog.db").is_file():
         print(json.dumps({"refused": f"no catalog at {root / 'meta' / 'catalog.db'}"}))
         return 3
-    path = root / "run" / OUT_DIR / OUT_NAME
+    path = root / "run" / OUT_DIR / OUT_NAME.format(stamp=stamp())
     if args.write and path.exists():
         print(json.dumps({"refused": f"{path} exists: the inventory never overwrites"}))
         return 3

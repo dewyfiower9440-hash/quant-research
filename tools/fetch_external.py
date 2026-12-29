@@ -258,7 +258,7 @@ def main() -> int:
 
     try:
         bootstrap(catalog)  # registers the T7 datasets, their conservative lags and the epoch-2 seal (not the new ones)
-        with httpx.Client(timeout=30, headers={"User-Agent": "quant-research-external"}) as client:
+        with httpx.Client(timeout=30, headers={"User-Agent": "external-fetch"}) as client:
             for source in a.sources:
                 t0 = time.monotonic()
                 try:

@@ -6,11 +6,14 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import runpy
 import types
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
+
+import pytest
 
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog, Instrument
@@ -113,8 +116,9 @@ def test_a_capture_dataset_stored_by_day_counts_its_days_and_month_without_symbo
     assert row["outside"] == {"before": 0, "between": 0, "after": 1}
 
 
-def test_main_prints_a_table_and_writes_rows_once(tmp_path: Path) -> None:
+def test_main_prints_a_table_and_writes_rows_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _root(tmp_path)
+    monkeypatch.setitem(_fn("main").__globals__, "stamp", lambda: "20270101T000000Z")
     code, text = _main("--root", str(root), "--write")
     assert code == 0
     assert text.splitlines()[0].startswith("dataset | ")
@@ -125,14 +129,26 @@ def test_main_prints_a_table_and_writes_rows_once(tmp_path: Path) -> None:
     assert lines[KLINES].endswith(" | yes | 0 | 2")  # folder, capture days, unplaced names
     assert lines[CAPTURE].endswith(" | yes | 1 | 0")
     assert lines["binance.um.bulk.funding"].endswith(" | no | 0 | 0")
-    path = root / "run" / "source-inventory" / "rows.jsonl"
+    path = root / "run" / "source-inventory" / "rows-20270101T000000Z.jsonl"
     saved = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert {r["dataset"] for r in saved} >= {KLINES, FNG, UNKNOWN, CAPTURE}
     before = path.read_bytes()
-    code, text = _main("--root", str(root), "--write")
+    code, text = _main("--root", str(root), "--write")  # the same second: the name exists
     assert code == 3
     assert "never overwrites" in json.loads(text)["refused"]
     assert path.read_bytes() == before
+    # a later run is a new file beside the first (srcloop1b: the inventory is taken again after each fetch)
+    monkeypatch.setitem(_fn("main").__globals__, "stamp", lambda: "20270102T000000Z")
+    assert _main("--root", str(root), "--write")[0] == 0
+    assert [p.name for p in sorted(path.parent.iterdir())] == [
+        "rows-20270101T000000Z.jsonl",
+        "rows-20270102T000000Z.jsonl",
+    ]
+    assert path.read_bytes() == before
+
+
+def test_stamp_is_a_utc_second() -> None:
+    assert re.fullmatch(r"\d{8}T\d{6}Z", cast("str", _fn("stamp")()))
 
 
 def test_main_without_write_saves_nothing(tmp_path: Path) -> None:

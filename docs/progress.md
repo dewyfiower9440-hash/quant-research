@@ -1808,3 +1808,18 @@
 - 2단계 검증: `result-verifier` 재집계 일치(커버리지·지연·"연구가 여는 월"은 재집계하지 않음). `code-reviewer`: 먼저 고칠 것
   (medium 2, low 1) → 반영: 기록 문서의 "연구가 여는 월" 설명(남는 달은 2026-11 / 2026-12의 전방 창; T0 자료도 2),
   출력 표에 `folder` / `days` / `unplaced` 열, 종목 없는 달은 창별 종목 수에 세지 않음. 테스트 2개 추가.
+- 2단계 커밋 `2de8307`(CI 52548644059 성공; 재리뷰: 커밋 가능). 3단계의 멈춤 조건으로 `srcloop1`을 닫았다(1·2단계 완료,
+  3~8단계는 `srcloop1b`가 이어받음).
+
+## srcloop1b (2026-12-30, 계획 `docs/plans/2026-12-30-srcloop1b.md`)
+- 1단계: `srcloop1` 닫음, 계획 저장. 받기 도구 확인: 자료 경로는 `load_settings().data_root`(`DATA_ROOT`를 따른다),
+  이어받기 `run/external-fetched.json`, 418 / 429는 전체 멈춤. `User-Agent`에 프로젝트 이름이 들어 있어
+  `external-fetch`로 바꿨다(`tools/fetch_external.py`). 같은 꼴의 머리말이 `tools/bulk_download.py`, `bulk_extras.py`,
+  `bulk_universe.py`, `upbit_candles_backfill.py`, `validate_bulk_klines.py`, `phase0_probe.py`에도 있다(범위 밖: 그대로 둠).
+- 2단계: 1차 받기 exit 0(`fng` 3,250행, `coinmetrics` 5,108행, `dvol` 101,116행, `deribit-funding` 122,618행).
+- 3단계: 2차 받기 시작(csh 사용자 유닛 `qr-srcloop-fetch`, 스크립트 `/home/csh/dev/srcloop-fetch.sh`, 2026-12-29 15:24 UTC).
+  Coinbase만 17~21시간으로 추정. 받는 동안 `bulk/external.py`는 고치지 않는다(소스마다 새 프로세스가 뜬다).
+- 4단계: 대장 도구가 `rows-<UTC>.jsonl`로 저장(테스트가 먼저 실패함을 확인). 1차 뒤 대장: 다섯 데이터셋 모두 w1 / w2에
+  걸친다. 기록 `docs/measurements/2026-12-30-source-fetch.md`.
+- 5단계: 붙일 열 목록 고정(`docs/measurements/2026-12-30-source-columns.md`): 시장 수준 15열(받은 것 11, 받는 중 4),
+  종목별 8열(있는 것 5, 받는 중 3), 붙이지 않는 것과 이유. 값은 읽지 않고 스키마·달 수·지연으로만 정했다.
