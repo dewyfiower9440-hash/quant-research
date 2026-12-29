@@ -24,13 +24,15 @@ import json
 import math
 import sqlite3
 import time
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 import structlog
 
@@ -55,14 +57,25 @@ from quant_research.paper.feed import (
     panel_from_klines,
     quotes_after,
 )
-from quant_research.paper.ledger import OrderIntent, PaperLedger, Side
+from quant_research.paper.ledger import OrderIntent, PaperLedger, Side, StopState
 from quant_research.paper.monitor import (
     StrategyFill,
     check_paper_health,
     daily_returns_from_fills,
     promote_validated,
 )
-from quant_research.paper.rules import FLAT, band_holds, on_schedule, strategy_equity
+from quant_research.paper.rules import (
+    FLAT,
+    Entry,
+    atr_stop_hit,
+    band_holds,
+    entries,
+    on_schedule,
+    stop_price,
+    strategy_equity,
+    time_stop_due,
+    unblock,
+)
 from quant_research.paper.support import request_top_m, unsupported_reasons
 from quant_research.risk.limits import Exposure, approve_in_order
 from quant_research.risk.policy import (
@@ -316,6 +329,158 @@ class Decision:
     weights: dict[str, float]
     on_schedule: bool
     dead: frozenset[str]
+    # tradepath2d: what the stop rules read, as `prepare` gave it: every decision of the panel, the symbols (the
+    # matrices' columns), each decision's desire and ATR, and which rows are dead bars (None: no dead-bar rule)
+    decisions: npt.NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    symbols: tuple[str, ...] = ()
+    desire: npt.NDArray[np.int8] = field(default_factory=lambda: np.zeros((0, 0), dtype=np.int8))
+    atr: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    dead_rows: npt.NDArray[np.bool_] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StopStep:
+    """One strategy's stop rules applied at one decision (`stop_step`): the state of every symbol it holds or
+    has a state for, the stops that fired now (symbol -> "time" | "atr"), the new positions under an ATR stop
+    rule whose entry decision has no ATR in the window (no stop price could be placed), and the HELD symbols
+    whose newest decision could not be evaluated now (no rows for it, or its newest bar or price not there yet)."""
+
+    states: dict[str, StopState]
+    fired: dict[str, str]
+    unplaced: list[str]
+    unevaluated: list[str] = field(default_factory=lambda: list[str]())
+
+
+def stop_step(
+    spec: StrategySpec,
+    decision: Decision,
+    frame: pl.DataFrame,
+    old: Mapping[str, StopState],
+    held: Mapping[str, Entry],
+    *,
+    decision_ns: int,
+    bar_ns: int,
+    live_now: AbstractSet[str],
+) -> StopStep:
+    """The event engine's stop rules at the newest decision (tradepath2d, ADR-092; `paper.rules`), pure.
+
+    Per symbol: the position is what the fills say (`held`: a new entry gets its stop price from the ATR of its
+    entry decision's row, later fills of the entry order move the price and the stop with it, a closed one loses
+    its entry and its fired stop). Then the decisions after the last one evaluated are walked IN ORDER, each
+    once, as the engine does: the bar that ends at a decision is the engine's interval before it, so first the
+    ATR stop (that bar's range against the stop price; a hit blocks the side), then the block against that
+    decision's desire (only a row the engine would act on: a bar of its own that is not dead), and at the
+    newest decision the time stop. Decisions missed while the process was down are replayed from the window.
+
+    The cursor (`evaluated_ns`) moves only over what was read: a trailing row without a bar of its own (the bar
+    is late) and a newest row without a price are left for a later tick, so a bar that arrives late is still
+    read; a row without a bar BEFORE one that has it is a gap (D0 fetches a symbol's bars in time order) and is
+    passed over like the engine passes an untradable bar. A fired stop stays (`stop_hit`) until the position is
+    gone. A decision already evaluated is not evaluated again."""
+    k_time, k_atr = spec.exit.time_stop_bars, spec.exit.stop_loss_atr
+    col = {s: i for i, s in enumerate(decision.symbols)}
+    rows = decision.decisions
+    names = sorted(set(old) | set(held))
+    parts = {
+        str(s): part.sort("decision_ns")
+        for (s,), part in frame.filter(pl.col("symbol").is_in(names)).partition_by("symbol", as_dict=True).items()
+    }
+    states: dict[str, StopState] = {}
+    fired: dict[str, str] = {}
+    unplaced: list[str] = []
+    unevaluated: list[str] = []
+    for symbol in names:
+        prev, entry, i = old.get(symbol), held.get(symbol), col.get(symbol)
+        since = prev.evaluated_ns if prev is not None else (entry.decision_ns if entry is not None else decision_ns)
+        blocked = prev.blocked if prev is not None else 0
+        if entry is None:
+            side, entry_ns, entry_price, stop, hit = 0, None, None, None, False
+        elif prev is not None and prev.side == entry.side and prev.entry_decision_ns == entry.decision_ns:
+            side, entry_ns, hit = entry.side, entry.decision_ns, prev.stop_hit
+            entry_price, stop = prev.entry_price, prev.stop_price
+            if not hit and entry_price is not None and entry.price != entry_price:
+                # the entry ORDER was filled further since the last look: its average moved, the stop with it
+                stop = None if stop is None else stop + (entry.price - entry_price)
+                entry_price = entry.price
+        else:  # a position the state does not know yet: entered (or flipped) by fills since the last look
+            at = np.flatnonzero(rows == entry.decision_ns)
+            atr = float(decision.atr[int(at[0]), i]) if i is not None and len(at) else None
+            side, entry_ns, entry_price, hit = entry.side, entry.decision_ns, entry.price, False
+            stop = stop_price(entry.price, entry.side, k_atr, atr)
+            if k_atr is not None and stop is None:
+                unplaced.append(symbol)
+        part = parts.get(symbol)
+        aligned = (
+            i is not None
+            and part is not None
+            and len(rows) > 0
+            and part.height == len(rows)
+            and bool(np.array_equal(part["decision_ns"].to_numpy(), rows))
+        )
+        if i is None or part is None or not aligned or decision_ns <= since:
+            if side != 0 and not aligned:
+                unevaluated.append(symbol)
+            states[symbol] = StopState(side, entry_ns, entry_price, stop, hit, blocked, max(since, 0))
+            continue
+        own_bar = part["close"].is_not_null().to_numpy()
+        if "bar_stale" in part.columns:
+            own_bar = own_bar & ~part["bar_stale"].fill_null(True).to_numpy()
+        dead = np.zeros(len(rows), dtype=np.bool_) if decision.dead_rows is None else decision.dead_rows[:, i]
+        ready = own_bar.copy()
+        if int(rows[-1]) == decision_ns and symbol not in live_now and not bool(dead[-1]):
+            ready[-1] = False  # the newest bar is there but no price yet: a later tick of this decision reads it
+        new = np.flatnonzero((rows > since) & (rows <= decision_ns))
+        done = [int(j) for j in new if bool(ready[j])]
+        cursor = max(since, 0)
+        if done:
+            last = done[-1]
+            lows, highs = part["low"].to_numpy(), part["high"].to_numpy()
+            for j in (int(v) for v in new if int(v) <= last):
+                if not bool(own_bar[j]):
+                    continue  # a gap: no bar of its own although a later one is there
+                after_entry = side != 0 and not hit and int(rows[j]) > cast(int, entry_ns)
+                if after_entry and atr_stop_hit(side, stop, [float(lows[j])], [float(highs[j])]):
+                    hit, blocked, fired[symbol] = True, side, "atr"
+                if not bool(dead[j]):
+                    blocked = unblock(blocked, [int(decision.desire[j, i])])
+            cursor = int(rows[last])
+            if side != 0 and not hit and cursor == decision_ns and not bool(dead[last]):
+                desire = int(decision.desire[last, i])
+                desire = 0 if blocked and desire == blocked else desire
+                if time_stop_due(
+                    decision_ns,
+                    cast(int, entry_ns),
+                    bar_ns,
+                    k_time,
+                    desire=desire,
+                    side=side,
+                    on_schedule=decision.on_schedule,
+                ):
+                    hit, blocked, fired[symbol] = True, side, "time"
+        if side != 0 and cursor < decision_ns:
+            unevaluated.append(symbol)
+        states[symbol] = StopState(side, entry_ns, entry_price, stop, hit, blocked, cursor)
+    return StopStep(states, fired, unplaced, unevaluated)
+
+
+def stop_weights(spec: StrategySpec, decision: Decision, states: Mapping[str, StopState]) -> dict[str, float]:
+    """The newest decision's weights the stop rules let through (`run_event`): not the side a stop blocked, not
+    the side of a position a fired stop is still closing, and under an ATR stop rule no NEW position (an entry
+    or a flip) at a decision without an ATR estimate, because its stop could not be placed. A symbol left out
+    has no target, so what is held of it is closed."""
+    col = {s: i for i, s in enumerate(decision.symbols)}
+    needs_atr = spec.exit.stop_loss_atr is not None
+    out: dict[str, float] = {}
+    for symbol, weight in decision.weights.items():
+        side = 1 if weight > 0 else -1
+        state = states.get(symbol)
+        if state is not None and (state.blocked == side or (state.stop_hit and state.side == side)):
+            continue
+        entering = state is None or state.side != side
+        if entering and needs_atr and math.isnan(float(decision.atr[-1, col[symbol]])):
+            continue
+        out[symbol] = weight
+    return out
 
 
 def target_weights(spec: StrategySpec, frame: pl.DataFrame, config: PanelConfig) -> dict[str, float]:
@@ -343,7 +508,16 @@ def newest_decision(spec: StrategySpec, frame: pl.DataFrame, config: PanelConfig
     dead: frozenset[str] = frozenset()
     if market.dead is not None:
         dead = frozenset(s for s, gone in zip(market.symbols, market.dead[-1], strict=True) if bool(gone))
-    return Decision(weights, on_schedule(market.decisions, spec.execution.rebalance_bars), dead)
+    return Decision(
+        weights,
+        on_schedule(market.decisions, spec.execution.rebalance_bars),
+        dead,
+        market.decisions,
+        tuple(market.symbols),
+        targets.desire,
+        market.atr,
+        market.dead,
+    )
 
 
 def tradable(
@@ -615,6 +789,11 @@ def tick(
     exhausted: list[str] = []
     equities: dict[str, float] = {}
     band_held: dict[str, list[str]] = {}
+    stops_fired: dict[str, dict[str, str]] = {}
+    blocked_of: dict[str, list[str]] = {}
+    stop_pending: dict[str, list[str]] = {}
+    stop_unplaced: dict[str, list[str]] = {}
+    stop_unevaluated: dict[str, list[str]] = {}
     targets: dict[str, dict[str, float]] = {}
     decided: dict[str, int] = {}
     deciding = [] if no_data else kept
@@ -635,9 +814,45 @@ def tick(
             # what it holds stays as it is unless a rule below says otherwise (a target of the held notional = no order)
             # ... and what MUST be closed is closed whatever the schedule or the equity says: a dead bar (the
             # engines) and a symbol that left the universe, also while D0 still has bars of it (paper's rule)
-            keep = {s: 0.0 if s in decision.dead or s in left else q * prices[s] for s, q in own.items() if s in prices}
             decided[st.spec_hash] = last_bar + tf + config.decision_delay_ns
             dead_of[st.spec_hash] = decision.dead
+            # tradepath2d (ADR-092): the engine's stops. A fired stop closes its position whatever the schedule
+            # says and blocks its side until the signal changes; the close is an ordinary order at quotes
+            closing: set[str] = set()
+            weights = decision.weights
+            if st.spec.exit.time_stop_bars is not None or st.spec.exit.stop_loss_atr is not None:
+                before = ledger.stop_states(st.spec_hash)
+                step = stop_step(
+                    st.spec,
+                    decision,
+                    frames[st.top_m],
+                    before,
+                    entries(ledger.entry_fills(st.spec_hash)),
+                    decision_ns=decided[st.spec_hash],
+                    bar_ns=tf,
+                    live_now=set(prices) - decision.dead,
+                )
+                ledger.set_stop_states(st.spec_hash, step.states)
+                closing = {s for s, x in step.states.items() if x.stop_hit}
+                if step.fired:
+                    stops_fired[st.spec_hash] = dict(sorted(step.fired.items()))
+                    log.warning("paper.stop", spec_hash=st.spec_hash, stops=stops_fired[st.spec_hash])
+                if barred := sorted(s for s, x in step.states.items() if x.blocked):
+                    blocked_of[st.spec_hash] = barred
+                if late := sorted(s for s in closing if s not in step.fired and abs(own.get(s, 0.0)) > FLAT):
+                    stop_pending[st.spec_hash] = late
+                if step.unplaced:
+                    stop_unplaced[st.spec_hash] = sorted(step.unplaced)
+                    log.error("paper.stop_unplaced", spec_hash=st.spec_hash, symbols=sorted(step.unplaced))
+                if step.unevaluated:
+                    stop_unevaluated[st.spec_hash] = sorted(step.unevaluated)
+                    log.warning("paper.stop_unevaluated", spec_hash=st.spec_hash, symbols=sorted(step.unevaluated))
+                weights = stop_weights(st.spec, decision, step.states)
+            keep = {
+                s: 0.0 if s in decision.dead or s in left or s in closing else q * prices[s]
+                for s, q in own.items()
+                if s in prices
+            }
             if not decision.on_schedule:
                 targets[st.spec_hash] = keep  # between rebalance bars nothing else goes out
                 off_schedule.append(st.spec_hash)
@@ -653,11 +868,9 @@ def tick(
                 exhausted.append(st.spec_hash)
                 continue
             band = st.spec.execution.min_trade_weight
-            wanted = {s: w * equity for s, w in decision.weights.items()}
+            wanted = {s: w * equity for s, w in weights.items()}
             banded = sorted(
-                s
-                for s, w in decision.weights.items()
-                if s in prices and band_holds(w, own.get(s, 0.0), prices[s], equity, band)
+                s for s, w in weights.items() if s in prices and band_holds(w, own.get(s, 0.0), prices[s], equity, band)
             )
             for s in banded:
                 wanted[s] = keep[s]
@@ -676,6 +889,15 @@ def tick(
         log.error("paper.equity_exhausted", strategies=sorted(exhausted))
     if band_held:
         summary["band_held"] = {h: band_held[h] for h in sorted(band_held)}
+    for name, found in (
+        ("stops", stops_fired),
+        ("blocked", blocked_of),
+        ("stop_pending", stop_pending),
+        ("stop_unplaced", stop_unplaced),
+        ("stop_unevaluated", stop_unevaluated),
+    ):
+        if found:
+            summary[name] = {h: found[h] for h in sorted(found)}
     if decided:
         summary["decisions"] = {h: decided[h] for h in sorted(decided)}
     # every strategy trades against ITS OWN position at ITS OWN decision time (`paper.engine.plan_orders`, one call

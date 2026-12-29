@@ -57,12 +57,13 @@ def test_the_traded_volume_columns_are_supported_since_the_feed_reads_klines(op:
     assert unsupported_reasons(_hourly(signal={"op": op}), lookback_days=45) == ()
 
 
-def test_a_time_stop_and_an_atr_stop_are_refused_instead_of_being_dropped() -> None:
-    """F-035: the check never looked at `exit`, so a strategy with a stop was traded without it."""
-    timed = unsupported_reasons(_hourly(exit={"time_stop_bars": 24}), lookback_days=45)
-    assert len(timed) == 1 and timed[0].startswith("time_stop_bars 24")
-    stopped = unsupported_reasons(_hourly(exit={"stop_loss_atr": 2.5}), lookback_days=45)
-    assert len(stopped) == 1 and stopped[0].startswith("stop_loss_atr 2.5")
+def test_a_time_stop_and_an_atr_stop_are_supported_since_the_tick_applies_them() -> None:
+    """tradepath2d: the tick applies the stops (`stop_step`), so they are no reason any more (F-035 refused
+    them while the tick did not look at `exit`). A time stop longer than the window is fine: the entry is in
+    the ledger."""
+    assert unsupported_reasons(_hourly(exit={"time_stop_bars": 24}), lookback_days=45) == ()
+    assert unsupported_reasons(_hourly(exit={"stop_loss_atr": 2.5}), lookback_days=45) == ()
+    assert unsupported_reasons(_hourly(exit={"time_stop_bars": 9000, "stop_loss_atr": 1.0}), lookback_days=45) == ()
 
 
 def test_a_signal_window_longer_than_the_feed_is_refused_and_one_that_fits_is_not() -> None:
@@ -165,11 +166,7 @@ def test_every_reason_of_a_strategy_is_reported_not_only_the_first() -> None:
         timeframe="15m", signal={"op": "funding_rate"}, execution__rebalance_bars=7, exit={"time_stop_bars": 5}
     )
     reasons = unsupported_reasons(spec, lookback_days=45)
-    assert [r.split(" ")[0].rstrip(":") for r in reasons] == [
-        "timeframe",
-        "columns",
-        "time_stop_bars",
-    ]
+    assert [r.split(" ")[0].rstrip(":") for r in reasons] == ["timeframe", "columns"]
     daily = unsupported_reasons(_hourly(timeframe="1d"), lookback_days=45)  # 96 daily bars do not fit 44 days
     assert len(daily) == 1 and daily[0].startswith("vol_window")
 

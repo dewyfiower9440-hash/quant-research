@@ -15,7 +15,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal, cast
 
@@ -86,6 +86,20 @@ class LastOrder:
     reduce_only: bool
     qty: float
     decision_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class StopState:
+    """One strategy's stop state in one symbol (tradepath2d, ADR-092; table `stop_state`). `side` 0 = no position
+    (the row stays while a side is blocked); `stop_hit` = a stop fired and the position is still to be closed."""
+
+    side: int
+    entry_decision_ns: int | None
+    entry_price: float | None
+    stop_price: float | None
+    stop_hit: bool
+    blocked: int
+    evaluated_ns: int
 
 
 class PaperLedger:
@@ -345,6 +359,88 @@ class PaperLedger:
             return None
         state = cast(OrderState, str(row[0]))
         return LastOrder(state, float(row[1]), bool(row[2]), float(row[3]), int(row[4]))
+
+    def entry_fills(self, spec_hash: str) -> list[tuple[str, float, float, int, str]]:
+        """(symbol, signed qty, price, the order's decision_ns, client_id) of one strategy's fills, in time order:
+        what `paper.rules.entries` reads a position's entry from (tradepath2d)."""
+        return [
+            (str(sym), float(q) if side == "buy" else -float(q), float(px), int(decision), str(cid))
+            for sym, side, q, px, decision, cid in self.conn.execute(
+                "select o.symbol, o.side, f.qty, f.price, o.decision_ns, o.client_id "
+                "from fill f join order_ o using (client_id) where o.spec_hash = ? order by f.at_ns, f.fill_id",
+                (spec_hash,),
+            )
+        ]
+
+    def stop_states(self, spec_hash: str) -> dict[str, StopState]:
+        """symbol -> the stop state of one strategy (tradepath2d, ADR-092)."""
+        return {
+            str(r[0]): StopState(
+                int(r[1]),
+                None if r[2] is None else int(r[2]),
+                None if r[3] is None else float(r[3]),
+                None if r[4] is None else float(r[4]),
+                bool(r[5]),
+                int(r[6]),
+                int(r[7]),
+            )
+            for r in self.conn.execute(
+                "select symbol, side, entry_decision_ns, entry_price, stop_price, stop_hit, blocked, evaluated_ns "
+                "from stop_state where spec_hash = ?",
+                (spec_hash,),
+            )
+        }
+
+    def set_stop_state(self, spec_hash: str, symbol: str, state: StopState) -> None:
+        """Write one stop state. A change of anything but the cursor (`evaluated_ns`) is journaled as a `note`
+        with ref `stop:<spec_hash>:<symbol>`; an unchanged state writes nothing."""
+        self.set_stop_states(spec_hash, {symbol: state})
+
+    def set_stop_states(self, spec_hash: str, states: Mapping[str, StopState]) -> None:
+        """`set_stop_state` for several symbols of one strategy, in ONE transaction: a decision's stop step is
+        kept whole or not at all."""
+        before = self.stop_states(spec_hash)
+        changed = {s: st for s, st in sorted(states.items()) if before.get(s) != st}
+        if not changed:
+            return
+        with self.transaction():
+            for symbol, state in changed.items():
+                self._put_stop_state(spec_hash, symbol, state, before.get(symbol))
+
+    def _put_stop_state(self, spec_hash: str, symbol: str, state: StopState, old: StopState | None) -> None:
+        if old is None or replace(old, evaluated_ns=state.evaluated_ns) != state:
+            self._append(
+                "note",
+                f"stop:{spec_hash}:{symbol}",
+                {
+                    "side": state.side,
+                    "entry_decision_ns": state.entry_decision_ns,
+                    "entry_price": state.entry_price,
+                    "stop_price": state.stop_price,
+                    "stop_hit": state.stop_hit,
+                    "blocked": state.blocked,
+                },
+            )
+        self.conn.execute(
+            "insert into stop_state(spec_hash, symbol, side, entry_decision_ns, entry_price, stop_price, "
+            "stop_hit, blocked, evaluated_ns, updated_ns) values (?,?,?,?,?,?,?,?,?,?) "
+            "on conflict(spec_hash, symbol) do update set side = excluded.side, "
+            "entry_decision_ns = excluded.entry_decision_ns, entry_price = excluded.entry_price, "
+            "stop_price = excluded.stop_price, stop_hit = excluded.stop_hit, blocked = excluded.blocked, "
+            "evaluated_ns = excluded.evaluated_ns, updated_ns = excluded.updated_ns",
+            (
+                spec_hash,
+                symbol,
+                state.side,
+                state.entry_decision_ns,
+                state.entry_price,
+                state.stop_price,
+                int(state.stop_hit),
+                state.blocked,
+                state.evaluated_ns,
+                self.now_ns(),
+            ),
+        )
 
     def strategy_fills(self, spec_hash: str) -> list[tuple[int, str, float, float, float]]:
         """(at_ns, symbol, signed qty, price, fee) of one strategy's fills, in time order."""

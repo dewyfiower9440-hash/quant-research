@@ -6,8 +6,9 @@ that needs anything else is refused with its reasons: it is not decided, gets no
 Paper. Saying so is the point: before tradepath1 a combination was compiled as a plain spec (its placeholder has
 no entry, so it gave no weight: promoted to Paper and never traded, without a word) and a 1d strategy was skipped
 in silence; before tradepath2b a strategy with a time stop or an ATR stop was traded WITHOUT its stop. Each reason
-goes away when the paper path learns to do it (plans tradepath2d..4; the rebalance schedule and the no-trade
-band are reproduced since tradepath2c)."""
+goes away when the paper path learns to do it (plans tradepath3..4; the rebalance schedule and the no-trade
+band are reproduced since tradepath2c, the time stop, the ATR stop and the re-entry block since tradepath2d:
+`paper.rules`, ADR-092; the liquidation rule of the event engine is NOT reproduced)."""
 
 from __future__ import annotations
 
@@ -80,11 +81,8 @@ def unsupported_reasons(
     if missing := sorted(data_columns(spec) - FEED_COLUMNS):
         reasons.append(f"columns the paper feed does not carry: {', '.join(missing)}")
     # tradepath2c: the rebalance schedule and the no-trade band are reproduced (`paper.rules`), no longer refused
-    # tradepath2b: a stop was never looked at, so such a strategy traded without it (F-035); implemented by 2d
-    if spec.exit.time_stop_bars is not None:
-        reasons.append(f"time_stop_bars {spec.exit.time_stop_bars}: paper has no time stop")
-    if spec.exit.stop_loss_atr is not None:
-        reasons.append(f"stop_loss_atr {spec.exit.stop_loss_atr}: paper has no ATR stop")
+    # tradepath2d: the time stop and the ATR stop are applied by the tick (`paper.run.stop_step`), no longer
+    # refused (tradepath2b refused them: before it such a strategy was traded without its stop, F-035)
     window = spec.sizing.vol_window
     warm_up = portfolio_warmup_bars(window) if spec.sizing.method == "portfolio_vol_target" else window
     # the tick's panel holds (lookback_days - 1) days of decisions plus one (`paper.run.tick`). Measured on a 4-day

@@ -490,7 +490,7 @@ Stack: Python (uv)
   with a non-finite limit. Linux unit `deploy/systemd/qr-paper.service`, `tools/build_runtime_env.sh paper`
   (copied install, `/home/csh/dev/qr-paper-env`), `tools/install_systemd_units.sh --expect-paper`. Deferred to
   tradepath4: a finite check inside `risk/limits.py`, policy rollback after a restart. The supported set is wider
-  since tradepath2b (two items below: 1h / 4h / 1d, volume columns, 139 of 140 days) and tradepath2c (`rebalance_bars` / `min_trade_weight` no longer refused). Next then: `tradepath2` (1d / 4h,
+  since tradepath2b (two items below: 1h / 4h / 1d, volume columns, 139 of 140 days) and tradepath2c (`rebalance_bars` / `min_trade_weight` no longer refused) and tradepath2d (time stops and ATR stops no longer refused). Next then: `tradepath2` (1d / 4h,
   universe v2 and top-M, dead / stale bars, calibrated cost), `tradepath3` (funding cash flow, extra columns,
   combinations), `tradepath4` (divergence and slippage records, holdout-day guard, shadow stage)
 - Data for the paper process (tradepath2a, 2026-12-28, ADR-089, runbook `docs/operations.md` §42, budget table
@@ -517,7 +517,7 @@ Stack: Python (uv)
   no order; decides nothing on `no_data` / `klines_unreadable` / `no_universe`, waits `settle_ns` 10 min for
   today's members only; a held symbol without a price is named in `held_without_price` and NOT closed: closed since tradepath2c when the window holds a close for it). `tests/paper/test_parity.py` holds the newest row's target weights to
   `prepare(..., dead_bars=True)` on the same bars (OHLC bit-equal, volumes rel 1e-12, weights rel 1e-9).
-  `paper/support.py` now also refuses time stops and ATR stops (they were traded WITHOUT the stop), signal windows
+  `paper/support.py` now also refuses time stops and ATR stops (they were traded WITHOUT the stop; applied, no longer refused, since tradepath2d), signal windows
   that do not fit, and a strategy whose judged universe is unknown (`request_top_m`, held to
   `validator.process.holdout_top_m` by a test). `Market.tradable[-1]` is always False (its execution span is in
   the future): paper never reads it. `d0.run_done` logs `ip_used_1m` / `ip_used_1m_max`. Differences that remain
@@ -537,14 +537,34 @@ Stack: Python (uv)
   `forced_exit_rate` (`fill.forced` = 1, migration `paper/migrations/0002_fill_forced.sql`, summary
   `forced_exits`; a fictional fill, later than the engines' and also after a mere quote-collection gap). Closing a
   symbol that left the universe is paper's OWN rule (the backtest keeps such a position). `support.py` no longer
-  refuses `rebalance_bars` / `min_trade_weight`; stops are still refused. The rules are held to the engines by
+  refuses `rebalance_bars` / `min_trade_weight`; stops were still refused (applied since tradepath2d). The rules are held to the engines by
   tests, the whole position path is NOT (quotes vs `exec_open`). The starting capital is `capital / strategies`, so
   it moves when the number of strategies does. `run_health_check` is the loop's health block as a tested function.
   Summary `must_close_pending` names what must be closed and is still held (a lake over a decision late, or under
   `min_notional`, never forces). Summary `capital_each` says the value each deciding tick used (a drop can make a losing strategy `equity_exhausted`).
   Removed: `LakeFeed.liquidity` (with `KLINES_BULK`), `select_by_liquidity`, `panel_from_bars`, `panel_from_quotes`, `DEFAULT_LIMITS`
-  (`mid_minute_bars` and `plan_portfolio` stay: tests need them). Next: `tradepath2d` (time and ATR stops with
-  per-position state in the ledger)
+  (`mid_minute_bars` and `plan_portfolio` stay: tests need them). Next: `tradepath2d` (the item below)
+- The paper process applies the engine's stops (tradepath2d, 2026-12-29, ADR-092, runbook `docs/operations.md`
+  §45; nothing installed or started, no real DB opened, no strategy has passed yet): `paper/rules.py` (pure:
+  `entries` = where each held position began, read from the fills; `unblock`, `time_stop_due`, `stop_price`,
+  `atr_stop_hit` = the expressions of `run_event`, held to it by a replay on 160 random markets in
+  `tests/paper/test_stop_rules.py`; `stop_step` / `stop_weights` themselves walked against it decision by decision in
+  `tests/paper/test_tick_stops.py`), ledger table `stop_state` (migration `paper/migrations/0003_stop_state.sql`;
+  `StopState`, `stop_states`, `set_stop_states`; changes journaled as kind `note`, ref `stop:<hash>:<symbol>`:
+  the journal's kind has a check constraint, so no new kind), `paper/run.py` `stop_step` / `stop_weights` (only
+  for a strategy with a stop: state synced to the fills, the block replayed over the decisions since the last
+  one evaluated, the ATR stop on the bars after the entry decision, the time stop at the newest decision also
+  between rebalance bars; a fired stop closes by an ordinary reduce-only order at quotes and is NEVER a forced
+  exit; each decision is read once, in order: the bar ending at a decision first (ATR stop), then that decision's
+  desire against the block; a trailing row whose bar or price has not arrived is left for a later tick, so a late
+  bar is still read; summary `stops`, `blocked`, `stop_pending`, `stop_unplaced` (only on the tick that first sees
+  the position), `stop_unevaluated`). `support.py` no longer refuses stops.
+  Differences that remain (ADR-092): an ATR stop fills at the next decision's quotes, not at the stop price; the
+  entry price is the fill's, not the decision's; **the engine's liquidation is NOT reproduced** (no mark bars:
+  paper keeps a position the backtest would have liquidated; tradepath3); stops are evaluated only on ticks that
+  decide. The paper panel's `exec_*` / `tradable` are not the backtest's (hourly input): never read them.
+  Next: `tradepath3` (liquidation with mark bars, funding cash flow, extra columns, combinations), `tradepath4`
+  (fixed starting capital per strategy, divergence records, the measured basis of the forced-exit bound)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

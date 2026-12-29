@@ -2,11 +2,17 @@
 
 The rebalance schedule IS the engines' function; the band and the equity are the expressions of
 `backtest.engines.run_event` (a same-side change smaller than the band is not traded; weights are fractions of the
-strategy's own compounding equity). `tests/paper/test_rules.py` holds them to the engines."""
+strategy's own compounding equity). `tests/paper/test_rules.py` holds them to the engines.
+
+tradepath2d (ADR-092): the stop rules of `run_event` as expressions over one position's state: the re-entry block
+(`unblock`), the time stop (`time_stop_due`), the ATR stop (`atr_stop_hit`, `stop_price`), and where a position was
+entered, read from the fills (`entries`). `tests/paper/test_stop_rules.py` replays them beside `run_event`."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
@@ -52,3 +58,90 @@ def band_holds(weight: float, held_qty: float, price: float, equity: float, band
     if band <= 0 or equity <= 0 or weight == 0 or abs(held_qty) <= FLAT or (weight > 0) != (held_qty > 0):
         return False
     return not abs(weight - held_qty * price / equity) >= band
+
+
+@dataclass(frozen=True, slots=True)
+class Entry:
+    """Where an open position began: its side, the decision of the order whose fill took the strategy's quantity
+    in that symbol from flat (or from the other side) to this side, and that order's average fill price."""
+
+    side: int
+    decision_ns: int
+    price: float
+
+
+def _side(qty: float) -> int:
+    return 0 if abs(qty) <= FLAT else (1 if qty > 0 else -1)
+
+
+def entries(fills: Iterable[tuple[str, float, float, int, str]]) -> dict[str, Entry]:
+    """The entry of every position one strategy holds now, from its fills in time order ((symbol, signed qty,
+    price, the order's decision_ns, client_id), as `PaperLedger.entry_fills` gives them). An order that was
+    canceled without a fill is no entry; a same-side fill later (a rebalance) moves neither the decision nor the
+    price, as in the engines; the price is the entry ORDER's quantity-weighted fill price (the engines use the
+    decision's price: ADR-092)."""
+    qty: dict[str, float] = {}
+    began: dict[str, tuple[int, int, str]] = {}  # symbol -> side, decision_ns, client_id
+    paid: dict[str, tuple[float, float]] = {}  # client_id -> (sum of qty, sum of qty * price)
+    for symbol, signed, price, decision_ns, cid in fills:
+        q0, n0 = paid.get(cid, (0.0, 0.0))
+        paid[cid] = (q0 + abs(signed), n0 + abs(signed) * price)
+        before = qty.get(symbol, 0.0)
+        qty[symbol] = before + signed
+        now = _side(qty[symbol])
+        if now == 0:
+            began.pop(symbol, None)
+        elif now != _side(before):
+            began[symbol] = (now, decision_ns, cid)
+    out: dict[str, Entry] = {}
+    for symbol, (side, decision_ns, cid) in began.items():
+        q, n = paid[cid]
+        out[symbol] = Entry(side, decision_ns, n / q)
+    return out
+
+
+def unblock(blocked: int, desires: Iterable[int]) -> int:
+    """The side that may not be entered again after a stop, carried over the given decisions' desires in order
+    (`run_event`: while the desire equals the blocked side it stays blocked and reads as no desire; the first
+    desire that differs lifts it). Only decisions the engine would act on are passed: not a dead bar, not a gap."""
+    for desire in desires:
+        if blocked == 0:
+            break
+        if desire != blocked:
+            blocked = 0
+    return blocked
+
+
+def time_stop_due(
+    decision_ns: int,
+    entry_decision_ns: int,
+    bar_ns: int,
+    time_stop_bars: int | None,
+    *,
+    desire: int,
+    side: int,
+    on_schedule: bool,
+) -> bool:
+    """True when a position held for `time_stop_bars` decisions or more is closed by the time stop: on every
+    bar, unless this is a rebalance bar whose (unblocked) desire has already left the side (then the ordinary
+    exit or flip acts, and nothing is blocked)."""
+    if time_stop_bars is None or side == 0:
+        return False
+    return (decision_ns - entry_decision_ns) // bar_ns >= time_stop_bars and (desire == side or not on_schedule)
+
+
+def stop_price(entry_price: float, side: int, stop_loss_atr: float | None, atr: float | None) -> float | None:
+    """`entry - side * k * ATR` (`run_event`); None without a stop rule, a side or an ATR estimate."""
+    if stop_loss_atr is None or atr is None or math.isnan(atr) or side == 0:
+        return None
+    return entry_price - side * stop_loss_atr * atr
+
+
+def atr_stop_hit(side: int, stop: float | None, lows: Iterable[float], highs: Iterable[float]) -> bool:
+    """True when a bar's range touched the stop: a long's low at or under it, a short's high at or over it
+    (`run_event`'s interval check). No stop price (or NaN) is never hit."""
+    if side == 0 or stop is None or math.isnan(stop):
+        return False
+    if side > 0:
+        return any(low <= stop for low in lows)
+    return any(high >= stop for high in highs)
