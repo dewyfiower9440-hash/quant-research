@@ -1792,3 +1792,19 @@
 - 8단계 커밋 `f05ac83`(CI 52530306291 성공). 세 번째 리뷰(바뀐 부분만; 커밋 가능, medium 1: 체결 없는 진입 주문 뒤의 정산이 알림에서 빠짐)는 커밋 메시지에 알려진 틈으로 적고 다음 커밋에서 고쳤다(`oldest_open_decisions`, 테스트 1개).
 - 커밋 `62e4bd7`(CI 52535305494 성공; 네 번째 리뷰: 커밋 가능, low 1). 그 low(체결이 전혀 없는 전략의 보류 정산은 테스트가 묶지 않음)에 테스트 1개를 더했다(`hashes`에서 열린 주문 쪽을 뺀 변이에서 실패 확인).
 - 9단계: 계획 닫음. 이월: `paper/support.py` 모듈 설명의 옛 문장(`tradepath3b`), 모니터·건강 점검의 펀딩과 경로 전체의 동등성(`tradepath4`), 테스트의 `ResourceWarning: unclosed database`(조사하지 않음), 모의매매 유닛은 설치·시작하지 않음. 다음 계획은 사용자 지시(2026-12-29)에 따라 자율 정보원 루프 설계와 새 정보원 조사다.
+
+## srcloop1 (2026-12-29, 계획 `docs/plans/2026-12-30-srcloop1.md`)
+- 1단계: 계획 저장. 코드 확인: 시장 수준 결합은 `backtest/panel.py` `_join_market`(데이터셋당 lake 종목 하나), 종목별은
+  `assemble`의 `_join_metrics` / `_join_spot` 경로, shard 키와 읽는 월은 `read_months` / `readable_months`, 연구 창은
+  `Catalog.research_windows(dataset)`에서 온다. 후보 자료의 lake 스키마는 `bulk/external.py`의 parse 함수와
+  `bulk/flow.py` `aggregate_minutes`에 있다. 조사와 어긋난 점 없음.
+- 2단계: 대장 `data/source_inventory.py`(순수) + `tools/source_inventory.py`(파일 이름과 카탈로그만). csh로 한 번
+  실행해 `run/source-inventory/rows.jsonl` 51행. 기록 `docs/measurements/2026-12-30-source-inventory.md`.
+  테스트는 구현과 같은 편집에서 썼다(실패를 먼저 보이지 않았다).
+- **발견**: 공포탐욕지수, CoinMetrics, Deribit(DVOL·펀딩·지수·체결 흐름), Coinbase, Bybit 흐름, 공지는 카탈로그에
+  등록만 되어 있고 lake에 폴더가 없다. `run/external-fetched.json`도 없다. 계획의 조사("받아 둔 자료")가 틀렸다.
+- 3단계: **멈춤 조건**("목록이 조사와 크게 다르다"). 결합 코드(4~6단계) 앞에 공개 자료 받기가 와야 하며, 받기는 이
+  계획의 비목표였으므로 계획을 고쳐 다시 승인받는다.
+- 2단계 검증: `result-verifier` 재집계 일치(커버리지·지연·"연구가 여는 월"은 재집계하지 않음). `code-reviewer`: 먼저 고칠 것
+  (medium 2, low 1) → 반영: 기록 문서의 "연구가 여는 월" 설명(남는 달은 2026-11 / 2026-12의 전방 창; T0 자료도 2),
+  출력 표에 `folder` / `days` / `unplaced` 열, 종목 없는 달은 창별 종목 수에 세지 않음. 테스트 2개 추가.
