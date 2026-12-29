@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: tradepath2c
 ---
 
@@ -114,8 +114,8 @@ validator.db / research.db 열기; D0·수집기 변경; `hours()` 호출 비용
 - [x] 6. 기록: ADR-091(모의매매의 실행 규약: 주기·밴드·자기자본·수수료·강제 청산, 남은 차이 = 체결 가격(호가 vs
   `exec_open`), 평가 가격(가장 새 시간 봉 종가), 시작 자본의 재분배, 손절 = 2d), `docs/operations.md` §44(요약의 새 필드와
   대응), `docs/failures.md`(필요하면), `CLAUDE.md` 항목, `docs/progress.md`.
-- [ ] 7. 게이트 → `code-reviewer`(2~5단계) → `docs-drift` → 반영(`task:tradepath2c` 줄 뒤) → 게이트 → 커밋 → push → CI.
-- [ ] 8. 계획 닫기(`status: done`, 마지막 편집; `docs/progress.md` 먼저) → 게이트 → 커밋 → push → CI → 보고와
+- [x] 7. 게이트 → `code-reviewer`(2~5단계) → `docs-drift` → 반영(`task:tradepath2c` 줄 뒤) → 게이트 → 커밋 → push → CI.
+- [x] 8. 계획 닫기(`status: done`, 마지막 편집; `docs/progress.md` 먼저) → 게이트 → 커밋 → push → CI → 보고와
   `tradepath2d` 제시.
 
 ## 멈춤 조건

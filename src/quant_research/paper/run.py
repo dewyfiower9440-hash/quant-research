@@ -693,13 +693,18 @@ def tick(
     approved = {st.spec_hash for st in kept}
     span_of = {st.spec_hash: TIMEFRAME_NS[st.spec.timeframe] for st in kept}
     forced_n = 0
+    pending: dict[str, list[str]] = {}
     for (spec_hash, symbol), qty in sorted(filled.items()):
-        if abs(qty) <= FLAT or spec_hash in undecided or held.get((spec_hash, symbol), 0.0) != qty:
-            continue  # nothing held, a strategy left as it is, or an order of it is still open
-        must = spec_hash not in approved or symbol in left or symbol in dead_of.get(spec_hash, frozenset())
-        mark = marks.get(symbol)
-        if not must or mark is None:
+        if abs(qty) <= FLAT or spec_hash in undecided:
+            continue  # nothing held, or a strategy left as it is
+        if not (spec_hash not in approved or symbol in left or symbol in dead_of.get(spec_hash, frozenset())):
             continue
+        # named until it is gone: a close that is never canceled in time (a lake more than a decision late) or
+        # never planned (under `min_notional`) would otherwise stay held without a word (re-review)
+        pending.setdefault(spec_hash, []).append(symbol)
+        mark = marks.get(symbol)
+        if mark is None or held.get((spec_hash, symbol), 0.0) != qty:
+            continue  # no close to book it at, or an order of it is still open
         decision_ns = decided.get(spec_hash, decision_1h)
         last = ledger.last_order(spec_hash, symbol)
         if (
@@ -725,8 +730,11 @@ def tick(
         held[(spec_hash, symbol)] = 0.0
         filled[(spec_hash, symbol)] = 0.0
         forced_n += 1
+        pending[spec_hash].remove(symbol)
     if forced_n:
         summary["forced_exits"] = forced_n
+    if any(pending.values()):
+        summary["must_close_pending"] = {h: pending[h] for h in sorted(pending) if pending[h]}
     for spec_hash in sorted(set(targets) | holders):
         intents.extend(
             plan_orders(

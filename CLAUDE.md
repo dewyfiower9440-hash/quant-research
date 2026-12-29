@@ -540,7 +540,8 @@ Stack: Python (uv)
   refuses `rebalance_bars` / `min_trade_weight`; stops are still refused. The rules are held to the engines by
   tests, the whole position path is NOT (quotes vs `exec_open`). The starting capital is `capital / strategies`, so
   it moves when the number of strategies does. `run_health_check` is the loop's health block as a tested function.
-  Summary `capital_each` says the value each deciding tick used (a drop can make a losing strategy `equity_exhausted`).
+  Summary `must_close_pending` names what must be closed and is still held (a lake over a decision late, or under
+  `min_notional`, never forces). Summary `capital_each` says the value each deciding tick used (a drop can make a losing strategy `equity_exhausted`).
   Removed: `LakeFeed.liquidity` (with `KLINES_BULK`), `select_by_liquidity`, `panel_from_bars`, `panel_from_quotes`, `DEFAULT_LIMITS`
   (`mid_minute_bars` and `plan_portfolio` stay: tests need them). Next: `tradepath2d` (time and ATR stops with
   per-position state in the ledger)

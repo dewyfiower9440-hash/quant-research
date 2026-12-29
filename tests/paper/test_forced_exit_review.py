@@ -7,15 +7,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from quant_research.backtest.panel import PanelConfig
-from quant_research.paper.feed import newest_bar
+from quant_research.paper.feed import FeedWindow, newest_bar
 from quant_research.paper.ledger import OrderIntent
 from quant_research.paper.run import tick
 
 from .test_feed_run import SYMBOLS, T0, H, M  # pyright: ignore[reportPrivateUsage]
-from .test_forced_exit import BACK, ENTER, GONE_AT, D, _holding, _Paper  # pyright: ignore[reportPrivateUsage]
+from .test_forced_exit import BACK, ENTER, GONE_AT, D, _DeadFeed, _holding, _Paper  # pyright: ignore[reportPrivateUsage]
 from .test_tick_review import GONE, _wide  # pyright: ignore[reportPrivateUsage]
 from .test_tick_rules import _with_execution  # pyright: ignore[reportPrivateUsage]
 from .test_tick_universe import _spans  # pyright: ignore[reportPrivateUsage]
@@ -150,4 +151,57 @@ def test_the_starting_capital_of_each_strategy_is_in_the_summary(tmp_path: Path)
         feed=paper.feed,
     )
     assert one["capital_each"] == paper.cfg.capital and two["capital_each"] == paper.cfg.capital / 2
+    paper.ledger.close()
+
+
+class _LaggingFeed(_DeadFeed):
+    """The lake shows quotes `lag` late, as in operation (about 61 to 71 minutes)."""
+
+    lag = 65 * M
+
+    def covers(self, window: FeedWindow) -> bool:
+        return self.visible_until is not None and self.visible_until - self.lag >= window.last_ns
+
+
+def test_a_cancel_seen_at_the_next_decision_still_forces_the_exit(tmp_path: Path) -> None:
+    """Re-review: in operation the close of decision D is canceled only once the lake covers its fill window,
+    which is inside decision D + 1h. The order of the decision before must count."""
+    paper = _holding(tmp_path)
+    paper.feed.__class__ = _LaggingFeed
+    paper.feed.dead = (GONE, GONE_AT)
+    paper.feed.no_quotes = (GONE, GONE_AT)
+    first = paper.run(BACK)
+    assert paper.open_gone() == 1 and first["must_close_pending"] == {paper.strategy.spec_hash: [GONE]}
+    assert _decision_1h(BACK + 80 * M) == _decision_1h(BACK) + H  # the next decision
+    later = paper.run(BACK + 80 * M)
+    assert later["forced_exits"] == 1 and not paper.holds_gone() and "must_close_pending" not in later
+    paper.ledger.close()
+
+
+def test_a_position_that_must_be_closed_and_is_not_is_named_at_every_tick(tmp_path: Path) -> None:
+    """Re-review: with a lake more than a decision late the close is canceled too late to count, and a new close
+    goes out instead of the forced exit, again and again. Nothing showed that: now the summary names it."""
+    paper = _holding(tmp_path)
+    paper.feed.__class__ = _LaggingFeed
+    _LaggingFeed.lag = 110 * M
+    try:
+        paper.feed.dead = (GONE, GONE_AT)
+        paper.feed.no_quotes = (GONE, GONE_AT)
+        for minutes in (0, 60, 120):
+            out = paper.run(BACK + minutes * M)
+            assert "forced_exits" not in out and paper.holds_gone()
+            assert out["must_close_pending"] == {paper.strategy.spec_hash: [GONE]}
+    finally:
+        _LaggingFeed.lag = 65 * M
+    paper.ledger.close()
+
+
+def test_a_must_close_position_under_the_smallest_order_is_named(tmp_path: Path) -> None:
+    """Re-review: below `min_notional` no order is planned, so no close is ever canceled and nothing is forced."""
+    paper = _holding(tmp_path)
+    paper.cfg = replace(paper.cfg, min_notional=1e12)
+    paper.feed.dead = (GONE, GONE_AT)
+    out = paper.run(BACK)
+    assert paper.open_gone() == 0 and paper.holds_gone()
+    assert out["must_close_pending"] == {paper.strategy.spec_hash: [GONE]}
     paper.ledger.close()
