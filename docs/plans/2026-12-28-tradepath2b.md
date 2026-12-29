@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: done
 task: tradepath2b
 ---
 
@@ -135,7 +135,7 @@ task: tradepath2b
   값이 실리는지, 소급의 완료 여부와 총 저장량, 새 읽기 모듈로 실제 D0 파일의 개수 확인(위 데이터 범위). 결과를
   `docs/measurements/2026-12-28-tradepath2b-d0-check.md`에 적는다(수치는 `result-verifier`로 다시 센다) → 게이트 → 커밋
   → push → CI.
-- [ ] 9. 계획 닫기(`status: done`, 마지막 편집; `docs/progress.md` 먼저) → 게이트 → 커밋 → push → CI → 보고와
+- [x] 9. 계획 닫기(`status: done`, 마지막 편집; `docs/progress.md` 먼저) → 게이트 → 커밋 → push → CI → 보고와
   `tradepath2c` 제시.
 
 ## 멈춤 조건
