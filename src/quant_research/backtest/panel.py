@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import polars as pl
 
@@ -26,6 +26,10 @@ from quant_research.catalog.universe_load import PIT_RULE_V1, split_multiplier
 from quant_research.data.access import PointInTime
 from quant_research.data.lake import bulk_files, load_bulk
 from quant_research.strategy.ops import (
+    AGG_FLOW,
+    BYBIT_FLOW,
+    CM_KLINES,
+    COINBASE,
     COINMETRICS,
     DERIBIT_FUNDING,
     DERIBIT_TRADES,
@@ -84,6 +88,37 @@ MARKET_DATASETS: dict[str, MarketSource] = {
     DERIBIT_TRADES: _per_asset(
         (("call_notional_usd", "deribit_opt_call"), ("put_notional_usd", "deribit_opt_put")), 2 * HOUR_NS, "-OPTION"
     ),
+}
+
+Gather = Literal["close", "sum"]
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolSource:
+    """A per-symbol dataset of 1m rows joined to the contract's own rows (srcloop1b step 7). `pattern` is the lake
+    name the contract's data is stored under ("" = the contract's own name; `{base}` = its base asset without the
+    1000-style prefix). `columns`: (lake column, panel column, how the decision's bar gathers the minutes: the last
+    `close`, or the `sum`). `scaled`: a price, multiplied by the contract's prefix (1000SHIB: x 1000)."""
+
+    pattern: str
+    columns: tuple[tuple[str, str, Gather], ...]
+    scaled: bool = False
+
+
+# The list is fixed in docs/measurements/2026-12-30-source-columns.md (table 2)
+SYMBOL_DATASETS: dict[str, SymbolSource] = {
+    CM_KLINES: SymbolSource("{base}USD_PERP", (("close", "cm_close", "close"),), scaled=True),
+    AGG_FLOW: SymbolSource(
+        "",
+        (
+            ("buy_quote", "flow_buy_quote", "sum"),
+            ("sell_quote", "flow_sell_quote", "sum"),
+            ("large_buy_quote", "flow_large_buy_quote", "sum"),
+            ("large_sell_quote", "flow_large_sell_quote", "sum"),
+        ),
+    ),
+    COINBASE: SymbolSource("{base}-USD", (("close", "coinbase_close", "close"),), scaled=True),
+    BYBIT_FLOW: SymbolSource("", (("buy_quote", "bybit_buy_quote", "sum"), ("sell_quote", "bybit_sell_quote", "sum"))),
 }
 
 
@@ -175,6 +210,7 @@ def assemble(
     spot: pl.DataFrame | None = None,
     spot_multiplier: float = 1.0,
     market: Mapping[str, pl.DataFrame] | None = None,
+    extras: Mapping[str, pl.DataFrame] | None = None,
     mark_stale: bool = False,
 ) -> pl.DataFrame:
     """Pure assembly from 1m frames that already carry `available_ns` (PointInTime.rows_visible). `metrics` /
@@ -182,7 +218,9 @@ def assemble(
     so the panels of families that do not read them stay as they were. `market` (P4b-2): the visible rows of each
     market dataset asked for (`MARKET_DATASETS`), keyed by dataset id, under the same rule. `mark_stale` (ADR-087
     addendum 2, `load_panel` only): adds `bar_stale`, true where the row carries a bar other than the one its
-    decision reads (the carried values are kept)."""
+    decision reads (the carried values are kept). `extras` (srcloop1b): the visible 1m rows of each per-symbol
+    source asked for (`SYMBOL_DATASETS`), under the contract's name; a scaled one is multiplied by
+    `spot_multiplier`, the contract's price prefix."""
     tf = config.timeframe_ns
     grid = pl.DataFrame({"symbol": list(symbols)}).join(decisions.to_frame(), how="cross")
     feature = bars(klines, tf).rename({"start_ns": "bar_start_ns"})
@@ -211,6 +249,7 @@ def assemble(
     out = _join_metrics(out, metrics)
     out = _join_spot(out, spot, tf, spot_multiplier)
     out = _join_market(out, market)
+    out = _join_symbol_sources(out, extras, config, spot_multiplier)
     # execution interval [d + latency, next d + latency) as 1m aggregates
     offset = (config.decision_delay_ns + config.latency_ns) % tf
     ex = bars(klines.drop("available_ns", strict=False), tf, offset_ns=offset, prefix="exec_")
@@ -284,6 +323,49 @@ def _join_spot(out: pl.DataFrame, spot: pl.DataFrame | None, tf: int, multiplier
     b = bars(spot.select("symbol", "event_ns", "open", "high", "low", "close", "available_ns"), tf, prefix="spot_")
     b = b.select("symbol", (pl.col("spot_close") * multiplier).alias("spot_close"), "spot_available_ns")
     return _asof(out, b, "spot_available_ns").drop("spot_available_ns")
+
+
+def _join_symbol_sources(
+    out: pl.DataFrame, extras: Mapping[str, pl.DataFrame] | None, config: PanelConfig, multiplier: float
+) -> pl.DataFrame:
+    """srcloop1b step 7: the per-symbol sources asked for (`SYMBOL_DATASETS`), gathered into the DECISION'S OWN bar.
+    A bar is used only when its last stored minute is known at the decision; a bar without minutes, or not known
+    yet, is null: a sum of an earlier bar is never carried (unlike the spot close) and nothing is filled with 0."""
+    if not extras:
+        return out
+    tf = config.timeframe_ns
+    for dataset_id, source in SYMBOL_DATASETS.items():
+        if dataset_id not in extras:
+            continue
+        rows = extras[dataset_id]
+        names = [panel for _lake, panel, _how in source.columns]
+        if not rows.height:
+            out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias(panel) for panel in names)
+            continue
+        scale = multiplier if source.scaled else 1.0
+        aggs: list[pl.Expr] = []
+        for lake, panel, how in source.columns:
+            value = pl.col(lake).cast(pl.Float64)
+            if how == "close":
+                aggs.append((value.last() * scale).alias(panel))
+            else:  # an all-null group sums to 0 in polars: keep it null
+                aggs.append(pl.when(value.is_not_null().any()).then(value.sum()).otherwise(None).alias(panel))
+        gathered = (
+            rows.sort(["symbol", "event_ns"])
+            .group_by("symbol", ((pl.col("event_ns") // tf) * tf).alias("_src_start_ns"), maintain_order=True)
+            .agg(*aggs, pl.col("available_ns").max().alias("_src_available_ns"))
+        )
+        own_bar = pl.col("decision_ns") - config.decision_delay_ns - tf
+        out = (
+            out.with_columns(own_bar.alias("_src_start_ns"))
+            .join(gathered, on=["symbol", "_src_start_ns"], how="left")
+            .with_columns(
+                pl.when(pl.col("_src_available_ns") <= pl.col("decision_ns")).then(pl.col(panel)).otherwise(None)
+                for panel in names
+            )
+            .drop("_src_start_ns", "_src_available_ns")
+        )
+    return out
 
 
 def _join_market(out: pl.DataFrame, market: Mapping[str, pl.DataFrame] | None) -> pl.DataFrame:
@@ -442,6 +524,10 @@ def bulk_source(symbol: str, dataset_id: str) -> tuple[str, float]:
     use."""
     if dataset_id in MARKET_DATASETS:
         return MARKET_DATASETS[dataset_id].lake_symbol, 1.0
+    if dataset_id in SYMBOL_DATASETS and SYMBOL_DATASETS[dataset_id].pattern:
+        source = SYMBOL_DATASETS[dataset_id]  # srcloop1b: COIN-M `BTCUSD_PERP`, Coinbase `BTC-USD`
+        base, multiplier = split_multiplier(symbol.removesuffix("USDT"))
+        return source.pattern.format(base=base), multiplier if source.scaled else 1.0
     if dataset_id != SPOT:
         return symbol, 1.0
     base, multiplier = split_multiplier(symbol.removesuffix("USDT"))
@@ -562,6 +648,7 @@ def load_panel(
                 mark_stale=True,
                 spot_multiplier=multiplier,
                 market=market or None,
+                extras={d: frames.get(d, pl.DataFrame()) for d in datasets if d in SYMBOL_DATASETS} or None,
             )
         )
         priced = settlement_prices(frames.get(FUNDING), frames.get(MARK), None, frames[KLINES])

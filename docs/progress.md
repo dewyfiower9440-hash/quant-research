@@ -1831,3 +1831,11 @@
   붙인다; `panel_store.py` `key`; `strategy/ops.py` 데이터셋 이름 5개. 테스트 `tests/backtest/test_market_sources.py` 13개
   (먼저 실패한 것은 import 단계 하나뿐이다: 동작별 실패는 따로 보이지 않았다). 요청하지 않는 패널과 stablecoin 패널의
   파일 목록과 키의 나머지 항목은 같은 실행 안의 비교로 그대로다. 다만 shard 키는 `panel.py` · `panel_store.py`의 바이트 해시(`_source_hash`)를 담으므로 이 커밋으로 기존 shard는 모두 다시 만들어진다(1d 576개 포함; 값과 실험 키의 `data_version`은 그대로; 사용자 수락 2026-12-30). `deribit.trades_flow_1h`의 4열은 받는 중이라 파일이 없다(null 열).
+- 6단계 마무리: 커밋 `b87e166`, CI 52569123260 성공. 리뷰 "ship"(코드 결함 없음), 지적 2건 반영 뒤 재리뷰 "ship".
+- 7단계: 종목별 열. `backtest/panel.py` `SymbolSource` / `SYMBOL_DATASETS`(4개 데이터셋 8열, 표 2 그대로),
+  `_join_symbol_sources`(1분 행을 **그 결정의 봉**으로 모은다: 종가는 마지막 분, 흐름은 합; 봉에 분이 없거나 마지막 분이
+  결정 시각에 아직 알려지지 않았으면 null이고 앞 봉의 값을 끌어오지 않는다), `bulk_source`가 COIN-M(`{base}USD_PERP`)과
+  Coinbase(`{base}-USD`)의 이름과 가격 배수를 정한다; `assemble(..., extras=)`; `strategy/ops.py` 데이터셋 이름 4개.
+  테스트 `tests/backtest/test_symbol_sources.py` 13개(먼저 실패한 것은 import 단계다). 이름 맞춤은 기초자산 글자만 본다:
+  같은 글자의 다른 자산(이름이 바뀐 계약)은 구분하지 못한다(받은 10개 페어에는 해당 없음으로 보이나 미확인).
+  이 커밋으로도 shard 키는 모두 바뀐다(`panel.py` 바이트 해시). Coinbase / Bybit 열은 받는 중인 자료다.

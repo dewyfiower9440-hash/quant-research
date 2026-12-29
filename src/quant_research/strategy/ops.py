@@ -30,6 +30,11 @@ COINMETRICS = "coinmetrics.asset_1d"
 DVOL = "deribit.dvol_1h"
 DERIBIT_FUNDING = "deribit.funding_1h"
 DERIBIT_TRADES = "deribit.trades_flow_1h"
+# srcloop1b: per-symbol sources (`backtest.panel.SYMBOL_DATASETS`), written by the bulk and external download code
+CM_KLINES = "binance.cm.bulk.klines"
+AGG_FLOW = "binance.um.bulk.agg_flow_1m"
+COINBASE = "coinbase.candles_1m"
+BYBIT_FLOW = "bybit.trading_flow_1m"
 
 
 @dataclass(frozen=True, slots=True)
