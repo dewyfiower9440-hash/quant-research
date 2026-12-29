@@ -23,6 +23,13 @@ TAKER_BUY_QUOTE = "taker_buy_quote_volume"  # t5fix1: the futures klines' taker 
 # P4b-2 (ADR-084 decision 3): DefiLlama's daily stablecoin supply, a MARKET dataset (one series for every symbol,
 # `backtest.panel.MARKET_DATASETS`); its USD-pegged total is the panel column `stable_usd`
 STABLECOINS = "defillama.stablecoins_1d"
+# srcloop1b (2026-12-30, docs/measurements/2026-12-30-source-columns.md): the other market datasets, written by
+# `bulk/external.py` (a test holds these ids to its constants)
+FNG = "alternative.fng_1d"
+COINMETRICS = "coinmetrics.asset_1d"
+DVOL = "deribit.dvol_1h"
+DERIBIT_FUNDING = "deribit.funding_1h"
+DERIBIT_TRADES = "deribit.trades_flow_1h"
 
 
 @dataclass(frozen=True, slots=True)

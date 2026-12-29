@@ -25,7 +25,21 @@ import polars as pl
 from quant_research.catalog.universe_load import PIT_RULE_V1, split_multiplier
 from quant_research.data.access import PointInTime
 from quant_research.data.lake import bulk_files, load_bulk
-from quant_research.strategy.ops import FUNDING, KLINES, MARK, METRICS, PREMIUM, SPOT, STABLECOINS, TAKER_BUY_QUOTE
+from quant_research.strategy.ops import (
+    COINMETRICS,
+    DERIBIT_FUNDING,
+    DERIBIT_TRADES,
+    DVOL,
+    FNG,
+    FUNDING,
+    KLINES,
+    MARK,
+    METRICS,
+    PREMIUM,
+    SPOT,
+    STABLECOINS,
+    TAKER_BUY_QUOTE,
+)
 
 MINUTE_NS = 60 * 10**9
 DAY_NS = 86_400 * 10**9
@@ -40,11 +54,36 @@ class MarketSource:
     lake_symbol: str
     columns: tuple[tuple[str, str], ...]  # (lake column, panel column)
     max_age_ns: int
+    # srcloop1b: further lake symbols of the same dataset (BTC and ETH of one source), each with its own columns
+    more: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+
+    @property
+    def series(self) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+        """Every (lake symbol, its (lake column, panel column) pairs) of the dataset, the first one first."""
+        return ((self.lake_symbol, self.columns), *self.more)
 
 
+HOUR_NS = 60 * MINUTE_NS
+
+
+def _per_asset(columns: tuple[tuple[str, str], ...], max_age_ns: int, suffix: str = "") -> MarketSource:
+    """One series per asset, BTC then ETH: lake symbol `<ASSET><suffix>`, panel column `<name>_<asset>`."""
+    btc, eth = (tuple((lake, f"{panel}_{asset}") for lake, panel in columns) for asset in ("btc", "eth"))
+    return MarketSource(f"BTC{suffix}", btc, max_age_ns, ((f"ETH{suffix}", eth),))
+
+
+# The list is fixed in docs/measurements/2026-12-30-source-columns.md (table 1). A daily series may be a day old, an
+# hourly one two hours; older is a gap (null)
 MARKET_DATASETS: dict[str, MarketSource] = {
     # DefiLlama's all-chain total (`tools/fetch_external.py` writes it as `ALL`); the USD-pegged supply only
     STABLECOINS: MarketSource("ALL", (("pegged_usd", "stable_usd"),), DAY_NS),
+    FNG: MarketSource("MARKET", (("value", "fng"),), DAY_NS),
+    COINMETRICS: _per_asset((("CapMVRVCur", "cm_mvrv"), ("AdrActCnt", "cm_addr"), ("TxCnt", "cm_tx")), DAY_NS),
+    DVOL: _per_asset((("close", "dvol"),), 2 * HOUR_NS),
+    DERIBIT_FUNDING: _per_asset((("interest_8h", "deribit_funding"),), 2 * HOUR_NS),
+    DERIBIT_TRADES: _per_asset(
+        (("call_notional_usd", "deribit_opt_call"), ("put_notional_usd", "deribit_opt_put")), 2 * HOUR_NS, "-OPTION"
+    ),
 }
 
 
@@ -258,25 +297,30 @@ def _join_market(out: pl.DataFrame, market: Mapping[str, pl.DataFrame] | None) -
     for dataset_id, source in MARKET_DATASETS.items():
         if dataset_id not in market:
             continue
-        rows = market[dataset_id]
-        if not rows.height:
-            out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias(panel) for _lake, panel in source.columns)
-            continue
-        right = rows.select(
-            *(pl.col(lake).cast(pl.Float64).alias(panel) for lake, panel in source.columns),
-            pl.col("available_ns").cast(pl.Int64).alias("_market_available_ns"),
-        ).sort("_market_available_ns")
-        out = (
-            out.sort("decision_ns")
-            .join_asof(
-                right,
-                left_on="decision_ns",
-                right_on="_market_available_ns",
-                strategy="backward",
-                tolerance=source.max_age_ns,
+        frame = market[dataset_id]
+        if frame.height and len(source.series) > 1 and "symbol" not in frame.columns:
+            raise ValueError(f"{dataset_id} holds {len(source.series)} series: its rows need a symbol column")
+        for lake_symbol, columns in source.series:
+            # srcloop1b: each lake symbol of the dataset is its own series (the lake files carry `symbol`)
+            rows = frame.filter(pl.col("symbol") == lake_symbol) if "symbol" in frame.columns else frame
+            if not rows.height:
+                out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias(panel) for _lake, panel in columns)
+                continue
+            right = rows.select(
+                *(pl.col(lake).cast(pl.Float64).alias(panel) for lake, panel in columns),
+                pl.col("available_ns").cast(pl.Int64).alias("_market_available_ns"),
+            ).sort("_market_available_ns")
+            out = (
+                out.sort("decision_ns")
+                .join_asof(
+                    right,
+                    left_on="decision_ns",
+                    right_on="_market_available_ns",
+                    strategy="backward",
+                    tolerance=source.max_age_ns,
+                )
+                .drop("_market_available_ns")
             )
-            .drop("_market_available_ns")
-        )
     return out
 
 
@@ -393,13 +437,23 @@ def bulk_source(symbol: str, dataset_id: str) -> tuple[str, float]:
     """(lake symbol, price multiplier) a contract's rows of `dataset_id` are stored under: the spot pair has its own
     name (1000SHIBUSDT -> SHIBUSDT, x 1000), every futures dataset the contract's. One mapping for the loader and
     the shard key (review v2.3 step 7). Known limit: a spot pair that keeps the prefix (1000SATS) is not found.
-    A market dataset (P4b-2) is stored under its one lake symbol (`ALL`) whatever the contract."""
+    A market dataset (P4b-2) is stored under its lake symbols whatever the contract: this gives the FIRST one
+    (`ALL`); a dataset with several series is listed whole by `lake_symbols`, which the loader and the shard key
+    use."""
     if dataset_id in MARKET_DATASETS:
         return MARKET_DATASETS[dataset_id].lake_symbol, 1.0
     if dataset_id != SPOT:
         return symbol, 1.0
     base, multiplier = split_multiplier(symbol.removesuffix("USDT"))
     return f"{base}USDT", multiplier
+
+
+def lake_symbols(symbol: str, dataset_id: str) -> list[str]:
+    """Every lake symbol a contract's panel reads of `dataset_id`: all series of a market dataset (srcloop1b), else
+    the one of `bulk_source`. The loader and the shard key list their files through it, so both name the same."""
+    if dataset_id in MARKET_DATASETS:
+        return [lake_symbol for lake_symbol, _columns in MARKET_DATASETS[dataset_id].series]
+    return [bulk_source(symbol, dataset_id)[0]]
 
 
 def months_between(start_ns: int, end_ns: int) -> list[str]:
@@ -447,14 +501,15 @@ def load_panel(
         raise ValueError(f"no decisions between {first_bar_ns} and {last_bar_ns}")
     latest = int(cast(int, decisions.max()))
 
-    def readable(dataset_id: str, source: str, asked: Sequence[str]) -> list[str]:
+    def readable(dataset_id: str, source: str | Sequence[str], asked: Sequence[str]) -> list[str]:
         """The months of `asked` this role opens (value audit F2). A month left out that HAS files is what the loader
         used to read before it checked the span: the span is checked here instead, without opening them, so a span
         outside the dataset's research windows is refused as before and never read as missing data (ADR-040). The
         month after a window's end is left out too, and a span inside the window passes that check."""
         kept = pit.readable_months(dataset_id, asked)
         left_out = [m for m in asked if m not in kept]
-        if left_out and bulk_files(data_root, dataset_id, [source], left_out):
+        sources = [source] if isinstance(source, str) else list(source)
+        if left_out and bulk_files(data_root, dataset_id, sources, left_out):
             pit.check_span(dataset_id, first_bar_ns, latest)
         return kept
 
@@ -465,12 +520,12 @@ def load_panel(
     # P4b-2: a market dataset is one series for every symbol, read once through the same point-in-time path
     market: dict[str, pl.DataFrame] = {}
     for dataset_id in (d for d in datasets if d in MARKET_DATASETS):
-        lake_symbol = MARKET_DATASETS[dataset_id].lake_symbol
+        series = lake_symbols("", dataset_id)  # every series of the dataset, whatever the contract
         read = load_bulk(
             data_root,
             dataset_id,
-            [lake_symbol],
-            readable(dataset_id, lake_symbol, read_months(dataset_id, first_bar_ns, months_end)),
+            series,
+            readable(dataset_id, series, read_months(dataset_id, first_bar_ns, months_end)),
         )
         files += read.files
         market[dataset_id] = pl.DataFrame()
@@ -555,9 +610,6 @@ def membership_spans(pit: PointInTime, rule: str | None) -> pl.DataFrame | None:
             schema={"symbol": pl.String, "from_ns": pl.Int64, "to_ns": pl.Int64},
         )
     return members
-
-
-HOUR_NS = 60 * MINUTE_NS
 
 
 def funding_feature(funding: pl.DataFrame) -> pl.DataFrame:

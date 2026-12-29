@@ -1823,3 +1823,11 @@
   걸친다. 기록 `docs/measurements/2026-12-30-source-fetch.md`.
 - 5단계: 붙일 열 목록 고정(`docs/measurements/2026-12-30-source-columns.md`): 시장 수준 15열(받은 것 11, 받는 중 4),
   종목별 8열(있는 것 5, 받는 중 3), 붙이지 않는 것과 이유. 값은 읽지 않고 스키마·달 수·지연으로만 정했다.
+- 4단계 마무리(커밋 `0d14c46`, CI 52558462944 성공): 재집계(`result-verifier`, 파일 이름만) 다섯 데이터셋의 달 수·처음·끝·
+  종목·w1 / w2 / 사이 / 뒤 모두 일치(연구가 여는 월과 지연은 카탈로그가 필요해 재집계하지 않음). 리뷰 "ship", 낮은 지적
+  1건(열 목록 문서가 `bulk_source`를 이미 넓힌 것처럼 씀)은 6단계에서 문장을 고쳤다.
+- 6단계: 시장 수준 열. `backtest/panel.py` `MarketSource.more` / `series`(한 데이터셋의 lake 종목 여러 개), `MARKET_DATASETS`
+  6개 데이터셋 16열(표 1 그대로), `lake_symbols`(로더와 shard 키가 같은 파일을 든다), `_join_market`이 lake 종목마다 따로
+  붙인다; `panel_store.py` `key`; `strategy/ops.py` 데이터셋 이름 5개. 테스트 `tests/backtest/test_market_sources.py` 13개
+  (먼저 실패한 것은 import 단계 하나뿐이다: 동작별 실패는 따로 보이지 않았다). 요청하지 않는 패널과 stablecoin 패널의
+  파일 목록과 키의 나머지 항목은 같은 실행 안의 비교로 그대로다. 다만 shard 키는 `panel.py` · `panel_store.py`의 바이트 해시(`_source_hash`)를 담으므로 이 커밋으로 기존 shard는 모두 다시 만들어진다(1d 576개 포함; 값과 실험 키의 `data_version`은 그대로; 사용자 수락 2026-12-30). `deribit.trades_flow_1h`의 4열은 받는 중이라 파일이 없다(null 열).

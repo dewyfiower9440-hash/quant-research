@@ -226,10 +226,10 @@ class PanelStore:
         for dataset_id in panel_module.price_datasets(datasets):
             asked = panel_module.read_months(dataset_id, window.first_ns, months_end)  # a market dataset: earlier
             months = pit.readable_months(dataset_id, asked)  # as `load_panel`: no month outside the research windows
-            source = panel_module.bulk_source(symbol, dataset_id)[0]
+            sources = panel_module.lake_symbols(symbol, dataset_id)  # every series of a market dataset
             found = [
                 (f.relative_to(data_root).as_posix(), f.stat().st_size)
-                for f in bulk_files(data_root, dataset_id, [source], months)
+                for f in bulk_files(data_root, dataset_id, sources, months)
             ]
             files += found
             if found:
