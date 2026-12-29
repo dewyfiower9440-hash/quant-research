@@ -340,12 +340,18 @@ def test_an_atr_stop_closes_at_the_decision_after_the_bar_that_touched_it(tmp_pa
     paper.ledger.close()
 
 
-def test_a_strategy_without_a_stop_keeps_no_stop_state(tmp_path: Path) -> None:
+def test_a_strategy_without_a_stop_keeps_a_state_without_a_stop_and_reports_none(tmp_path: Path) -> None:
+    """Until tradepath3a such a strategy kept no state at all. Since then (ADR-093) every position has a state
+    for its liquidation price; what a strategy without a stop rule must still never have is a stop."""
     paper = _paper(tmp_path, lambda s: _wide(s), T0 + 99 * H + 30 * M)
     out = paper.run(T0 + 100 * H + 3 * M)
-    assert paper.ledger.stop_states(paper.strategy.spec_hash) == {}
-    assert not ({"stops", "blocked", "stop_pending", "stop_unplaced"} & set(out))
-    assert paper.ledger.conn.execute("select count(*) from journal where kind = 'note'").fetchone()[0] == 0
+    states = paper.ledger.stop_states(paper.strategy.spec_hash)
+    assert states and set(states) >= set(_positions(paper))
+    assert all(x.stop_price is None and not x.stop_hit and x.blocked == 0 for x in states.values())
+    assert all(x.liq_price is not None for x in states.values() if x.side != 0)
+    assert not ({"stops", "blocked", "stop_pending", "stop_unplaced", "stop_unevaluated"} & set(out))
+    notes = [str(r[0]) for r in paper.ledger.conn.execute("select ref from journal where kind = 'note'")]
+    assert notes and all(ref.startswith("stop:") for ref in notes)  # the states' own notes, nothing else
     paper.ledger.close()
 
 

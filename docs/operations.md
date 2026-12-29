@@ -949,7 +949,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - `qr-collector-supervisor.service`:
     - `Restart=always`라서 멈추면 60초 뒤 다시 시작한다.
     - 정지할 때는 `run/STOP`을 쓰고, supervisor가 자식을 닫을 때까지 기다린다(`TimeoutStopSec=90`).
-  - `qr-d0@<job>.service` + `qr-d0-<job>.timer` 8개(Windows 작업에서 온 6개와 tradepath2a의 `binance-klines-1m`, `binance-klines-backfill`: §42):
+  - `qr-d0@<job>.service` + `qr-d0-<job>.timer` 10개(Windows 작업에서 온 6개, tradepath2a의 `binance-klines-1m`, `binance-klines-backfill`: §42, tradepath3a의 `binance-mark-klines-1m`, `binance-funding-settled`: §46):
     - 앞의 6개는 시각이 Windows와 같다(`docs/d0.md` Scheduled tasks).
     - oneshot이라 앞 실행이 끝나지 않으면 새 실행을 시작하지 않는다.
     - exit 4(잠금 보유)는 실패로 치지 않는다.
@@ -983,7 +983,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     # D0
     $U stop 'qr-d0-*.timer'   # 돌던 qr-d0@ 작업이 끝나기를 기다린다
     $B d0 --apply
-    $U start qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer
+    $U start qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer qr-d0-binance-mark-klines-1m.timer qr-d0-binance-funding-settled.timer
     # T0 수집기
     $U stop qr-collector-supervisor.service
     $B collector --apply
@@ -991,7 +991,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     ```
   - 유닛 파일을 바꾸면 csh로 `tools/install_systemd_units.sh [--apply]`를 돌린다. `daemon-reload`까지 하고, 유닛을 켜거나 시작하지는 않는다. `--expect-paper`는 §41.
 - 되돌리기:
-  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
+  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer qr-d0-binance-mark-klines-1m.timer qr-d0-binance-funding-settled.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
   2. `~csh/.config/systemd/user/qr-*`를 지우고 `daemon-reload`
   3. `loginctl disable-linger csh`
   - Windows 분기 코드는 그대로라서, Windows 작업을 다시 켜면 예전처럼 돈다.
@@ -1082,7 +1082,7 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **D0 작업 둘.** `binance-klines-1m`(매시 01:20, 01~04분에 분당 50까지; 종목마다 커서 뒤의 닫힌 봉)과 `binance-klines-backfill`(10분마다 06:40, 16:40, …; 종목의 첫 봉 앞 150일을 뒤로 채우고, 다 채우면 아무것도 묻지 않는다). 파일이 없으면 둘 다 아무것도 하지 않는다(`d0.klines_no_symbols`). 자료는 `d0/binance.klines_1m/`과 `d0/binance.klines_1m_backfill/`, 커서는 `d0/_state/klines-fwd-<종목>.json`과 `klines-back-<종목>.json`. 두 작업은 타이머로만 돈다(`--loop` 일정에 없다). `1h`·`1d`·`binance-contract-ls`가 도는 동안과 그 분의 D0 장부가 100에 닿은 뒤에는 묻지 않고, 재시도를 다 쓴 실패(5xx·전송 오류)가 3번 잇달으면 그 실행을 끝낸다(`d0.klines_giving_up`; 4xx는 그 종목만 건너뛴다). 분당 몫과 예산표는 `docs/d0.md`와 `docs/measurements/2026-12-28-tradepath2a-endpoints.md`.
 - **켜기(한 번).** §35의 D0 재빌드 순서(타이머 정지 → `$B d0 --apply` → `tools/install_systemd_units.sh --apply`) 뒤에 `$U enable --now qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`. 기존 6개는 `$U start`로 다시 시작한다.
 - **T0.** 유닛의 `BINANCE_TOP_N=100`: 호가는 실시간 상위 100 ∪ 종목 파일, 5분 metrics는 상위 50 그대로(`binance_metrics_top_n`; 두 패스가 겹치는 구간의 호출 수 때문이다). 종목 목록은 시작 때와 하루 한 번 다시 계산한다. 유닛 파일을 바꿨으므로 `tools/install_systemd_units.sh --apply` 뒤 `$U restart qr-collector-supervisor.service`(정지는 `run/STOP`을 거친다; 호가 공백 1~2분).
-- **확인.** `$U list-timers 'qr-d0-*'`에 8개, `d0/logs`의 `d0.run_done`에서 `job`별 `weight`와 `parts`, `d0/_state/weight/<분>.log`의 합이 120 이하, `d0/alerts.log`에 새 줄 없음, `d0/_gaps/d0-binance-klines-1m.jsonl`에 빠진 시간. 소급이 끝났는지는 `klines-back-*.json`의 `done`.
+- **확인.** `$U list-timers 'qr-d0-*'`에 8개(tradepath3a 뒤로는 10개: §46), `d0/logs`의 `d0.run_done`에서 `job`별 `weight`와 `parts`, `d0/_state/weight/<분>.log`의 합이 120 이하, `d0/alerts.log`에 새 줄 없음, `d0/_gaps/d0-binance-klines-1m.jsonl`에 빠진 시간. 소급이 끝났는지는 `klines-back-*.json`의 `done`.
 - **되돌리기.** `$U disable --now qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`; 유닛에서 `BINANCE_TOP_N` 줄을 빼고 재설치·재시작. 받은 파일은 지우지 않는다.
 - **429 / 418.** 기존 규칙 그대로다(§D0: 429는 그 venue의 cooldown, 418은 D0 전체 정지와 `alerts.log`). 한 번이라도 나면 새 타이머 둘을 끄고 원인을 본다.
 
@@ -1111,7 +1111,15 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 
 ## 45. 모의매매의 손절과 재진입 차단 (2026-12-29, task `tradepath2d`, ADR-092)
 
-- **무엇이 바뀌었나.** 시간 손절·ATR 손절이 있는 전략이 더는 `unsupported`가 아니다. tick은 손절이 있는 전략마다 장부의 `stop_state`(전략·종목별: 방향, 진입 결정, 진입가, 손절가, 걸린 손절, 차단된 방향)를 체결과 맞추고 엔진의 규칙(`paper/rules.py`)을 적용한다. 손절 청산은 보통의 reduce-only 주문으로 호가에 나간다(주기 밖에서도). 장부는 프로세스가 다음에 열 때 마이그레이션 0003(표 추가)이 적용된다.
+- **무엇이 바뀌었나.** 시간 손절·ATR 손절이 있는 전략이 더는 `unsupported`가 아니다. tick은 손절이 있는 전략마다(tradepath3a부터 모든 전략: §46) 장부의 `stop_state`(전략·종목별: 방향, 진입 결정, 진입가, 손절가, 걸린 손절, 차단된 방향)를 체결과 맞추고 엔진의 규칙(`paper/rules.py`)을 적용한다. 손절 청산은 보통의 reduce-only 주문으로 호가에 나간다(주기 밖에서도). 장부는 프로세스가 다음에 열 때 마이그레이션 0003(표 추가)이 적용된다.
 - **요약의 새 필드(전략별).** `stops`(그 tick에 걸린 손절: 종목 -> `time` | `atr`; 로그 `paper.stop`), `blocked`(손절 뒤 같은 방향 재진입이 막힌 종목: 신호가 바뀌는 결정에서 풀린다), `stop_pending`(앞 tick에 걸린 손절인데 아직 들고 있는 종목: 닫는 주문이 아직 열려 있거나(한두 tick은 정상이다) 체결 없이 취소됐다. **여러 결정에 걸쳐 남으면** 호가가 없거나 잔량이 최소 주문 금액 미만이다: 사용자가 판단한다. 강제 청산되지 않는다), `stop_unplaced`(ATR 손절 전략인데 진입 결정의 ATR을 창에서 찾지 못해 손절가가 없는 포지션; 로그 `paper.stop_unplaced`는 error. **그 포지션을 처음 본 tick의 요약에만 실린다**: 뒤 tick에 없다고 해소된 것이 아니다. 지금 상태는 `select symbol from stop_state where side != 0 and stop_price is null`로 본다), `stop_unevaluated`(보유 중인데 이 tick에서 가장 새 결정의 손절을 판정하지 못한 종목: 그 봉이 아직 안 왔거나, 가격이 없거나, 패널에 그 종목의 행이 없다. 봉이 늦게 오면 다음 tick이 그 결정을 마저 읽는다. **여러 결정에 걸쳐 남으면** 그 종목의 손절은 꺼져 있는 것이다: D0의 그 종목 수집을 본다; 로그 `paper.stop_unevaluated`).
 - **상태를 보는 법(읽기 전용, 실제 장부는 사용자만 연다).** `select * from stop_state where spec_hash = ?`; 바뀐 이력은 `select at_ns, ref, payload_json from journal where kind = 'note' and ref like 'stop:%' order by seq`.
-- **백테스트와 다른 점(ADR-092).** ATR 손절은 손절가가 아니라 다음 결정의 호가에 체결된다(한 결정 늦다). **청산(liquidation)은 모의매매에 없다**: 백테스트가 청산했을 포지션을 모의매매는 계속 든다(`tradepath3`). 손절은 결정한 tick에서만 평가된다. 평가는 종목별로 결정 순서대로 한 번씩이다: 봉이 늦게 온 결정은 그 봉이 온 뒤의 tick이 읽고(그만큼 손절이 늦다), 뒤 봉은 있는데 그 봉만 없는 결정은 공백으로 건너뛴다(엔진도 거래 불가 봉을 건너뛴다).
+- **백테스트와 다른 점(ADR-092).** ATR 손절은 손절가가 아니라 다음 결정의 호가에 체결된다(한 결정 늦다). **청산(liquidation)은 모의매매에 없다**: 백테스트가 청산했을 포지션을 모의매매는 계속 든다(`tradepath3`; tradepath3a부터 있다: §46). 손절은 결정한 tick에서만 평가된다. 평가는 종목별로 결정 순서대로 한 번씩이다: 봉이 늦게 온 결정은 그 봉이 온 뒤의 tick이 읽고(그만큼 손절이 늦다), 뒤 봉은 있는데 그 봉만 없는 결정은 공백으로 건너뛴다(엔진도 거래 불가 봉을 건너뛴다).
+
+## 46. 모의매매의 청산·펀딩과 D0의 마크 1분봉·정산 수집 (2026-12-29, task `tradepath3a`, ADR-093)
+
+- **D0의 새 작업 둘(가동 중, 2026-12-29 19:09 KST부터).** `qr-d0-binance-mark-klines-1m.timer`(매시 hh:05:20; 소스 `d0/binance.mark_klines_1m`)와 `qr-d0-binance-funding-settled.timer`(매시 hh:11:20; 소스 `d0/binance.funding_settled`). 종목은 `run/universe-symbols.json`(§42). 커서는 `d0/_state`의 `klines-mark-*` / `klines-fund-*`. 등록하지 않는 소스다: 연구와 validator는 읽지 않는다. 확인: `$U list-timers 'qr-d0-*'`에 10개, `d0/logs`의 `d0.run_done`에서 `job`별 `calls`와 `ip_used_1m_max`(정산 작업의 `weight`는 엔드포인트 가중치가 0이라 서버 시각 호출의 1만 보인다: `calls`를 본다), `d0/alerts.log`에 새 줄 없음. 정산 엔드포인트의 429는 기존 규칙대로 Binance D0 작업 전체를 식힌다. **되돌리기:** `$U disable --now qr-d0-binance-mark-klines-1m.timer qr-d0-binance-funding-settled.timer`(기존 수집은 그대로, 받은 파일은 지우지 않는다; 그러면 모의매매의 청산·펀딩은 `liq_unevaluated` / `funding_missing`으로 드러난다).
+- **모의매매에서 바뀐 것.** 장부는 프로세스가 다음에 열 때 마이그레이션 0004가 적용된다(`stop_state`에 열 둘, `fill.liquidated`, 표 `funding_payment`). 매 tick, 결정보다 먼저: (1) 청산가가 있는 포지션마다 진입 결정 뒤의 마크 1분봉을 읽어, 건드렸으면 **장부에서** 청산가에 닫고(수수료 0.5 %, `fill.liquidated = 1`, 그 종목의 열린 주문 취소; 한 트랜잭션이라 도중에 멈추면 아무것도 남지 않고 다음 tick이 청산한다) 그 방향을 차단한다; (2) 아직 적지 않은 정산마다 그 시각의 수량으로 펀딩 현금흐름을 적는다. 자기자본(주문 크기)과 손실 한도의 실현 손익에 펀딩이 들어간다. `stop_state`는 이제 손절 없는 전략에도 있다(청산가와 차단).
+- **요약의 새 필드(전략별).** `liquidations`(그 tick에 청산된 종목; 로그 `paper.liquidation` error: **가상의 체결이다**, 손익 보고에서 `fill.liquidated`로 나눠 읽는다), `liq_unplaced`(청산가를 두지 못한 보유 종목: 진입 결정 행이 창에 없거나 그 행의 비중이 0이다. 결정하는 tick마다 실린다. 그 포지션은 청산 판정을 받지 않는다), `liq_unevaluated`(보유 중인데 가장 새 마크 분이 130분보다 오래됨: D0의 마크 작업을 본다. 그 동안 청산은 꺼져 있다), `funding`(그 tick에 적은 금액의 합, 받으면 +), `funding_unpriced`(정산 기록은 있는데 그 분의 마크 봉도 기록의 `markPrice`도 없어 적지 못함: 마크 분이 오면 적힌다), `funding_missing`(10시간 넘게 든 종목에 그 동안의 정산 기록이 없음: D0의 정산 작업을 본다. 정산이 실제로 없던 것과 구별하지 못한다), `funding_waiting`(정산 기록은 있는데 그 전략·종목에 정산 시각 이전에 결정된 주문이 아직 열려 있어 적지 않음: 그 주문의 체결이 과거 시각으로 적히므로 정산 시각의 수량을 아직 모른다. 주문이 체결되거나 취소되면 적힌다; 여러 tick에 남으면 호가 수집을 본다), `funding_lapsing`(기다리거나 가격이 없는 정산이 정산 시각에서 6일을 넘김; 로그 `paper.funding_lapsing` error. **하루 안에 원인을 풀지 않으면 그 정산은 7일 창 밖으로 나가 영영 적히지 않는다**: 호가 수집(열린 주문이 정산되지 않는 이유)과 마크 수집을 본다). **`blocked`의 뜻이 넓어졌다**: 손절 없는 전략에도 나오고, 청산으로 막힌 방향도 싣는다(§45의 경로로 풀린다).
+- **상태를 보는 법(읽기 전용, 실제 장부는 사용자만 연다).** `select symbol, side, liq_price, liq_evaluated_ns from stop_state where spec_hash = ?`; `select * from funding_payment where spec_hash = ? order by event_ns`; 청산 체결은 `select * from fill where liquidated = 1`.
+- **백테스트와 다른 점(ADR-093의 남는 차이 10개).** 청산은 그 분이 수집된 뒤의 tick에 적힌다(최대 한 시간 남짓 늦고, 그 사이의 정산은 부과된다). 청산가는 실제 체결 평균과 진입 결정의 목표 비중으로 정한다. 마크 분이 없을 때의 펀딩 가격은 정산 기록의 값이다. 일별 수익(모니터)과 건강 점검에는 펀딩이 아직 없다(`tradepath4`). 7일 넘게 쉰 뒤에는 그 전의 정산을 적지 않는다.

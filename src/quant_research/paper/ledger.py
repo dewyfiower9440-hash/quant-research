@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import time
 from collections.abc import Callable, Generator, Mapping
@@ -91,7 +92,9 @@ class LastOrder:
 @dataclass(frozen=True, slots=True)
 class StopState:
     """One strategy's stop state in one symbol (tradepath2d, ADR-092; table `stop_state`). `side` 0 = no position
-    (the row stays while a side is blocked); `stop_hit` = a stop fired and the position is still to be closed."""
+    (the row stays while a side is blocked); `stop_hit` = a stop fired and the position is still to be closed.
+    Since tradepath3a (ADR-093) every strategy's position has one: `liq_price` = the engine's liquidation price,
+    `liq_evaluated_ns` = the last mark minute read against it."""
 
     side: int
     entry_decision_ns: int | None
@@ -100,6 +103,26 @@ class StopState:
     stop_hit: bool
     blocked: int
     evaluated_ns: int
+    # tradepath3a (ADR-093): the position's liquidation price (None = not placed) and the open time of the
+    # newest mark minute the liquidation check has read (a cursor, like evaluated_ns)
+    liq_price: float | None = None
+    liq_evaluated_ns: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FundingPayment:
+    """One strategy's cash flow at one funding settlement (tradepath3a, ADR-093; table `funding_payment`):
+    `amount` = -qty * price * rate, `price_source` "mark" (the 1m mark open of the settlement's minute) or
+    "record" (the mark price in the exchange's settlement record)."""
+
+    spec_hash: str
+    symbol: str
+    event_ns: int
+    rate: float
+    price: float
+    price_source: str
+    qty: float
+    amount: float
 
 
 class PaperLedger:
@@ -118,6 +141,11 @@ class PaperLedger:
 
     @contextmanager
     def transaction(self) -> Generator[None]:
+        """One transaction; inside another one it only joins it (tradepath3a: a liquidation writes its
+        order, fill and state together), so the outermost block commits or rolls everything back."""
+        if self.conn.in_transaction:
+            yield
+            return
         self.conn.execute("begin immediate")
         try:
             yield
@@ -254,9 +282,11 @@ class PaperLedger:
         liquidity: str,
         at_ns: int,
         forced: bool = False,
+        liquidated: bool = False,
     ) -> OrderRow:
-        """`forced` (tradepath2c): booked without a quote, at the last close the paper process knew. Its journal
-        entry says so; an ordinary fill's entry is unchanged."""
+        """`forced` (tradepath2c): booked without a quote, at the last close the paper process knew.
+        `liquidated` (tradepath3a): booked at the position's liquidation price because the mark reached it.
+        The journal entry says either; an ordinary fill's entry is unchanged."""
         cur = self.order(client_id)
         if cur is None:
             raise LedgerError(f"unknown order {client_id}")
@@ -278,10 +308,13 @@ class PaperLedger:
             }
             if forced:
                 payload["forced"] = True
+            if liquidated:
+                payload["liquidated"] = True
             self._append("fill", client_id, payload)
             self.conn.execute(
-                "insert into fill(client_id, qty, price, fee, at_ns, liquidity, forced) values (?,?,?,?,?,?,?)",
-                (client_id, qty, price, fee, at_ns, liquidity, int(forced)),
+                "insert into fill(client_id, qty, price, fee, at_ns, liquidity, forced, liquidated) "
+                "values (?,?,?,?,?,?,?,?)",
+                (client_id, qty, price, fee, at_ns, liquidity, int(forced), int(liquidated)),
             )
             self.conn.execute(
                 "update order_ set state = ?, filled_qty = filled_qty + ?, updated_ns = ? where client_id = ?",
@@ -383,10 +416,12 @@ class PaperLedger:
                 bool(r[5]),
                 int(r[6]),
                 int(r[7]),
+                None if r[8] is None else float(r[8]),
+                None if r[9] is None else int(r[9]),
             )
             for r in self.conn.execute(
-                "select symbol, side, entry_decision_ns, entry_price, stop_price, stop_hit, blocked, evaluated_ns "
-                "from stop_state where spec_hash = ?",
+                "select symbol, side, entry_decision_ns, entry_price, stop_price, stop_hit, blocked, evaluated_ns, "
+                "liq_price, liq_evaluated_ns from stop_state where spec_hash = ?",
                 (spec_hash,),
             )
         }
@@ -408,26 +443,28 @@ class PaperLedger:
                 self._put_stop_state(spec_hash, symbol, state, before.get(symbol))
 
     def _put_stop_state(self, spec_hash: str, symbol: str, state: StopState, old: StopState | None) -> None:
-        if old is None or replace(old, evaluated_ns=state.evaluated_ns) != state:
-            self._append(
-                "note",
-                f"stop:{spec_hash}:{symbol}",
-                {
-                    "side": state.side,
-                    "entry_decision_ns": state.entry_decision_ns,
-                    "entry_price": state.entry_price,
-                    "stop_price": state.stop_price,
-                    "stop_hit": state.stop_hit,
-                    "blocked": state.blocked,
-                },
-            )
+        cursors = {"evaluated_ns": state.evaluated_ns, "liq_evaluated_ns": state.liq_evaluated_ns}
+        if old is None or replace(old, **cursors) != state:
+            body: dict[str, object] = {
+                "side": state.side,
+                "entry_decision_ns": state.entry_decision_ns,
+                "entry_price": state.entry_price,
+                "stop_price": state.stop_price,
+                "stop_hit": state.stop_hit,
+                "blocked": state.blocked,
+            }
+            if state.liq_price is not None:  # a state without one is journaled as before tradepath3a
+                body["liq_price"] = state.liq_price
+            self._append("note", f"stop:{spec_hash}:{symbol}", body)
         self.conn.execute(
             "insert into stop_state(spec_hash, symbol, side, entry_decision_ns, entry_price, stop_price, "
-            "stop_hit, blocked, evaluated_ns, updated_ns) values (?,?,?,?,?,?,?,?,?,?) "
+            "stop_hit, blocked, evaluated_ns, updated_ns, liq_price, liq_evaluated_ns) "
+            "values (?,?,?,?,?,?,?,?,?,?,?,?) "
             "on conflict(spec_hash, symbol) do update set side = excluded.side, "
             "entry_decision_ns = excluded.entry_decision_ns, entry_price = excluded.entry_price, "
             "stop_price = excluded.stop_price, stop_hit = excluded.stop_hit, blocked = excluded.blocked, "
-            "evaluated_ns = excluded.evaluated_ns, updated_ns = excluded.updated_ns",
+            "evaluated_ns = excluded.evaluated_ns, updated_ns = excluded.updated_ns, "
+            "liq_price = excluded.liq_price, liq_evaluated_ns = excluded.liq_evaluated_ns",
             (
                 spec_hash,
                 symbol,
@@ -439,8 +476,63 @@ class PaperLedger:
                 state.blocked,
                 state.evaluated_ns,
                 self.now_ns(),
+                state.liq_price,
+                state.liq_evaluated_ns,
             ),
         )
+
+    # ------------------------------------------------------------------ funding (tradepath3a, ADR-093)
+    def book_funding(self, payment: FundingPayment) -> bool:
+        """Book one strategy's cash flow at one settlement, once: False (nothing written) when that strategy,
+        symbol and settlement is booked already. Journaled as a `note` with ref
+        `funding:<spec_hash>:<symbol>:<event_ns>`."""
+        values = (payment.rate, payment.price, payment.qty, payment.amount)
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError(f"funding payment {payment.symbol}@{payment.event_ns}: every value must be finite")
+        if payment.price_source not in ("mark", "record"):
+            raise ValueError(f"funding payment price_source must be mark or record, got {payment.price_source!r}")
+        key = (payment.spec_hash, payment.symbol, payment.event_ns)
+        seen = self.conn.execute(
+            "select 1 from funding_payment where spec_hash = ? and symbol = ? and event_ns = ?", key
+        ).fetchone()
+        if seen is not None:
+            return False
+        with self.transaction():
+            self._append(
+                "note",
+                f"funding:{payment.spec_hash}:{payment.symbol}:{payment.event_ns}",
+                {
+                    "rate": payment.rate,
+                    "price": payment.price,
+                    "price_source": payment.price_source,
+                    "qty": payment.qty,
+                    "amount": payment.amount,
+                },
+            )
+            self.conn.execute(
+                "insert into funding_payment(spec_hash, symbol, event_ns, rate, price, price_source, qty, amount, "
+                "booked_ns) values (?,?,?,?,?,?,?,?,?)",
+                (*key, payment.rate, payment.price, payment.price_source, payment.qty, payment.amount, self.now_ns()),
+            )
+        return True
+
+    def funding_total(self, spec_hash: str) -> float:
+        """The sum of one strategy's booked funding cash flows (what `paper.rules.strategy_equity` adds)."""
+        rows = self.conn.execute("select amount from funding_payment where spec_hash = ?", (spec_hash,))
+        return math.fsum(float(a) for (a,) in rows)
+
+    def funding_booked(self, spec_hash: str) -> set[tuple[str, int]]:
+        """(symbol, event_ns) of every settlement booked for one strategy."""
+        rows = self.conn.execute("select symbol, event_ns from funding_payment where spec_hash = ?", (spec_hash,))
+        return {(str(s), int(t)) for s, t in rows}
+
+    def liquidations(self, spec_hash: str) -> int:
+        """How many of one strategy's fills were liquidations."""
+        row = self.conn.execute(
+            "select count(*) from fill f join order_ o using (client_id) where o.spec_hash = ? and f.liquidated = 1",
+            (spec_hash,),
+        ).fetchone()
+        return int(row[0])
 
     def strategy_fills(self, spec_hash: str) -> list[tuple[int, str, float, float, float]]:
         """(at_ns, symbol, signed qty, price, fee) of one strategy's fills, in time order."""
@@ -454,13 +546,16 @@ class PaperLedger:
         ]
 
     def realized_since(self, since_ns: int) -> float:
-        """Account-level realized P&L net of fees booked at or after `since_ns` (journal position events)."""
+        """Account-level realized P&L net of fees booked at or after `since_ns` (journal position events), plus
+        the funding cash flows booked since then (tradepath3a; by the time they were booked)."""
         total = 0.0
         for (payload,) in self.conn.execute(
             "select payload_json from journal where kind = 'position' and at_ns >= ?", (since_ns,)
         ):
             body = cast(dict[str, float], json.loads(str(payload)))
             total += float(body.get("realized", 0.0)) - float(body.get("fee", 0.0))
+        for (amount,) in self.conn.execute("select amount from funding_payment where booked_ns >= ?", (since_ns,)):
+            total += float(amount)
         return total
 
     def orders_since(self, since_ns: int) -> int:
@@ -486,6 +581,22 @@ class PaperLedger:
             if symbol not in self.positions() and abs(qty) > 1e-9:
                 problems.append(f"{symbol}: fills {qty} but no position row")
         return problems
+
+    def open_orders_of(self, spec_hash: str, symbol: str) -> list[tuple[str, int]]:
+        """(client id, decision_ns) of one strategy's open orders in one symbol, oldest first (tradepath3a)."""
+        rows = self.conn.execute(
+            "select client_id, decision_ns from order_ where spec_hash = ? and symbol = ? "
+            "and state in ('PENDING_SUBMIT','ACKED','PARTIALLY_FILLED','UNCERTAIN') order by created_ns",
+            (spec_hash, symbol),
+        )
+        return [(str(r[0]), int(r[1])) for r in rows]
+
+    def strategies_with_fills(self) -> list[str]:
+        """The spec hash of every strategy that has a fill (tradepath3a: whose funding is to be booked)."""
+        rows = self.conn.execute(
+            "select distinct o.spec_hash from fill f join order_ o using (client_id) order by o.spec_hash"
+        )
+        return [str(r[0]) for r in rows]
 
     def open_orders(self) -> list[OrderRow]:
         rows = self.conn.execute(

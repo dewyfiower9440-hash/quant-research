@@ -40,3 +40,25 @@
   예산 540초 가운데 약 100초만 남는다). 다른 다섯 번의 실행은 그대로다.
 
 ## 첫 실행 (3단계에서 채운다)
+
+배포(csh로, 2026-12-29): `qr-d0-env`를 커밋 `608a72d`에서 재빌드, 유닛 15개 설치, D0 타이머 열 개를 19:09:01 KST에
+다시 시작(멈춘 동안 놓친 1분 주기 없음). Claude가 본 것은 파일 이름·크기·줄 수와 D0 로그의 `d0.run_done` 필드뿐이다
+(값은 읽지 않았다).
+
+| 실행 (KST) | 작업 | 호출 | `ip_used_1m_max` | 걸린 시간 | 쓴 것 |
+|---|---|---|---|---|---|
+| 19:11:20 | `binance-funding-settled` | `fapi_time` 1 + `funding_rate` 64 | 12 | 44.8 s | 종목 63개의 기록(파일 4개), 커서 63개 |
+| 20:05:20 | `binance-mark-klines-1m` | `fapi_time` 1 + `mark_klines_page` 64 | 61 | 224.6 s | 종목 64개의 묶음(파일 4개), 커서 64개 |
+| 20:11:20 | `binance-funding-settled` | `fapi_time` 1 + `funding_rate` 64 | 12 | 44.4 s | 종목 1개의 기록(파일 1개) |
+
+- 마크 작업의 `ip_used_1m_max` 61은 위 표의 예상(1m 11 + 몫 50)과 같다. 재배포 뒤 모든 D0 작업의 `d0.run_done`
+  가운데 가장 큰 값은 62, 재배포 전 같은 날의 가장 큰 값은 61이다(상한 120).
+- 재배포 뒤 D0 로그에 warning·error 수준의 줄이 없고 `alerts.log`에 새 줄이 없다. 기존 작업(`1m`, `1h`,
+  `binance-klines-1m`, `binance-klines-backfill`, `binance-contract-ls`, `ext`, `upbit-sec`)은 모두 `d0.run_done`으로 끝났다.
+- 정산 작업의 로그 필드 `weight`는 1이다(엔드포인트 가중치가 0이라 서버 시각 호출만 보인다): 호출 수는 `calls`로 본다.
+- 첫 정산 실행에서 64종목 가운데 63종목만 기록이 있었다(한 종목은 지난 하루에 정산이 없었거나 응답이 비었다:
+  값을 읽지 않아 구별하지 않았다, 미확인).
+- 둘째 주기(로그의 실행 필드만): 마크 21:05:20 KST는 `fapi_time` 1 + `mark_klines_recent` 64, `ip_used_1m_max` 62,
+  44.6 s, 종목 64개의 묶음(커서 뒤의 새 봉만이라 가벼운 엔드포인트를 쓴다); 정산 21:11:20 KST는 호출 65,
+  `ip_used_1m_max` 12, 44.7 s, 종목 32개의 기록. 21:37 KST까지 재배포 뒤 warning·error 줄 없음, 모든 작업의
+  `ip_used_1m_max` 최대 62, `alerts.log`에 새 줄 없음.

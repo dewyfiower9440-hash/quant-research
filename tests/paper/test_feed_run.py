@@ -22,7 +22,7 @@ from quant_research.paper.feed import (
     mid_minute_bars,
     quotes_after,
 )
-from quant_research.paper.klines import HOUR_SCHEMA, KlineReport
+from quant_research.paper.klines import HOUR_SCHEMA, MARK_SCHEMA, SETTLEMENT_SCHEMA, KlineReport
 from quant_research.paper.ledger import OrderIntent, PaperLedger
 from quant_research.paper.run import (
     FILL_PAD_NS,
@@ -42,6 +42,7 @@ from quant_research.risk.policy import FakeVerifier, Policy, PolicyError, Policy
 from quant_research.strategy.spec import StrategySpec
 from quant_research.strategy.templates import templates
 
+MinuteSchema = dict[str, pl.DataType | type[pl.DataType]]
 S = 10**9
 M = 60 * S
 H = 60 * M
@@ -197,6 +198,27 @@ class _FrameFeed:
 
     def kline_report(self) -> KlineReport:
         return KlineReport()
+
+    # tradepath3a: mark minutes and funding settlements a test sets (`marks`, `funding`); none by default
+    marks: pl.DataFrame | None = None
+    funding: pl.DataFrame | None = None
+
+    def _minutes(
+        self, frame: pl.DataFrame | None, schema: MinuteSchema, symbols: list[str], window: FeedWindow
+    ) -> pl.DataFrame:
+        if frame is None:
+            return pl.DataFrame(schema=schema)
+        return frame.filter(
+            pl.col("symbol").is_in(symbols)
+            & pl.col("event_ns").is_between(window.first_ns, window.last_ns)
+            & (pl.col("recv_ns") <= window.last_ns)
+        ).sort(["symbol", "event_ns"])
+
+    def mark_minutes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        return self._minutes(self.marks, MARK_SCHEMA, symbols, window)
+
+    def settlements(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        return self._minutes(self.funding, SETTLEMENT_SCHEMA, symbols, window)
 
     def members(self) -> pl.DataFrame | None:
         return None  # no catalog: every symbol the tick is given is a member

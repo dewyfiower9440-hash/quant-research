@@ -552,7 +552,7 @@ Stack: Python (uv)
   `tests/paper/test_tick_stops.py`), ledger table `stop_state` (migration `paper/migrations/0003_stop_state.sql`;
   `StopState`, `stop_states`, `set_stop_states`; changes journaled as kind `note`, ref `stop:<hash>:<symbol>`:
   the journal's kind has a check constraint, so no new kind), `paper/run.py` `stop_step` / `stop_weights` (only
-  for a strategy with a stop: state synced to the fills, the block replayed over the decisions since the last
+  for a strategy with a stop; every strategy since tradepath3a: state synced to the fills, the block replayed over the decisions since the last
   one evaluated, the ATR stop on the bars after the entry decision, the time stop at the newest decision also
   between rebalance bars; a fired stop closes by an ordinary reduce-only order at quotes and is NEVER a forced
   exit; each decision is read once, in order: the bar ending at a decision first (ATR stop), then that decision's
@@ -560,11 +560,41 @@ Stack: Python (uv)
   bar is still read; summary `stops`, `blocked`, `stop_pending`, `stop_unplaced` (only on the tick that first sees
   the position), `stop_unevaluated`). `support.py` no longer refuses stops.
   Differences that remain (ADR-092): an ATR stop fills at the next decision's quotes, not at the stop price; the
-  entry price is the fill's, not the decision's; **the engine's liquidation is NOT reproduced** (no mark bars:
+  entry price is the fill's, not the decision's; **the engine's liquidation is NOT reproduced** (reproduced since tradepath3a, the item below) (no mark bars:
   paper keeps a position the backtest would have liquidated; tradepath3); stops are evaluated only on ticks that
   decide. The paper panel's `exec_*` / `tradable` are not the backtest's (hourly input): never read them.
   Next: `tradepath3` (liquidation with mark bars, funding cash flow, extra columns, combinations), `tradepath4`
   (fixed starting capital per strategy, divergence records, the measured basis of the forced-exit bound)
+- The paper process follows the engine's liquidation and funding (tradepath3a, 2026-12-29, ADR-093, runbook
+  `docs/operations.md` §46, endpoints `docs/measurements/2026-12-29-tradepath3a-endpoints.md`; the paper unit is
+  not installed or started, no real DB opened, no strategy has passed yet): D0 jobs `binance-mark-klines-1m`
+  (hourly at hh:05:20, closed mark 1m bars after each symbol's cursor, source `binance.mark_klines_1m`) and
+  `binance-funding-settled` (hourly at hh:11:20, source `binance.funding_settled`; a weight-0 endpoint, so it
+  counts ATTEMPTS against its share; settlements dated over 60 s ahead of the exchange clock are dropped), **not
+  registered: research and the validator never read them**, running since 2026-12-29 19:09 KST (ten D0 timers).
+  `paper/rules.py` uses the engine's own functions (`liq_price`, `liquidated`, `liquidation_fee`, `funding_cash`;
+  held to `run_event` by a replay on 400 random markets, liquidations / stops / entries / held intervals and the
+  funding sum); ledger migration `paper/migrations/0004_liquidation_funding.sql` (`stop_state.liq_price` /
+  `liq_evaluated_ns`, `fill.liquidated`, table `funding_payment`, one row per settlement); `paper/klines.py`
+  `MinuteStore` (mark minutes and settlement records), `MarketFeed.mark_minutes` / `settlements`;
+  `paper/run.py`: `stop_step` now runs for EVERY strategy (`stop_state` holds each position's liquidation price
+  = the entry order's average fill and the target weight of the entry decision's row; the stop summaries stay
+  those of a strategy with a stop rule), `liquidate_positions` at every tick before deciding (mark minutes from
+  the entry decision on; a touch closes the position IN THE LEDGER at the liquidation price for the 0.5 % fee,
+  cancels the symbol's open orders, blocks the side; a fictional fill, `fill.liquidated`), `book_funding_payments`
+  (price = the mark open of the settlement's minute, else the record's own mark price, else it waits), funding in
+  `strategy_equity` and `realized_since`. Summary `liquidations`, `liq_unplaced`, `liq_unevaluated` (newest mark
+  minute older than 130 min), `funding`, `funding_unpriced`, `funding_missing` (held over 10 h, no record),
+  `funding_waiting` (a settlement waits while the strategy has an open order in the symbol decided at or before
+  it: fills are written later with earlier times and a booked payment is never corrected), `funding_lapsing`
+  (a settlement still waiting or unpriced 6 days after its time: it is lost for good a day later); `blocked` now also
+  names sides a liquidation blocked, for strategies without a stop rule too. A liquidation's cancels, order,
+  fill and state are one transaction (`PaperLedger.transaction` joins an outer one).
+  Differences that remain (ADR-093 and its addendum, sixteen): a liquidation is booked at the tick after its minute was collected (up
+  to an hour late, settlements in between are charged); within a bar paper acts on whichever data arrives first
+  (engine: liquidation before the ATR stop); `paper/monitor.py` daily returns and the health check do not include
+  funding (tradepath4); a process idle over 7 days books no older settlement; the whole path is still not held
+  to the backtest. Next: `tradepath3b` (extra columns), `tradepath3c` (combinations), `tradepath4`
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -585,7 +615,7 @@ Stack: Python (uv)
   `settlements` without one, so the harness keys stay; S1 keys never get it: S1 has no funding cash flow); every run
   records `funding_settlements_in` / `_applied` and real-data gaps flag `funding_dropped` (also "all n settlements
   unpaid"; never "not_modelled": that word makes a `missing_data` cause). The synthetic markets settle no funding cash
-  flow at all (unless `SyntheticSpec.settle_funding` is on: fimpl, off by default); the paper feed has no settlements. 4,362 earlier backtests are affected. Re-evaluation (addendum 2,
+  flow at all (unless `SyntheticSpec.settle_funding` is on: fimpl, off by default); the paper feed has no settlements (it books funding from D0's settlement records since tradepath3a). 4,362 earlier backtests are affected. Re-evaluation (addendum 2,
   c3fix1): t5-r1 only, as the registered re-run `t5-r1b` (`tools/precheck_ingredients.py --rerun-as`,
   `REGISTERED_RERUNS`, same list and predictions; user-run, operations §25); c1 / c2 S3 are not re-judged and stay in
   N 479. The absence ledger's `Versions.rules` (`backtest.run.evaluation_rules()`) reopens entries on a rule change.

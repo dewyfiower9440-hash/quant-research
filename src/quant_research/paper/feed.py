@@ -32,7 +32,7 @@ from quant_research.capture.compress import hour_end_ns
 from quant_research.catalog.universe_load import PIT_RULE_V2
 from quant_research.data.lake import read_lake_file, read_lake_rows, segment_stem
 from quant_research.paper.engine import Quote
-from quant_research.paper.klines import KlineReport, KlineStore
+from quant_research.paper.klines import KlineReport, KlineStore, MinuteStore
 
 BOOK_TICKER = "binance.um.book_ticker_1s"
 HOUR_NS = 3_600 * 10**9
@@ -206,6 +206,16 @@ class MarketFeed(Protocol):
         """The member spans of universe v2 (symbol, from_ns, to_ns); None when there is no catalog."""
         ...
 
+    def mark_minutes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        """The closed 1m MARK bars D0 collects (`paper.klines.MARK_SCHEMA`) that open inside the window and
+        were received by its end: the liquidation check and the price of a settlement (tradepath3a)."""
+        ...
+
+    def settlements(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        """The funding settlements D0 collects (`paper.klines.SETTLEMENT_SCHEMA`) inside the window, received
+        by its end (tradepath3a)."""
+        ...
+
     def quotes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame: ...
 
     def covers(self, window: FeedWindow) -> bool:
@@ -223,6 +233,7 @@ class LakeFeed:
     max_file_rows: int = 0
     _coverage: tuple[tuple[str, int], int | None] | None = None
     _klines: KlineStore | None = None
+    _minutes: MinuteStore | None = None
 
     def kline_store(self) -> KlineStore:
         if self._klines is None:
@@ -234,6 +245,17 @@ class LakeFeed:
 
     def kline_report(self) -> KlineReport:
         return self.kline_store().report()
+
+    def minute_store(self) -> MinuteStore:
+        if self._minutes is None:
+            self._minutes = MinuteStore(self.data_root / "d0")
+        return self._minutes
+
+    def mark_minutes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        return self.minute_store().mark_minutes(symbols, window.first_ns, window.last_ns, now_ns=window.last_ns)
+
+    def settlements(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
+        return self.minute_store().settlements(symbols, window.first_ns, window.last_ns, now_ns=window.last_ns)
 
     def members(self) -> pl.DataFrame | None:
         """Universe v2's member spans from the catalog (read-only), as `backtest.panel.membership_spans` reads

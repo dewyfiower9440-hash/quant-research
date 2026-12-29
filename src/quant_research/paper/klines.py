@@ -28,7 +28,7 @@ import gzip
 import json
 import math
 import zlib
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -239,18 +239,7 @@ class KlineStore:
         (a file holds only bars that had closed when it was written). Parts before daily files: the compaction
         writes the daily file and then removes the parts, so a part that went meanwhile is missed when it is read
         (and everything is listed again) and never left out without a word."""
-        since = utc_day(first_ns)
-        parts: list[Path] = []
-        daily: list[Path] = []
-        for source in (BACKFILL_SOURCE, FORWARD_SOURCE):
-            base = self.d0_root / source
-            for day in sorted(base.glob("_parts/*")):
-                if day.name >= since:
-                    parts.extend(sorted(day.glob("*.jsonl.gz")))
-        for source in (BACKFILL_SOURCE, FORWARD_SOURCE):
-            base = self.d0_root / source
-            daily.extend(sorted(p for p in base.glob("*.jsonl.gz") if p.name.removesuffix(".jsonl.gz") >= since))
-        return parts + daily
+        return source_files(self.d0_root, (BACKFILL_SOURCE, FORWARD_SOURCE), first_ns)
 
     def _file(self, path: Path) -> tuple[pl.DataFrame, int, int]:
         key = (str(path), path.stat().st_size)
@@ -369,3 +358,174 @@ class KlineStore:
         return once.group_by("symbol", "hour_ns", maintain_order=True).agg(
             *_hour_aggs(), pl.len().cast(pl.Int64).alias("minutes"), pl.col("event_ns").max().alias("last_ns")
         )
+
+
+# --- tradepath3a (ADR-093): D0's mark 1m klines and funding settlements, minute by minute ---------------
+MARK_SOURCE = "binance.mark_klines_1m"
+FUNDING_SOURCE = "binance.funding_settled"
+MARK_SCHEMA: dict[str, pl.DataType | type[pl.DataType]] = {
+    "symbol": pl.String,
+    "event_ns": pl.Int64,  # the minute's open
+    "open": pl.Float64,
+    "high": pl.Float64,
+    "low": pl.Float64,
+    "recv_ns": pl.Int64,
+}
+SETTLEMENT_SCHEMA: dict[str, pl.DataType | type[pl.DataType]] = {
+    "symbol": pl.String,
+    "event_ns": pl.Int64,  # the exchange's funding time, as given (it can lie past the hour)
+    "rate": pl.Float64,
+    "mark_price": pl.Float64,  # the record's own mark price; null when it holds no positive number
+    "recv_ns": pl.Int64,
+}
+
+
+def source_files(d0_root: Path, sources: Sequence[str], first_ns: int) -> list[Path]:
+    """Every file of `sources` that can hold a record from `first_ns` on: the files written that day or later.
+    Parts before daily files: the compaction writes the daily file and then removes the parts, so a part that
+    went meanwhile is missed when it is read (and everything is listed again) and never left out without a
+    word."""
+    since = utc_day(first_ns)
+    parts: list[Path] = []
+    daily: list[Path] = []
+    for source in sources:
+        for day in sorted((d0_root / source).glob("_parts/*")):
+            if day.name >= since:
+                parts.extend(sorted(day.glob("*.jsonl.gz")))
+    for source in sources:
+        base = d0_root / source
+        daily.extend(sorted(p for p in base.glob("*.jsonl.gz") if p.name.removesuffix(".jsonl.gz") >= since))
+    return parts + daily
+
+
+def read_settlements(path: Path) -> tuple[pl.DataFrame, int]:
+    """(settlements, rows and records dropped) of one file of `binance.funding_settled`. A row is kept when it
+    is its record's symbol's, its funding time is a time and its rate a finite number."""
+    columns: dict[str, list[object]] = {name: [] for name in SETTLEMENT_SCHEMA}
+    dropped = 0
+    for line in _lines(path):
+        obj = json.loads(line)
+        if not isinstance(obj, dict):
+            dropped += 1
+            continue
+        record = cast(dict[str, object], obj)
+        if "header" in record:
+            continue
+        recv, payload = record.get("recv_ns"), record.get("payload")
+        if (
+            isinstance(recv, bool)
+            or not isinstance(recv, int)
+            or not 0 <= recv <= MAX_NS
+            or not isinstance(payload, dict)
+        ):
+            dropped += 1
+            continue
+        body = cast(dict[str, object], payload)
+        symbol, rows = body.get("symbol"), body.get("rows")
+        if not isinstance(symbol, str) or not isinstance(rows, list):
+            dropped += 1
+            continue
+        for raw in cast(list[object], rows):
+            row = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
+            at_ms, rate = row.get("fundingTime"), _number(row.get("fundingRate"))
+            if row.get("symbol") != symbol or rate is None:
+                dropped += 1
+                continue
+            if isinstance(at_ms, bool) or not isinstance(at_ms, int) or not 0 <= at_ms < MAX_OPEN_MS:
+                dropped += 1
+                continue
+            mark = _number(row.get("markPrice"))
+            columns["symbol"].append(symbol)
+            columns["event_ns"].append(at_ms * 10**6)
+            columns["rate"].append(rate)
+            columns["mark_price"].append(mark if mark is not None and mark > 0 else None)
+            columns["recv_ns"].append(recv)
+    return pl.DataFrame(columns, schema=SETTLEMENT_SCHEMA), dropped
+
+
+def _read_marks(path: Path) -> tuple[pl.DataFrame, int]:
+    pieces: list[pl.DataFrame] = []
+    dropped = 0
+    for minutes, bad in read_chunks(path):
+        pieces.append(minutes.select(list(MARK_SCHEMA)))
+        dropped += bad
+    return pl.concat(pieces), dropped
+
+
+@dataclass(slots=True)
+class MinuteStore:
+    """D0's mark 1m bars and funding settlements for the paper process's liquidation check and funding cash
+    flow; one per process (a file is parsed once and kept while it is listed)."""
+
+    d0_root: Path
+    _cache: dict[tuple[str, int], tuple[pl.DataFrame, int]] = field(default_factory=lambda: {})
+    files_parsed: int = 0
+    _last: KlineReport = field(default_factory=KlineReport)
+
+    def report(self) -> KlineReport:
+        """What the last call left out: files it could not read, rows it dropped, records held more than once."""
+        return self._last
+
+    def _frames(
+        self, source: str, first_ns: int, parse: Callable[[Path], tuple[pl.DataFrame, int]]
+    ) -> tuple[list[pl.DataFrame], int, list[str]]:
+        frames: list[pl.DataFrame] = []
+        dropped = 0
+        unreadable: list[str] = []
+        keep: set[tuple[str, int]] = set()
+        for path in source_files(self.d0_root, (source,), first_ns):
+            key = (str(path), path.stat().st_size)
+            hit = self._cache.get(key)
+            if hit is None:
+                try:
+                    hit = parse(path)
+                except FileNotFoundError:
+                    raise
+                except _UNREADABLE as e:  # a truncated or foreign file: skipped and named
+                    log.warning("paper.minutes_file_unreadable", file=str(path), error=type(e).__name__)
+                    unreadable.append(path.name)
+                    continue
+                self.files_parsed += 1
+                self._cache[key] = hit
+            keep.add(key)
+            frames.append(hit[0])
+            dropped += hit[1]
+        prefix = str(self.d0_root / source)
+        for key in [k for k in self._cache if k[0].startswith(prefix) and k not in keep]:
+            del self._cache[key]  # compacted parts, files that left the window
+        return frames, dropped, unreadable
+
+    def _read(
+        self,
+        source: str,
+        schema: dict[str, pl.DataType | type[pl.DataType]],
+        parse: Callable[[Path], tuple[pl.DataFrame, int]],
+        symbols: Sequence[str],
+        first_ns: int,
+        last_ns: int,
+        now_ns: int,
+    ) -> pl.DataFrame:
+        for _ in range(LIST_ATTEMPTS):
+            try:
+                frames, dropped, unreadable = self._frames(source, first_ns, parse)
+            except FileNotFoundError:  # the daily compaction took a part: list again
+                continue
+            every = pl.concat(frames) if frames else pl.DataFrame(schema=schema)
+            once = _once(every)
+            self._last = KlineReport(tuple(unreadable), dropped, every.height - once.height)
+            return once.filter(
+                pl.col("symbol").is_in(list(symbols))
+                & pl.col("event_ns").is_between(first_ns, last_ns)
+                & (pl.col("recv_ns") <= now_ns)
+            )
+        raise OSError(f"D0 files of {source} under {self.d0_root} kept changing during {LIST_ATTEMPTS} listings")
+
+    def mark_minutes(self, symbols: Sequence[str], first_ns: int, last_ns: int, *, now_ns: int) -> pl.DataFrame:
+        """The closed 1m MARK bars of `symbols` that open in [first_ns, last_ns] and were received by `now_ns`
+        (`MARK_SCHEMA`, sorted by symbol and minute; each minute once, the first receipt)."""
+        return self._read(MARK_SOURCE, MARK_SCHEMA, _read_marks, symbols, first_ns, last_ns, now_ns)
+
+    def settlements(self, symbols: Sequence[str], first_ns: int, last_ns: int, *, now_ns: int) -> pl.DataFrame:
+        """The funding settlements of `symbols` in [first_ns, last_ns] received by `now_ns` (`SETTLEMENT_SCHEMA`,
+        sorted by symbol and time; each settlement once, the first receipt)."""
+        return self._read(FUNDING_SOURCE, SETTLEMENT_SCHEMA, read_settlements, symbols, first_ns, last_ns, now_ns)

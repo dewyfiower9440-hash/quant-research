@@ -13,6 +13,9 @@ heartbeat, a STOP file, dependence on the collector heartbeat; one tick every `-
      check the risk policy (`risk.limits`, signed policy or refuse everything), submit idempotent orders;
   3. reconcile positions; write the heartbeat; record divergence inputs for the measurement report.
 
+Between 1 and 2, at every tick (tradepath3a, ADR-093): positions whose mark reached their liquidation price are
+closed in the ledger and funding settlements are booked (`liquidate_positions`, `book_funding_payments`).
+
 Strategy specs are read from research.db (the submitted S3 trial's experiment spec_json) read-only.
 """
 
@@ -26,7 +29,7 @@ import sqlite3
 import time
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -57,7 +60,7 @@ from quant_research.paper.feed import (
     panel_from_klines,
     quotes_after,
 )
-from quant_research.paper.ledger import OrderIntent, PaperLedger, Side, StopState
+from quant_research.paper.ledger import FundingPayment, OrderIntent, PaperLedger, Side, StopState
 from quant_research.paper.monitor import (
     StrategyFill,
     check_paper_health,
@@ -70,6 +73,10 @@ from quant_research.paper.rules import (
     atr_stop_hit,
     band_holds,
     entries,
+    funding_cash,
+    liq_price,
+    liquidated,
+    liquidation_fee,
     on_schedule,
     stop_price,
     strategy_equity,
@@ -101,6 +108,16 @@ MINUTE_NS = 60 * 10**9
 QTY_STEP = 1e-6  # `plan_orders` rounds an order down to this step: a close may be that much short
 PAPER_FEE = CostModel().fee  # the backtest's fee rate on every fill (ADR-091)
 FORCED_EXIT_RATE = forced_exit_rate(CostModel(), "L1")  # a close booked without a quote (ADR-087, ADR-091)
+# tradepath3a (ADR-093). D0 fetches the mark minutes once an hour (hh:05..hh:10): a held position whose newest
+# mark minute is older than this is named, since no liquidation can be seen there
+MARK_LATE_NS = 130 * MINUTE_NS
+# the longest funding interval is 8 hours and the settlements are fetched once an hour (hh:11): a position held
+# longer than this without any settlement record is named
+FUNDING_LATE_NS = 10 * HOUR_NS
+FUNDING_WINDOW_NS = 7 * DAY_NS  # how far back a settlement that is not booked yet is still booked
+# a settlement that still waits (an open order, no price) this long after its time leaves the window within a
+# day and would then never be booked: it is named before that happens (re-review)
+FUNDING_LAPSE_NS = FUNDING_WINDOW_NS - DAY_NS
 FILL_PAD_NS = 5 * 60 * 10**9  # quotes this long before the earliest arrival (reference mid for slippage)
 HEALTH_LOOKBACK_DAYS = 45  # the daily health check's mid closes (quote bars: one lake file per hour)
 
@@ -336,6 +353,8 @@ class Decision:
     desire: npt.NDArray[np.int8] = field(default_factory=lambda: np.zeros((0, 0), dtype=np.int8))
     atr: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     dead_rows: npt.NDArray[np.bool_] | None = None
+    # tradepath3a: every decision's target weight (a new position's liquidation price reads its entry row's)
+    weight: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +368,9 @@ class StopStep:
     fired: dict[str, str]
     unplaced: list[str]
     unevaluated: list[str] = field(default_factory=lambda: list[str]())
+    # tradepath3a: held positions whose liquidation price could not be placed (the entry decision's target
+    # weight is not in the window)
+    liq_unplaced: list[str] = field(default_factory=lambda: list[str]())
 
 
 def stop_step(
@@ -389,18 +411,22 @@ def stop_step(
     fired: dict[str, str] = {}
     unplaced: list[str] = []
     unevaluated: list[str] = []
+    liq_unplaced: list[str] = []
     for symbol in names:
         prev, entry, i = old.get(symbol), held.get(symbol), col.get(symbol)
         since = prev.evaluated_ns if prev is not None else (entry.decision_ns if entry is not None else decision_ns)
         blocked = prev.blocked if prev is not None else 0
         if entry is None:
             side, entry_ns, entry_price, stop, hit = 0, None, None, None, False
+            liq, liq_seen = None, None
         elif prev is not None and prev.side == entry.side and prev.entry_decision_ns == entry.decision_ns:
             side, entry_ns, hit = entry.side, entry.decision_ns, prev.stop_hit
             entry_price, stop = prev.entry_price, prev.stop_price
+            liq, liq_seen = prev.liq_price, prev.liq_evaluated_ns
             if not hit and entry_price is not None and entry.price != entry_price:
                 # the entry ORDER was filled further since the last look: its average moved, the stop with it
                 stop = None if stop is None else stop + (entry.price - entry_price)
+                liq = None if liq is None else liq * entry.price / entry_price  # a multiple of the entry
                 entry_price = entry.price
         else:  # a position the state does not know yet: entered (or flipped) by fills since the last look
             at = np.flatnonzero(rows == entry.decision_ns)
@@ -409,6 +435,18 @@ def stop_step(
             stop = stop_price(entry.price, entry.side, k_atr, atr)
             if k_atr is not None and stop is None:
                 unplaced.append(symbol)
+            liq, liq_seen = None, None
+        if entry is not None and liq is None:
+            # tradepath3a (ADR-093): the engine's liquidation price, from the entry order's fill price and the
+            # target weight of its decision's row; the mark minutes from that decision on are read against it
+            at = np.flatnonzero(rows == entry.decision_ns)
+            known = i is not None and len(at) > 0 and decision.weight.shape == decision.desire.shape
+            w = float(decision.weight[int(at[0]), cast(int, i)]) if known else math.nan
+            if math.isfinite(w) and w != 0.0:
+                paid = entry_price if entry_price is not None else entry.price
+                liq, liq_seen = liq_price(paid, entry.side, w, spec.universe.n), entry.decision_ns - 1
+            else:
+                liq_unplaced.append(symbol)
         part = parts.get(symbol)
         aligned = (
             i is not None
@@ -420,7 +458,7 @@ def stop_step(
         if i is None or part is None or not aligned or decision_ns <= since:
             if side != 0 and not aligned:
                 unevaluated.append(symbol)
-            states[symbol] = StopState(side, entry_ns, entry_price, stop, hit, blocked, max(since, 0))
+            states[symbol] = StopState(side, entry_ns, entry_price, stop, hit, blocked, max(since, 0), liq, liq_seen)
             continue
         own_bar = part["close"].is_not_null().to_numpy()
         if "bar_stale" in part.columns:
@@ -459,8 +497,8 @@ def stop_step(
                     hit, blocked, fired[symbol] = True, side, "time"
         if side != 0 and cursor < decision_ns:
             unevaluated.append(symbol)
-        states[symbol] = StopState(side, entry_ns, entry_price, stop, hit, blocked, cursor)
-    return StopStep(states, fired, unplaced, unevaluated)
+        states[symbol] = StopState(side, entry_ns, entry_price, stop, hit, blocked, cursor, liq, liq_seen)
+    return StopStep(states, fired, unplaced, unevaluated, liq_unplaced)
 
 
 def stop_weights(spec: StrategySpec, decision: Decision, states: Mapping[str, StopState]) -> dict[str, float]:
@@ -517,6 +555,7 @@ def newest_decision(spec: StrategySpec, frame: pl.DataFrame, config: PanelConfig
         targets.desire,
         market.atr,
         market.dead,
+        targets.weight,
     )
 
 
@@ -670,6 +709,30 @@ def tick(
         summary["reconcile"] = problems
         log.error("paper.reconcile_mismatch", problems=problems)
         return summary  # §11: stop on a mismatch, no new orders
+    # tradepath3a (ADR-093): what the exchange does to a position whatever the strategy decides, at every tick:
+    # a liquidation when the mark reached the position's liquidation price, then the funding settlements
+    liquidated_now, liq_late = liquidate_positions(cfg, ledger, feed, now_ns=now_ns)
+    funding_paid, funding_unpriced, funding_missing, funding_waiting, funding_lapsing = book_funding_payments(
+        ledger, feed, now_ns=now_ns
+    )
+    for name, found in (
+        ("liquidations", liquidated_now),
+        ("liq_unevaluated", liq_late),
+        ("funding_unpriced", funding_unpriced),
+        ("funding_missing", funding_missing),
+        ("funding_waiting", funding_waiting),
+        ("funding_lapsing", funding_lapsing),
+    ):
+        if found:
+            summary[name] = {h: sorted(found[h]) for h in sorted(found)}
+    if liq_late:
+        log.warning("paper.liq_unevaluated", positions=summary["liq_unevaluated"])
+    if funding_unpriced or funding_missing:
+        log.warning("paper.funding_gaps", unpriced=funding_unpriced, missing=funding_missing)
+    if funding_lapsing:
+        log.error("paper.funding_lapsing", positions=summary["funding_lapsing"])
+    if funding_paid:
+        summary["funding"] = {h: funding_paid[h] for h in sorted(funding_paid)}
     # 2. decide for each approved strategy at the latest complete decision
     try:
         active = policy.active(now_ns=now_ns)
@@ -794,6 +857,7 @@ def tick(
     stop_pending: dict[str, list[str]] = {}
     stop_unplaced: dict[str, list[str]] = {}
     stop_unevaluated: dict[str, list[str]] = {}
+    liq_unplaced: dict[str, list[str]] = {}
     targets: dict[str, dict[str, float]] = {}
     decided: dict[str, int] = {}
     deciding = [] if no_data else kept
@@ -818,27 +882,31 @@ def tick(
             dead_of[st.spec_hash] = decision.dead
             # tradepath2d (ADR-092): the engine's stops. A fired stop closes its position whatever the schedule
             # says and blocks its side until the signal changes; the close is an ordinary order at quotes
-            closing: set[str] = set()
-            weights = decision.weights
-            if st.spec.exit.time_stop_bars is not None or st.spec.exit.stop_loss_atr is not None:
-                before = ledger.stop_states(st.spec_hash)
-                step = stop_step(
-                    st.spec,
-                    decision,
-                    frames[st.top_m],
-                    before,
-                    entries(ledger.entry_fills(st.spec_hash)),
-                    decision_ns=decided[st.spec_hash],
-                    bar_ns=tf,
-                    live_now=set(prices) - decision.dead,
-                )
-                ledger.set_stop_states(st.spec_hash, step.states)
-                closing = {s for s, x in step.states.items() if x.stop_hit}
+            # tradepath3a (ADR-093): the state is kept for EVERY strategy: a position's liquidation price and
+            # the side a liquidation blocked; the stop reports stay those of a strategy with a stop rule
+            has_stop = st.spec.exit.time_stop_bars is not None or st.spec.exit.stop_loss_atr is not None
+            step = stop_step(
+                st.spec,
+                decision,
+                frames[st.top_m],
+                ledger.stop_states(st.spec_hash),
+                entries(ledger.entry_fills(st.spec_hash)),
+                decision_ns=decided[st.spec_hash],
+                bar_ns=tf,
+                live_now=set(prices) - decision.dead,
+            )
+            ledger.set_stop_states(st.spec_hash, step.states)
+            closing = {s for s, x in step.states.items() if x.stop_hit}
+            if barred := sorted(s for s, x in step.states.items() if x.blocked):
+                blocked_of[st.spec_hash] = barred
+            if step.liq_unplaced:
+                liq_unplaced[st.spec_hash] = sorted(step.liq_unplaced)
+                log.error("paper.liq_unplaced", spec_hash=st.spec_hash, symbols=sorted(step.liq_unplaced))
+            weights = stop_weights(st.spec, decision, step.states)
+            if has_stop:
                 if step.fired:
                     stops_fired[st.spec_hash] = dict(sorted(step.fired.items()))
                     log.warning("paper.stop", spec_hash=st.spec_hash, stops=stops_fired[st.spec_hash])
-                if barred := sorted(s for s, x in step.states.items() if x.blocked):
-                    blocked_of[st.spec_hash] = barred
                 if late := sorted(s for s in closing if s not in step.fired and abs(own.get(s, 0.0)) > FLAT):
                     stop_pending[st.spec_hash] = late
                 if step.unplaced:
@@ -847,7 +915,6 @@ def tick(
                 if step.unevaluated:
                     stop_unevaluated[st.spec_hash] = sorted(step.unevaluated)
                     log.warning("paper.stop_unevaluated", spec_hash=st.spec_hash, symbols=sorted(step.unevaluated))
-                weights = stop_weights(st.spec, decision, step.states)
             keep = {
                 s: 0.0 if s in decision.dead or s in left or s in closing else q * prices[s]
                 for s, q in own.items()
@@ -857,7 +924,12 @@ def tick(
                 targets[st.spec_hash] = keep  # between rebalance bars nothing else goes out
                 off_schedule.append(st.spec_hash)
                 continue
-            equity = strategy_equity(capital_each, ledger.strategy_fills(st.spec_hash), marks)
+            equity = strategy_equity(
+                capital_each,
+                ledger.strategy_fills(st.spec_hash),
+                marks,
+                funding=ledger.funding_total(st.spec_hash),
+            )
             if equity is None:  # a held symbol without any bar in the window: no size can be computed
                 targets[st.spec_hash] = keep
                 equity_unknown.append(st.spec_hash)
@@ -895,6 +967,7 @@ def tick(
         ("stop_pending", stop_pending),
         ("stop_unplaced", stop_unplaced),
         ("stop_unevaluated", stop_unevaluated),
+        ("liq_unplaced", liq_unplaced),
     ):
         if found:
             summary[name] = {h: found[h] for h in sorted(found)}
@@ -984,6 +1057,156 @@ def tick(
         if before is None:
             summary["submitted"] = int(cast(int, summary["submitted"])) + 1
     return summary
+
+
+def liquidate_positions(
+    cfg: PaperConfig, ledger: PaperLedger, feed: MarketFeed, *, now_ns: int
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """The engine's liquidation (tradepath3a, ADR-093), at every tick: for each position with a liquidation
+    price, the MARK minutes after the last one read (first: from the entry decision on) are compared with it,
+    oldest first. A minute that reaches it closes the position IN THE LEDGER at that price for the cost model's
+    liquidation fee (`fill.liquidated`; never a quote order: the exchange does this, not the strategy), cancels
+    the strategy's open orders in the symbol and blocks the side until the signal changes; the cancels, the
+    order, its fill and the state are ONE transaction (a process that dies inside leaves nothing of it and
+    the next tick liquidates). Returns (liquidated,
+    late): spec hash -> symbols; `late` = held positions whose newest mark minute is older than `MARK_LATE_NS`
+    (no liquidation can be seen there)."""
+    filled = ledger.strategy_positions()
+    watch: dict[tuple[str, str], StopState] = {}
+    for h in sorted({h for h, _s in filled}):
+        for symbol, state in ledger.stop_states(h).items():
+            qty = filled.get((h, symbol), 0.0)
+            if state.side != 0 and state.liq_price is not None and abs(qty) > FLAT and (qty > 0) == (state.side > 0):
+                watch[(h, symbol)] = state
+    done: dict[str, list[str]] = {}
+    late: dict[str, list[str]] = {}
+    if not watch:
+        return done, late
+
+    def seen(state: StopState) -> int:
+        if state.liq_evaluated_ns is not None:
+            return state.liq_evaluated_ns
+        return (state.entry_decision_ns or 0) - 1
+
+    first = min(seen(s) for s in watch.values()) + 1
+    minutes = feed.mark_minutes(sorted({s for _h, s in watch}), FeedWindow(first, now_ns))
+    by = {str(s): part.sort("event_ns") for (s,), part in minutes.partition_by("symbol", as_dict=True).items()}
+    for (h, symbol), state in sorted(watch.items()):
+        cursor, liq = seen(state), cast(float, state.liq_price)
+        part = by.get(symbol)
+        part = part.filter(pl.col("event_ns") > cursor) if part is not None else None
+        if part is None or part.height == 0:
+            if now_ns - max(cursor, 0) > MARK_LATE_NS:
+                late.setdefault(h, []).append(symbol)
+            continue
+        times = [int(t) for t in part["event_ns"].to_list()]
+        # a minute without a low or a high decides nothing (the engine's NaN mark)
+        lows = [math.nan if v is None else float(v) for v in part["low"].to_list()]
+        highs = [math.nan if v is None else float(v) for v in part["high"].to_list()]
+        hit = next((k for k in range(len(times)) if liquidated(state.side, liq, [lows[k]], [highs[k]])), None)
+        if hit is None:
+            ledger.set_stop_state(h, symbol, replace(state, liq_evaluated_ns=times[-1]))
+            if now_ns - times[-1] > MARK_LATE_NS:
+                late.setdefault(h, []).append(symbol)
+            continue
+        qty = filled[(h, symbol)]
+        liq_id = client_id(cfg.run_id, h, symbol, times[hit], 2)  # 0 = the ordinary order, 1 = a forced exit
+        if ledger.order(liq_id) is not None:
+            # one liquidation per (strategy, symbol, minute), written whole: an order of that id beside a
+            # position that is still held is a state this code never writes. Nothing is changed
+            log.error("paper.liquidation_conflict", spec_hash=h, symbol=symbol, minute=times[hit], order=liq_id)
+            late.setdefault(h, []).append(symbol)
+            continue
+        side: Side = "sell" if qty > 0 else "buy"
+        fee = liquidation_fee(qty, liq)
+        with ledger.transaction():
+            for open_id, _decision in ledger.open_orders_of(h, symbol):
+                ledger.cancel(open_id, "paper: the position was liquidated")
+            ledger.submit(OrderIntent(liq_id, cfg.run_id, h, cfg.venue, symbol, side, abs(qty), None, True, times[hit]))
+            ledger.ack(liq_id, f"paper-liq-{liq_id[:8]}")
+            ledger.fill(liq_id, abs(qty), liq, fee=fee, liquidity="taker", at_ns=now_ns, liquidated=True)
+            ledger.set_stop_state(h, symbol, StopState(0, None, None, None, False, state.side, state.evaluated_ns))
+        log.error("paper.liquidation", spec_hash=h, symbol=symbol, qty=qty, price=liq, fee=fee, minute=times[hit])
+        done.setdefault(h, []).append(symbol)
+    return done, late
+
+
+def book_funding_payments(
+    ledger: PaperLedger, feed: MarketFeed, *, now_ns: int
+) -> tuple[dict[str, float], dict[str, list[str]], dict[str, list[str]], dict[str, list[str]], dict[str, list[str]]]:
+    """The engine's funding cash flow (tradepath3a, ADR-093), at every tick: every settlement of the last
+    `FUNDING_WINDOW_NS` that a strategy held a quantity at and that is not booked yet is booked once
+    (`paper.rules.funding_cash` on the quantity its fills had built by the settlement's time). The price is the
+    engine's first choice, the 1m MARK open of the settlement's minute; without that minute the mark price of the
+    exchange's own record (`price_source` "record": the paper process's fallback); without both it waits.
+    A settlement waits while the strategy has an OPEN order in the symbol that was decided at or before it
+    (review): that order's fills are written later with their own, earlier times, so the quantity held at the
+    settlement is not known yet, and a booked payment is never corrected.
+    Returns (paid now per spec hash, unpriced, missing, waiting, lapsing): `missing` = positions held longer
+    than `FUNDING_LATE_NS` without any settlement record in that time; `lapsing` = symbols with a settlement
+    that is still waiting or unpriced `FUNDING_LAPSE_NS` after its time (it leaves the window within a day
+    and is then never booked: nothing is booked on a guess, the operator is told)."""
+    fills = {h: ledger.strategy_fills(h) for h in ledger.strategies_with_fills()}
+    symbols = sorted({f[1] for own in fills.values() for f in own})
+    paid: dict[str, float] = {}
+    unpriced: dict[str, list[str]] = {}
+    missing: dict[str, list[str]] = {}
+    waiting: dict[str, list[str]] = {}
+    lapsing: dict[str, list[str]] = {}
+    if not symbols:
+        return paid, unpriced, missing, waiting, lapsing
+
+    def held_up(into: dict[str, list[str]], h: str, symbol: str, event_ns: int) -> None:
+        for names in (into, lapsing) if now_ns - event_ns > FUNDING_LAPSE_NS else (into,):
+            if symbol not in names.setdefault(h, []):
+                names[h].append(symbol)
+
+    rows = feed.settlements(symbols, FeedWindow(now_ns - FUNDING_WINDOW_NS, now_ns))
+    events = [
+        (str(s), int(t), float(r), None if p is None else float(p))
+        for s, t, r, p in rows.select("symbol", "event_ns", "rate", "mark_price").iter_rows()
+    ]
+    todo: list[tuple[str, str, int, float, float | None]] = []
+    for h, own in fills.items():
+        booked = ledger.funding_booked(h)
+        traded = {f[1] for f in own}
+        oldest_open = {
+            s: min(d for _id, d in pending) for s in sorted(traded) if (pending := ledger.open_orders_of(h, s))
+        }
+        for symbol, event_ns, rate, record in events:
+            if symbol not in traded or (symbol, event_ns) in booked:
+                continue
+            if symbol in oldest_open and oldest_open[symbol] <= event_ns:
+                if funding_cash(own, symbol, event_ns, price=0.0, rate=0.0)[0] != 0.0:
+                    held_up(waiting, h, symbol, event_ns)
+                continue
+            if funding_cash(own, symbol, event_ns, price=0.0, rate=0.0)[0] != 0.0:
+                todo.append((h, symbol, event_ns, rate, record))
+    opens: dict[tuple[str, int], float] = {}
+    if todo:
+        first = min(t for _h, _s, t, _r, _p in todo) // MINUTE_NS * MINUTE_NS
+        marks = feed.mark_minutes(sorted({s for _h, s, _t, _r, _p in todo}), FeedWindow(first, now_ns))
+        opens = {
+            (str(s), int(t)): float(o)
+            for s, t, o in marks.select("symbol", "event_ns", "open").iter_rows()
+            if o is not None
+        }
+    for h, symbol, event_ns, rate, record in todo:
+        minute_open = opens.get((symbol, event_ns // MINUTE_NS * MINUTE_NS))
+        price, source = (minute_open, "mark") if minute_open is not None else (record, "record")
+        if price is None:
+            held_up(unpriced, h, symbol, event_ns)
+            continue
+        qty, amount = funding_cash(fills[h], symbol, event_ns, price=price, rate=rate)
+        if ledger.book_funding(FundingPayment(h, symbol, event_ns, rate, price, source, qty, amount)):
+            paid[h] = paid.get(h, 0.0) + amount
+            log.info("paper.funding", spec_hash=h, symbol=symbol, event_ns=event_ns, amount=amount, source=source)
+    recent = {s for s, t, _r, _p in events if t > now_ns - FUNDING_LATE_NS}
+    for h in fills:
+        for symbol, entry in entries(ledger.entry_fills(h)).items():
+            if now_ns - entry.decision_ns > FUNDING_LATE_NS and symbol not in recent:
+                missing.setdefault(h, []).append(symbol)
+    return paid, unpriced, missing, waiting, lapsing
 
 
 def account_exposure(ledger: PaperLedger, prices: dict[str, float], *, capital: float, now_ns: int) -> Exposure:
