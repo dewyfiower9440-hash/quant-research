@@ -10,8 +10,10 @@ it is not modelled on the real source, and a pass says nothing about the real da
 
 A card without a fixed direction (both signs are grid points of its family) is planted with direction +1.
 
-Nothing is registered: `SPECS` holds None for every card, so no registered call starts (the tool exits 3). A trial
-(seed 9) runs on `draft_spec`: the arm of the rule in force, as source 5's spec."""
+`SPECS` holds the fixed spec of each card (srcloop2b): exactly what `draft_spec` gives from the card list, so
+nothing is chosen at the fixing. A fixed spec is NOT a registration: a card is registered when the tool pins the
+registration document and the card's own setup file (`tools/measure_source.py`), and until then every registered
+call exits 3. A trial (seed 9) runs on `draft_spec`: the arm of the rule in force, as source 5's spec."""
 
 from __future__ import annotations
 
@@ -76,8 +78,13 @@ def draft_spec(cards: CardList, card_id: str) -> CardSpec:
     return CardSpec(card.id, card.family, frame.column, (frame.transform, direction), card.seeds, arm)
 
 
-# registered specs: None = not registered (srcloop2b fixes them, one registration a card). Trials never read this
-SPECS: dict[str, CardSpec | None] = {"fng": None, "dfund": None, "onchain": None}
+# the fixed specs (srcloop2b; None = no fixed spec). The registration itself is the tool's pins, not this table
+_ARM = ArmSpec("current", "funnel", "residual", "calibrated")
+SPECS: dict[str, CardSpec | None] = {
+    "fng": CardSpec("fng", "fng_beta", "fng", ("delta", 1), (101, 102), _ARM),
+    "dfund": CardSpec("dfund", "dfund_beta", "deribit_funding_btc", ("level", -1), (103, 104), _ARM),
+    "onchain": CardSpec("onchain", "onchain_beta", "cm_addr_btc", ("delta", 1), (105, 106), _ARM),
+}
 
 
 def registration_problems(card_id: str) -> list[str]:

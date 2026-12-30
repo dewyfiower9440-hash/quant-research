@@ -1,5 +1,5 @@
 """srcloop2 step 6: `tools/measure_source.py` runs a card's trial (seed 9) on the card's family, column and frame, and
-refuses every call that is not a trial: no card is registered."""
+holds every registered call to the registration (srcloop2b): the document, the card's own setup file, the fixed spec."""
 
 from __future__ import annotations
 
@@ -91,15 +91,6 @@ def trial(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 
 # ---- refusals
-
-
-@pytest.mark.parametrize("argv", [["signal", "--condition", "z4"], ["null", "--kind", "neutral"], SETUP, ["--report"]])
-def test_every_call_that_is_no_trial_is_refused_because_no_card_is_registered(
-    argv: list[str], root: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert MAIN([*argv, "--card", "fng", "--root", str(root)]) == 3
-    assert "the spec of card 'fng' is not set" in capsys.readouterr().out
-    assert not list(root.iterdir())  # nothing was written
 
 
 @pytest.mark.parametrize(("card", "why"), [("dvol", "is blocked"), ("cm_basis", "is blocked"), ("nope", "no card")])
@@ -214,3 +205,240 @@ def test_a_setup_fitted_on_other_holdout_days_is_refused(trial: Path, capsys: py
         with pytest.raises(SystemExit) as e:
             MAIN(["signal", "--condition", "z4", "--limit", "1", "--card", "dfund", "--trial", "--root", str(trial)])
     assert e.value.code == 3 and "holdout days" in capsys.readouterr().out
+
+
+# ---- the registered paths (srcloop2b)
+
+REGISTERED_SETUP = ["setup", "--draws", "2", "--iters", "4", "--zero-draws", "4000", "--registered-setup"]
+FAKE_DOC_SHA = "d" * 64
+HOLDOUT = cast(int, MAIN.__globals__["HOLDOUT_DAYS"])
+GOOD_FIT: dict[str, object] = {
+    "strengths": {"z4": 0.0051, "z6": 0.0078},
+    "zero": {"mean": 0.0133, "se": 0.0157, "draws": 4000},
+    "fit": {"days": HOLDOUT, "draws": 256, "iters": 20, "zero_draws": 4000},
+}
+BAD_FIT: dict[str, object] = {**GOOD_FIT, "zero": {"mean": 0.25, "se": 0.0157, "draws": 4000}}
+
+
+def _fit(body: dict[str, object]) -> Any:
+    def fake(_inputs: Inputs, _spec: sr.CardSpec, **_k: object) -> dict[str, object]:
+        return dict(body)
+
+    return fake
+
+
+def _unregister(mp: pytest.MonkeyPatch) -> None:
+    mp.setitem(MAIN.__globals__, "REGISTRATION_SHA256", None)
+    mp.setitem(MAIN.__globals__, "SETUP_SHA256", {"fng": None, "dfund": None, "onchain": None})
+
+
+def _register(mp: pytest.MonkeyPatch, card: str = "fng") -> None:
+    """The registration as a test sees it: the document's checks pass and the card's setup file is pinned."""
+    mp.setitem(MAIN.__globals__, "REGISTRATION_SHA256", FAKE_DOC_SHA)
+    mp.setitem(MAIN.__globals__, "SETUP_SHA256", {"fng": None, "dfund": None, "onchain": None, card: "e" * 64})
+    mp.setitem(MAIN.__globals__, "start_problems", _no_problems)
+
+
+def _fitted(root: Path, mp: pytest.MonkeyPatch, card: str = "fng", body: dict[str, object] | None = None) -> Path:
+    mp.setitem(MAIN.__globals__, "fit_setup", _fit(GOOD_FIT if body is None else body))
+    code = MAIN([*REGISTERED_SETUP, "--card", card, "--root", str(root)])
+    assert code == (0 if body is None else 3)
+    return root / "run" / f"source-{card}.setup.json"
+
+
+@pytest.mark.parametrize(
+    ("argv", "word"),
+    [
+        (["signal", "--condition", "z4"], "SETUP_SHA256['fng'] is None"),
+        (["null", "--kind", "neutral"], "not registered yet"),
+        (["--check-only"], "not registered yet"),
+        (SETUP, "--registered-setup"),
+        (["--report"], "not judged"),
+    ],
+)
+def test_before_the_registration_every_call_that_is_no_trial_is_refused_and_writes_nothing(
+    argv: list[str], word: str, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unregister(monkeypatch)
+    assert MAIN([*argv, "--card", "fng", "--root", str(root)]) == 3
+    assert word in capsys.readouterr().out and not list(root.iterdir())
+
+
+def test_a_registered_call_runs_only_the_spec_fixed_for_the_card(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _register(monkeypatch)
+    monkeypatch.setitem(sr.SPECS, "fng", sr.SPECS["dfund"])  # the fixed spec is not what the card list gives
+    assert MAIN(["--check-only", "--card", "fng", "--root", str(root)]) == 3
+    assert "not the card list's" in capsys.readouterr().out
+    monkeypatch.setitem(sr.SPECS, "fng", None)
+    assert MAIN(["--check-only", "--card", "fng", "--root", str(root)]) == 3
+    assert "is not set" in capsys.readouterr().out and not list(root.iterdir())
+
+
+@pytest.mark.parametrize(("card", "seed"), [("fng", 101), ("dfund", 103), ("onchain", 105)])
+def test_the_registered_setup_fits_once_on_the_cards_seed_beside_the_state_folder(
+    card: str, seed: int, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _fitted(root, monkeypatch, card)
+    body = json.loads(path.read_bytes())
+    assert (body["trial"], body["seed"], body["card"], body["problems"]) == (False, seed, card, [])
+    assert body["spec_digest"] == sr.digest(cast(sr.CardSpec, sr.SPECS[card]))
+    assert [p.name for p in (root / "run").iterdir()] == [path.name]  # no state folder, no trial folder
+    assert MAIN([*REGISTERED_SETUP, "--card", card, "--root", str(root)]) == 3  # never overwritten
+    assert "exists" in capsys.readouterr().out
+
+
+def test_the_registered_setup_needs_its_flag_the_registered_draws_and_is_not_for_trials(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(MAIN.__globals__, "fit_setup", _fit(GOOD_FIT))
+    assert MAIN([*SETUP, "--registered-setup", "--card", "fng", "--root", str(root)]) == 3  # 2 draws, not 4,000
+    assert "--zero-draws 4000" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stop:
+        MAIN([*REGISTERED_SETUP, "--trial", "--small", "--card", "fng", "--root", str(root)])
+    assert stop.value.code == 2 and not list(root.iterdir())
+
+
+def test_a_registered_setup_outside_its_fit_check_is_kept_as_a_record_and_starts_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _fitted(root, monkeypatch, body=BAD_FIT)
+    assert "outside its fit check" in capsys.readouterr().out
+    assert "strength-0" in json.loads(path.read_bytes())["problems"][0]
+    _register(monkeypatch)
+    for argv in (["--check-only"], ["signal", "--condition", "z4"], ["null", "--kind", "bootstrap"]):
+        assert MAIN([*argv, "--card", "fng", "--root", str(root)]) == 3, argv
+        assert "records problems" in capsys.readouterr().out
+    assert MAIN([*REGISTERED_SETUP, "--card", "fng", "--root", str(root)]) == 3  # and it is not refitted
+    assert [p.name for p in (root / "run").iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize(
+    ("changes", "word"),
+    [
+        ({"spec_digest": "f" * 64}, "another spec"),
+        ({"trial": True}, "trial"),
+        ({"seed": 9}, "registered seed 101"),
+        ({"problems": ["x"]}, "records problems"),
+        ({"zero": {"mean": 0.25, "se": 0.0157, "draws": 4000}}, "strength-0"),
+    ],
+)
+def test_a_pinned_setup_that_is_not_the_cards_registered_fit_is_named(
+    changes: dict[str, object], word: str, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _fitted(root, monkeypatch)
+    spec = cast(sr.CardSpec, sr.SPECS["fng"])
+    assert _fn("pinned_setup_problems")(root, spec) == []
+    path.write_bytes(json.dumps(json.loads(path.read_bytes()) | changes).encode("utf-8"))
+    assert any(word in p for p in _fn("pinned_setup_problems")(root, spec))
+
+
+def test_the_real_start_checks_name_the_document_and_both_setup_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing patched but the pins: the document does not hash to the fake pin (or is missing) and the folder holds
+    no setup. The commit and work-tree checks are `start_problems`' own (tests/validator/test_paired_harness.py):
+    in the registration commit itself they name nothing, so this test does not lean on them."""
+    monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", FAKE_DOC_SHA)
+    monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", {"fng": "e" * 64, "dfund": None, "onchain": None})
+    found = _fn("registered_call_problems")(tmp_path, "fng")
+    assert any("source-fng.setup.json is missing" in p for p in found)
+    assert "is missing under" in found[-1] and "source-fng" not in found[-1]  # the harness setup file
+    assert any("does not hash to the registered sha256" in p or "is missing" in p for p in found[:3])
+    assert any("SETUP_SHA256['dfund'] is None" in p for p in _fn("registered_call_problems")(tmp_path, "dfund"))
+
+
+def test_a_registered_run_reads_the_registered_setup_plants_the_cards_seed_and_marks_its_rows(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One market of the registered path, on short markets: the holdout constants are the small ones here."""
+    monkeypatch.setitem(MAIN.__globals__, "HOLDOUT_DAYS", MAIN.__globals__["SMALL_HOLDOUT"])
+    monkeypatch.setitem(MAIN.__globals__, "REGISTERED_SHAPES", MAIN.__globals__["SMALL_SHAPES"])
+    small = {**GOOD_FIT, "strengths": {"z4": 0.02, "z6": 0.03}, "fit": {**cast(dict[str, int], GOOD_FIT["fit"])}}
+    cast(dict[str, int], small["fit"])["days"] = cast(int, MAIN.__globals__["SMALL_HOLDOUT"])
+    monkeypatch.setitem(MAIN.__globals__, "fit_setup", _fit(small))
+    assert MAIN([*REGISTERED_SETUP, "--card", "dfund", "--root", str(root)]) == 0
+    _register(monkeypatch, "dfund")
+    assert MAIN(["--check-only", "--card", "dfund", "--root", str(root)]) == 0
+    capsys.readouterr()
+    assert MAIN(["signal", "--condition", "z4", "--limit", "1", "--card", "dfund", "--root", str(root)]) == 0
+    assert MAIN(["null", "--kind", "bootstrap", "--limit", "1", "--card", "dfund", "--root", str(root)]) == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln]
+    assert lines and all(QUIET.match(ln) for ln in lines), lines  # keys and seconds only
+    sd = root / "run" / "source-dfund"
+    sig, nul = _rows(sd / "signal-z4.jsonl")[0], _rows(sd / "null-bootstrap.jsonl")[0]
+    assert sig["trial"] is False and nul["trial"] is False and not (root / "run" / "source-trial-dfund").exists()
+    assert sig["seed"] == seed_of(103, "signal", "z4", 0) and nul["seed"] == seed_of(104, "null", "bootstrap", 0)
+    assert sig["strength"] == 0.02 and sig["family"] == "dfund_beta"
+    assert sig["settings_digest"] == sr.digest(cast(sr.CardSpec, sr.SPECS["dfund"]))
+    # the rows are far from the registered design, and they carry no registered document: nothing is judged
+    assert MAIN(["--report", "--card", "dfund", "--root", str(root)]) == 3
+    assert "not judged" in capsys.readouterr().out and not (sd / "report.md").exists()
+
+
+def _design(card: str, *, recovered: int, oracle: int, cands: int) -> list[dict[str, object]]:
+    d = sr.digest(cast(sr.CardSpec, sr.SPECS[card]))
+
+    def row(key: str, hit: bool, **extra: object) -> dict[str, object]:
+        arm: dict[str, object] = {"cause": "candidate" if hit else "below_bar", "r0": hit}
+        if hit:
+            arm["verdict"] = {"passed": hit, "reasons": [], "insufficient": False}
+        base = {"key": key, "arm": arm, "code_sha": "c" * 40, "settings_digest": d, "trial": False}
+        return {**base, "registration_sha256": FAKE_DOC_SHA, **extra}
+
+    rows = [
+        row(s5.signal_key(c, k), k < recovered, oracle_pass=k < oracle)
+        for c in s5.CONDITIONS
+        for k in range(s5.SIGNAL_BATCHES[c])
+    ]
+    return rows + [row(s5.null_key(n, k), k < cands) for n in s5.NULLS for k in range(s5.NULL_BATCHES)]
+
+
+def _write_design(root: Path, card: str, rows: list[dict[str, object]]) -> Path:
+    sd = root / "run" / f"source-{card}"
+    sd.mkdir(parents=True)
+    for name in [f"signal-{c}" for c in s5.CONDITIONS] + [f"null-{k}" for k in s5.NULLS]:
+        kind, _, label = name.partition("-")
+        mine = [r for r in rows if str(r["key"]).startswith(f"{kind}|{label}|")]
+        (sd / f"{name}.jsonl").write_bytes("".join(json.dumps(r) + chr(10) for r in mine).encode("utf-8"))
+    return sd
+
+
+@pytest.mark.parametrize(("recovered", "oracle", "cands", "verdict"), [(10, 60, 0, "yes"), (2, 60, 0, "no")])
+def test_the_report_judges_a_whole_registered_design_by_source_fives_floors(
+    recovered: int,
+    oracle: int,
+    cands: int,
+    verdict: str,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _register(monkeypatch)
+    sd = _write_design(root, "fng", _design("fng", recovered=recovered, oracle=oracle, cands=cands))
+    assert MAIN(["--report", "--card", "fng", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert f"testable source: {verdict}" in out and "Source card fng (fng_beta, column fng)" in out
+    assert f"z4: {recovered} / 129 recovered, oracle {oracle} / 129" in out
+    assert out == (sd / "report.md").read_bytes().decode("utf-8") + chr(10)  # what was printed is what was kept
+    spec = cast(sr.CardSpec, sr.SPECS["fng"])
+    rows = _design("fng", recovered=recovered, oracle=oracle, cands=cands)
+    assert sr.judgment(rows, spec, sr.digest(spec)).testable is (verdict == "yes")
+
+
+@pytest.mark.parametrize("damage", ["missing_key", "other_document", "other_card", "unregistered_card"])
+def test_the_report_judges_nothing_short_of_the_cards_own_whole_registered_rows(
+    damage: str, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _register(monkeypatch)
+    rows = _design("dfund" if damage == "other_card" else "fng", recovered=10, oracle=60, cands=0)
+    if damage == "missing_key":
+        rows = rows[:-1]
+    if damage == "other_document":
+        rows[5] = {**rows[5], "registration_sha256": "0" * 64}
+    if damage == "unregistered_card":
+        _register(monkeypatch, "dfund")  # fng's setup is not pinned
+    sd = _write_design(root, "fng", rows)
+    assert MAIN(["--report", "--card", "fng", "--root", str(root)]) == 3
+    assert "not judged" in capsys.readouterr().out and not (sd / "report.md").exists()

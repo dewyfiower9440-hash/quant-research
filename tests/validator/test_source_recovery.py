@@ -178,9 +178,24 @@ def test_a_card_that_disagrees_with_the_code_is_refused() -> None:
         sr.draft_spec(wrong, "dfund")
 
 
-def test_no_card_is_registered_and_the_card_seeds_are_closed_to_trials() -> None:
-    assert sr.SPECS == {"fng": None, "dfund": None, "onchain": None}
-    assert all("not set" in sr.registration_problems(c)[0] for c in sr.SPECS)
+DIGESTS = {
+    "fng": "0aa4241a24d57463cf6fe1f3043e36bc1aef2feba5e24968dba6772ebcac76ec",
+    "dfund": "96ee771bed7e8c1c4baabc9fa0a233052a85a2dd9ed6c2d2ad9249fcfa60bb95",
+    "onchain": "a26d0f61da4c0dfeadf7180274af2679f3ff8fea354156e73f2b46225e166a91",
+}
+
+
+def test_the_fixed_specs_are_what_the_card_list_gives_and_their_digests_are_pinned() -> None:
+    """srcloop2b: nothing is chosen at the fixing; a card or family edit that moves a spec fails here."""
+    assert list(sr.SPECS) == ["fng", "dfund", "onchain"]
+    for card, spec in sr.SPECS.items():
+        assert spec is not None and spec == sr.draft_spec(CARDS, card)
+        assert sr.digest(spec) == DIGESTS[card] and sr.registration_problems(card) == []
+    assert [s.seeds for s in sr.SPECS.values() if s is not None] == [(101, 102), (103, 104), (105, 106)]
+    assert len(set(DIGESTS.values())) == 3 and s5.digest(s5.SPEC) not in DIGESTS.values() if s5.SPEC else False
+
+
+def test_the_card_seeds_are_closed_to_trials_and_other_cards_have_no_measurement() -> None:
     assert "no measurement" in sr.registration_problems("dvol")[0]
     assert frozenset(range(101, 113)) == CARD_SEEDS <= REGISTERED_SEEDS
     assert all(trial_seed_problem(s, trial=True) for s in CARD_SEEDS) and trial_seed_problem(9, trial=True) is None
@@ -302,3 +317,27 @@ def test_inputs_of_another_frame_than_the_specs_are_refused() -> None:
     assert synthetic_returns(closes, spec, np.random.default_rng(1), inputs=right).shape == (150, 6)
     with pytest.raises(ValueError, match="frame"):
         synthetic_returns(closes, spec, np.random.default_rng(1), inputs=PlantInputs(EMPTY, EMPTY, series))
+
+
+def test_the_level_gate_is_the_seven_row_mean_against_its_last_fifty_five() -> None:
+    """Re-review (srcloop2b): the window lengths are pinned by a reference written without the tilt's code."""
+    rng = np.random.default_rng(11)
+    market = rng.normal(0.0, 0.02, 260)
+    rets = market[:, None] * np.array([0.5, 1.0, 2.0]) + rng.normal(0.0, 1e-4, (260, 3))
+    series = 50.0 + np.cumsum(rng.normal(0.0, 1.0, 261))  # a walk: its level changes side many times
+    tilt = _tilt(rets, series, ("level", 1))
+    means = {j: float(series[j - 6 : j + 1].mean()) for j in range(6, 260)}  # the 7 rows ending at row j
+    want = np.zeros(260)
+    for k in range(62, 260):  # 55 complete means before row k
+        past = [means[j] for j in range(k - 55, k)]
+        want[k] = np.sign(means[k - 1] - sum(past) / 55)
+    got = np.sign(tilt[:, 2])  # the highest beta is long exactly where the gate is +1
+    assert np.array_equal(got[62:], want[62:]) and not got[:62].any()
+    assert np.count_nonzero(np.diff(want[62:])) >= 8  # the gate does change side: not a constant series
+    # a window one row off, either of them, disagrees somewhere
+    for width, back in ((6, 55), (8, 55), (7, 54), (7, 56)):
+        other = np.zeros(260)
+        for k in range(62, 260):
+            m = [float(series[j - width + 1 : j + 1].mean()) for j in range(k - back, k)]
+            other[k] = np.sign(m[-1] - sum(m) / back)
+        assert not np.array_equal(other[62:], want[62:])
