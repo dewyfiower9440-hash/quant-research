@@ -148,5 +148,10 @@ def test_the_committed_list_matches_the_code_and_opens_in_its_written_order() ->
         ("dfund", "open", "dfund_beta", -1),
         ("onchain", "open", "onchain_beta", None),
         ("dvol", "blocked", None, None),
+        ("cm_basis", "blocked", None, None),
+        ("um_flow", "blocked", None, None),
     ]
+    # the per-symbol cards name the contracts their lake files cover, and every reserved seed has its card
+    assert [len(c.symbols) for c in cards.cards] == [0, 0, 0, 0, 50, 5]
+    assert {s for c in cards.cards for s in c.seeds} == CARD_SEEDS
     assert all(c.references for c in cards.cards)

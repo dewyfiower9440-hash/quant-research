@@ -805,7 +805,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
   - 예상 약 3~5시간(리눅스 시험 2026-12-22: 배치당 3.7~8.6초). 7.5시간을 넘으면 멈추고 보고한다.
 - 공통: 끊기면 같은 명령을 다시 부른다(끝난 키는 건너뛴다). 여유 메모리 3,000 MB 미만이면 exit 3. 측정 중에는 게이트, 다른 측정, 캠페인을 돌리지 않는다. `--report`는 등록된 키 집합이 모두 있을 때만 읽는다.
 - 측정 중 정보 차단: E3 도구의 진행 출력은 E1처럼 파일로 보내고 `--report` 전에 읽지 않는다. E2 도구는 키와 시간만 찍는다.
-- 시험: `--trial`(씨앗 9, 상태 폴더 `...-trial`, 판정하지 않는다). E2의 시험은 `--rho-bar R`을 준다. 등록·예약 씨앗 56..92는 거부된다.
+- 시험: `--trial`(씨앗 9, 상태 폴더 `...-trial`, 판정하지 않는다). E2의 시험은 `--rho-bar R`을 준다. 등록·예약 씨앗 56..92와 101..112(srcloop2: 정보원 카드)는 거부된다.
 - ρ̄ 계산(E2 등록 때, 사용자 승인 아래 한 번): `uv run python tools/compute_rho_bar.py --research-db <research.db> --state <campaign-c1.json> --state <campaign-c2.json>`. 기본 경로가 없다. `mode=ro`로 열고 잠금을 잡지 않으며 결과는 표준 출력의 JSON 하나다. c3 상태 파일은 넣지 않는다. WAL 보조 파일(`-wal` / `-shm`)이 없으면 SQLite가 빈 파일을 만든다(데이터베이스 파일은 그대로).
 
 ## 30. `run_campaign.py`의 v6 후보 옵션 (2026-12-18, ADR-085 구현 메모, task `powerplan` P4a) — 등록 전
@@ -1131,3 +1131,11 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **받은 것(2026-12-30).** 1차: `alternative.fng_1d`, `coinmetrics.asset_1d`, `deribit.dvol_1h`, `deribit.funding_1h`, `deribit.index_1h`(모두 두 창에 걸친다; DVOL은 2021-03부터). 2차(진행 중): `coinbase.candles_1m`, `bybit.trading_flow_1m`, `deribit.trades_flow_1h`. 기록 `docs/measurements/2026-12-30-source-fetch.md`.
 - **패널의 새 열.** 목록과 규칙은 `docs/measurements/2026-12-30-source-columns.md`. 시장 수준(`MARKET_DATASETS`): 결정 시각만으로 뒤로 as-of, 일 자료는 하루, 시간 자료는 두 시간보다 오래되면 null. 종목별(`SYMBOL_DATASETS`): 결정의 자기 봉으로 모은다(종가는 마지막 저장된 분, 흐름은 합), 봉에 분이 없거나 아직 알려지지 않았으면 null, 앞 봉을 끌어오지 않는다. 패널에 붙이려면 `load_panel(..., datasets=(...))`에 그 데이터셋을 넣는다. 전략에서는 열 이름이 곧 데이터 연산자다(`{"op": "fng"}`); 입력 규칙은 `missing_inputs(family, panel, also=("fng",))`로 같은 0.8에 본다.
 - **주의.** `backtest/panel.py`·`panel_store.py`·`data/access.py`·`data/lake.py`를 고치면 shard 키가 모두 바뀐다(`_source_hash`): 기존 shard는 필요할 때 다시 만들어진다(1d 576개 포함). 값을 수익과 견주어 보는 일은 등록된 측정·캠페인 밖에서는 하지 않는다. 새 열을 읽는 전략은 모의매매에서 `unsupported`다.
+
+## 48. 정보원 카드와 카드별 하네스 시험 (2026-12-30, task `srcloop2`, ADR-094 보강 1)
+- **카드 목록**: `docs/source-cards/2026-12-30-cards-r1.json`(기계가 읽는 목록, 순서 = 여는 순서)과 같은 이름의 `.md`(설명). 코드와의 대조는 `search/source_cards.py` `problems`(열 ↔ 데이터 연산자, 계열 ↔ 공간·자료 요구·틀의 변환·부호, 씨앗 101..112). 카드를 고친 뒤에는 `uv run pytest -q tests/search/test_source_cards.py`. 고정 뒤에는 문구 정정만: 부호·열·변환·순서를 바꾸려면 새 목록(`cards-r2`)을 쓴다.
+- **열린 카드 셋**: `fng`(`fng_beta`), `dfund`(`dfund_beta`), `onchain`(`onchain_beta`). 모두 v5 1d 공간이고 `ALL_FAMILIES` 밖이라 캠페인은 뽑지 않는다. **막힌 카드 셋**: `dvol`(w1에 22 / 36개월), `cm_basis`(50개 계약 자신의 w1 달 수 평균 15.4 / 36), `um_flow`(5개 계약). 입력 규칙 0.8과 그 분모는 바꾸지 않았다. 종목별 틀(`symbol_tilt`)의 계열은 없다.
+- **시험 실행**(등록 아님, 판정 없음; csh로, 카드 하나씩 차례로, 다른 시험·측정·게이트와 동시에 돌리지 않는다):
+  `runuser -u csh -- env HOME=/home/csh PATH=/home/csh/.local/bin:/usr/bin:/bin DATA_ROOT=/home/csh/dev/qr-data uv run python tools/measure_source.py --card <id> --trial --root /home/csh/dev/qr-data setup --draws 256 --iters 20 --zero-draws 4000`, 이어서 `... signal --condition z4|z6 [--limit N]`, `... null --kind neutral|bootstrap [--limit N]`. 상태는 `qr-data/run/source-trial-<id>/`(setup은 덮어쓰지 않는다: 다시 하려면 폴더를 사용자가 치운다). 시험은 seed 9만(56..92와 101..112는 거부). 2026-12-30의 기록: `docs/measurements/2026-12-30-source-cards-trials.md`(세 카드 모두 적합, 묶음당 8~9.5초, setup 8분, 메모리 약 350 MB).
+- **`--trial` 없는 호출은 모두 exit 3**이다(`--report` 포함): 어느 카드도 등록되지 않았다(`validator/source_recovery.py` `SPECS`가 모두 None). 등록 경로(등록 문서와 setup 파일의 sha 고정, 고정 작업 폴더, 보고)는 이 도구에 **아직 없다**: 카드의 등록 계획(`srcloop2b`)이 더한다.
+- **읽는 법**: 하네스의 합성 계열은 실제 정보원을 본뜬 것이 아니다. 카드의 열 이름으로 보여 줄 뿐이라, 틀이 같은 카드(`fng`, `onchain`: 변화, +1)는 ⑤와 같은 것을 잰다. 하네스 바닥은 "이 틀과 격자가 심은 신호를 찾는가"이지 실제 자료에 신호가 있다는 증거가 아니다.

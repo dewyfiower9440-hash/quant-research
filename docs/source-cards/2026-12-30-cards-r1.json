@@ -8,7 +8,9 @@
       "family": "fng_beta",
       "frame": "market_beta",
       "dataset": "alternative.fng_1d",
-      "columns": ["fng"],
+      "columns": [
+        "fng"
+      ],
       "transform": "delta",
       "direction": null,
       "hypothesis": "The change of the Crypto Fear & Greed Index over 7 or 30 days against its own recent past marks a market state in which high-beta and low-beta contracts part ways. The literature gives no sign (contrarian and predictive results both exist, none on a beta spread), so both signs are grid points and each is a trial.",
@@ -16,7 +18,10 @@
         "Let, Sobanski, Swider, Wlosik (2023), Investor Sentiment and Efficiency of the Cryptocurrency Market: The Case of the Crypto Fear & Greed Index, Eurasian Business and Economics Perspectives, pp. 271-287 (abstract only: a contrarian rule beat holding on the top 20 coins, 2018-02..2021-12, not for every coin)",
         "Han (2025), Investor sentiment and cross-section of cryptocurrency returns, Journal of Behavioral and Experimental Finance 46 (abstract only: an unconditional cross-sectional premium by sensitivity to the index, non-monotone; not a conditional beta spread)"
       ],
-      "seeds": [101, 102]
+      "seeds": [
+        101,
+        102
+      ]
     },
     {
       "id": "dfund",
@@ -24,7 +29,9 @@
       "family": "dfund_beta",
       "frame": "market_beta",
       "dataset": "deribit.funding_1h",
-      "columns": ["deribit_funding_btc"],
+      "columns": [
+        "deribit_funding_btc"
+      ],
       "transform": "level",
       "direction": -1,
       "hypothesis": "A high level of the BTC perpetual funding rate on Deribit (its mean over 7 or 30 daily readings against its own recent past) marks crowded long positioning: risk-off, the lowest betas are long and the highest short. The evidence is weak: one working paper on crypto carry and crashes, a tail event, not a test of mean daily returns or of a beta spread.",
@@ -32,7 +39,10 @@
         "Schmeling, Schrimpf, Todorov (2023), Crypto carry, BIS Working Paper 1087 (summary page only: a high crypto carry predicts future price crashes; BTC and ETH; horizon and sample not confirmed)",
         "He, Manela, Ross, von Wachter, Fundamentals of Perpetual Futures, arXiv 2212.06888 (mechanism only: funding tracks the futures-spot gap of the preceding hours; no return prediction test)"
       ],
-      "seeds": [103, 104]
+      "seeds": [
+        103,
+        104
+      ]
     },
     {
       "id": "onchain",
@@ -40,7 +50,9 @@
       "family": "onchain_beta",
       "frame": "market_beta",
       "dataset": "coinmetrics.asset_1d",
-      "columns": ["cm_addr_btc"],
+      "columns": [
+        "cm_addr_btc"
+      ],
       "transform": "delta",
       "direction": null,
       "hypothesis": "The change of the BTC active address count over 7 or 30 days against its own recent past marks a market state in which high-beta and low-beta contracts part ways. The literature shows contemporaneous exposure of returns to network growth, not prediction, so no sign is fixed: both signs are grid points and each is a trial.",
@@ -48,7 +60,10 @@
         "Liu, Tsyvinski (2021), Risks and Returns of Cryptocurrency, Review of Financial Studies 34(6) (abstract only: returns are exposed to network factors; the stated predictors are momentum and investor attention)",
         "Cong, Karolyi, Tang, Zhao, Crypto Value, Factor Pricing, and Market Segmentation, Management Science (abstract only: a cross-sectional value effect of addresses to market cap, not a market-level growth signal)"
       ],
-      "seeds": [105, 106]
+      "seeds": [
+        105,
+        106
+      ]
     },
     {
       "id": "dvol",
@@ -57,14 +72,122 @@
       "family": null,
       "frame": "market_beta",
       "dataset": "deribit.dvol_1h",
-      "columns": ["dvol_btc"],
+      "columns": [
+        "dvol_btc"
+      ],
       "transform": "delta",
       "direction": null,
       "hypothesis": "A rise of the BTC implied volatility index would mark risk-off (the lowest betas outperform); not testable under the unchanged rules while w1 is not covered.",
       "references": [
         "Novy-Marx, Velikov, Betting Against Betting Against Beta (the funding-tightness evidence on the beta anomaly is disputed; equities only)"
       ],
-      "seeds": [107, 108]
+      "seeds": [
+        107,
+        108
+      ]
+    },
+    {
+      "id": "cm_basis",
+      "status": "blocked",
+      "blocked_reason": "binance.cm.bulk.klines covers 50 contracts by base asset and starts in 2020-08. By lake file names its own 50 symbols hold on average 15.4 of the 36 months of w1 (6 symbols hold 29 or more, 4 hold none) and 15.3 of the 19 months of w2: under the unchanged input rule of 0.8 of the member rows even on a universe cut to those symbols, and far under it on the whole universe. The literature confirms a cross-sectional basis effect (futures against spot) but not its sign for the gap between inverse and linear perpetuals.",
+      "family": null,
+      "frame": "symbol_tilt",
+      "dataset": "binance.cm.bulk.klines",
+      "columns": [
+        "cm_close"
+      ],
+      "transform": "rank",
+      "direction": null,
+      "hypothesis": "Contracts whose coin-margined perpetual trades rich against the USDT-margined one would underperform those that trade cheap; not testable under the unchanged rules while w1 is not covered.",
+      "references": [
+        "Chi, Hao, Hu, Ran (2023), An empirical investigation on risk factors in cryptocurrency futures, Journal of Futures Markets 43(8), 1161-1180 (abstract only: basis is the strongest cross-sectional predictor, daily more than weekly; futures against spot, sign definition not confirmed)"
+      ],
+      "symbols": [
+        "AAVEUSDT",
+        "ADAUSDT",
+        "ALGOUSDT",
+        "APEUSDT",
+        "APTUSDT",
+        "ATOMUSDT",
+        "AVAXUSDT",
+        "AXSUSDT",
+        "BCHUSDT",
+        "BNBUSDT",
+        "BTCUSDT",
+        "CHZUSDT",
+        "CRVUSDT",
+        "DOGEUSDT",
+        "DOGSUSDT",
+        "DOTUSDT",
+        "EGLDUSDT",
+        "ENSUSDT",
+        "EOSUSDT",
+        "ETCUSDT",
+        "ETHUSDT",
+        "FILUSDT",
+        "FTMUSDT",
+        "GALAUSDT",
+        "GMTUSDT",
+        "ICXUSDT",
+        "KNCUSDT",
+        "LINKUSDT",
+        "LTCUSDT",
+        "LUNAUSDT",
+        "MANAUSDT",
+        "MATICUSDT",
+        "NEARUSDT",
+        "OPUSDT",
+        "ROSEUSDT",
+        "RUNEUSDT",
+        "SANDUSDT",
+        "SOLUSDT",
+        "SUIUSDT",
+        "THETAUSDT",
+        "TRXUSDT",
+        "UNIUSDT",
+        "VETUSDT",
+        "WIFUSDT",
+        "WLDUSDT",
+        "XLMUSDT",
+        "XMRUSDT",
+        "XRPUSDT",
+        "XTZUSDT",
+        "ZILUSDT"
+      ],
+      "seeds": [
+        109,
+        110
+      ]
+    },
+    {
+      "id": "um_flow",
+      "status": "blocked",
+      "blocked_reason": "binance.um.bulk.agg_flow_1m holds five contracts, four of them in both research windows (ETHUSDT has 22 of 36 months in w1 and none in w2): 0.04 to 0.06 of the member rows, against the unchanged input rule of 0.8. Reading the rule on a universe of four names would judge the family on a fraction of the universe, which ADR-049 addendum 2 forbids, and four names give one long and one short at most. The literature gives no sign at a daily horizon.",
+      "family": null,
+      "frame": "symbol_tilt",
+      "dataset": "binance.um.bulk.agg_flow_1m",
+      "columns": [
+        "flow_buy_quote",
+        "flow_sell_quote"
+      ],
+      "transform": "rank",
+      "direction": null,
+      "hypothesis": "The signed taker flow imbalance of a contract over a day would be followed by continuation or reversal of its return against the other contracts; not testable under the unchanged rules with five contracts.",
+      "references": [
+        "Kitron, Wengrowicz (2026), Short-horizon mean reversion in cryptocurrency markets, arXiv 2608.21888 (abstract only: reversal after aggressive taker flow at 15 minutes, below costs)",
+        "Bieganowski (2026), Explainable Patterns in Cryptocurrency Microstructure, arXiv 2602.00776 (abstract only: imbalance and returns move together at seconds)"
+      ],
+      "symbols": [
+        "ADAUSDT",
+        "BCHUSDT",
+        "BNBUSDT",
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "seeds": [
+        111,
+        112
+      ]
     }
   ]
 }

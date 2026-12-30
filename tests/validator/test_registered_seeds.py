@@ -38,7 +38,9 @@ def empty_data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_registered_seeds_are_56_to_92() -> None:
-    assert frozenset(range(56, 93)) == REGISTERED_SEEDS
+    assert (
+        frozenset(range(56, 93)) | frozenset(range(101, 113)) == REGISTERED_SEEDS
+    )  # 101..112: srcloop2, the source cards
     assert F1B_SEEDS == {"signal_neutral": 69, "bootstrap": 70}
     assert E1_SEEDS == {"signal_neutral": 71, "bootstrap": 72}  # ADR-083 decision 2
     assert DEFECT_COST_SEED == 91  # powerplan P4b-3

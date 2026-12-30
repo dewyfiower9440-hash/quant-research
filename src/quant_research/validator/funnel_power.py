@@ -1945,7 +1945,7 @@ RHO_UPPER_STOP = 0.15  # ADR-072 decision 5: above this "absence with power" is 
 # that fails the v2 source is fixed: no further seed, no further rule.
 # M4-0 / M4b / the repetition; the M2 after the validator change (ADR-076 addendum 3); the probe.
 # The M2 re-run that chose option B ran on 63, and the M2 re-check under option B on 67 (2026-12-07, both finished):
-# history, not registered runs any more. Registered seeds are 56..92 (REGISTERED_SEEDS below).
+# history, not registered runs any more. Registered seeds are 56..92 and 101..112 (REGISTERED_SEEDS below).
 V2_SEEDS = {"m4": 66, "m2": 68, "probe": PROBE_SEED}
 M2_SEED_HISTORY: dict[str, int] = {"rerun_v21": 63, "recheck_b": 67}
 # The settings hash the M4-0, the M2 re-run and the M4b files were registered and measured under (2026-12-06,
@@ -1982,7 +1982,10 @@ DEFECT_COST_SEED = 91
 # ADR-084 addendum (fimpl, 2026-12-27): 92 is the funding-omission defect measurement's (the same module, a spec with
 # a `funding_defect` arm), so the registered seeds are 56..92 and ADR-084's failure path starts at 93
 DEFECT_FUNDING_SEED = 92
-REGISTERED_SEEDS = frozenset(range(56, 93))
+# srcloop2 (ADR-094 addendum 1, decision 3): 101..112 are reserved for the source cards' harness measurements
+# (two a card); 93..100 stay with the ADR-084 failure path and are not in this list
+CARD_SEEDS = frozenset(range(101, 113))
+REGISTERED_SEEDS = frozenset(range(56, 93)) | CARD_SEEDS
 TRIAL_SEED = 9  # the seed of every trial (operations.md §24); outside REGISTERED_SEEDS
 
 
@@ -1995,13 +1998,13 @@ def f1b_seed_problem(seed: int, *, trial: bool) -> str | None:
 
 
 def trial_seed_problem(seed: int, *, trial: bool) -> str | None:
-    """Why an unregistered (trial) run may not use `seed`: every seed of 56..92 belongs to a registered run, and a
-    trial on it would look at that run's markets outside its registration (ADR-070..078 corrections addendum 5,
-    item 7; c3prep 2026-12-10). A registered run's own seed is checked by its own rule."""
+    """Why an unregistered (trial) run may not use `seed`: every seed of 56..92 and 101..112 belongs to a registered
+    run, and a trial on it would look at that run's markets outside its registration (ADR-070..078 corrections
+    addendum 5, item 7; c3prep 2026-12-10). A registered run's own seed is checked by its own rule."""
     if not trial:
         return None
     return f1b_seed_problem(seed, trial=trial) or (
-        f"seed {seed} is a registered seed (56..92); a trial uses another seed, e.g. {TRIAL_SEED}"
+        f"seed {seed} is a registered seed (56..92, 101..112); a trial uses another seed, e.g. {TRIAL_SEED}"
         if seed in REGISTERED_SEEDS
         else None
     )
@@ -2011,7 +2014,10 @@ def registered_seed_problem(seed: int) -> str | None:
     """Why a tool WITHOUT a registered mode may not use `seed` (ADR-084 code bundle A): whatever it runs is
     unregistered, so every seed of 56..92 is refused, trial flag or not."""
     if seed in REGISTERED_SEEDS:
-        return f"seed {seed} is a registered seed (56..92); this tool runs no registered measurement: use another seed"
+        return (
+            f"seed {seed} is a registered seed (56..92, 101..112); this tool runs no registered measurement"
+            ": use another seed"
+        )
     return None
 
 

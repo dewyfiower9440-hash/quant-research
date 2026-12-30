@@ -96,6 +96,25 @@ STABLE_REGIME_DAYS = (20, 60)
 STABLE_DRIFT = 0.001
 STABLE_NOISE = 0.0005
 STABLE_START = 1.0e11
+# srcloop2 (ADR-094 addendum 1): how a market shape reads the market-level series. (transform, direction):
+# "delta" = its change over STABLE_DELTA_BARS, "level" = its mean over STABLE_DELTA_BARS; +1 = a series above its
+# own recent past favours the highest betas, -1 the lowest. The default is source 5's frame: every market of
+# before is built exactly as it was
+MarketTransform = Literal["delta", "level"]
+MarketFrame = tuple[MarketTransform, Literal[1, -1]]
+DEFAULT_MARKET_FRAME: MarketFrame = ("delta", 1)
+DEFAULT_MARKET_COLUMN = "stable_usd"
+
+
+def market_frame_problem(frame: object) -> str | None:
+    """Why `frame` is no `MarketFrame`, or None (a frame of other values would be read as some other frame)."""
+    ok = isinstance(frame, tuple) and len(cast(tuple[object, ...], frame)) == 2
+    if ok:
+        transform, direction = cast(tuple[object, object], frame)
+        ok = transform in ("delta", "level") and type(direction) is int and direction in (1, -1)
+    return None if ok else f"market_frame must be ('delta' | 'level', 1 | -1), got {frame!r}"
+
+
 # the cross-sectional tilts, in the order their additions are summed (the listing order of a spec never matters;
 # stable_beta is last, so the sums of the older shapes keep their order)
 TILT_SHAPES: tuple[PlantShape, ...] = (
@@ -153,11 +172,13 @@ class PlantInputs:
     as it reads the returns: the panel's decision that is filled at the start of bar k sees exactly the return
     rows < k and the input rows < k (`synthetic_panel` shows grid row j + 1 at its j-th decision).
     `stable` (powerplan P4b-2): the market-level stablecoin supply per grid point (one value a row, T + 1 rows),
-    what a market shape reads; None where no market shape is planted."""
+    what a market shape reads; None where no market shape is planted. `frame` (srcloop2): how it is read
+    (`MarketFrame`); it must be the frame of the spec the market is planted by."""
 
     premium: F64
     funding: F64
     stable: F64 | None = None
+    frame: MarketFrame = DEFAULT_MARKET_FRAME  # srcloop2: how a market shape reads `stable`
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +217,8 @@ class SyntheticSpec:
     (`calibrate_plants_scale` brings the plants back to their targets with one common multiplier).
     `slow_reversion` is not mixed. The correlation that results is measured (`planted_check`), not promised: it
     is c only as far as the unmixed tilts are uncorrelated with each other and the symbols' volatilities alike.
+    `market_column` / `market_frame` (srcloop2): the panel column the series is shown under and how a market shape
+    reads it; other values than source 5's add the tags `:mc[column]` / `:mf[transform,direction]`.
     `market_inputs` (powerplan P4b-2): the panel also carries the market-level stablecoin supply `stable_usd`
     (`null_stable_supply`, its own random stream [seed, 2]); off, the market is the one it always was. A market shape
     (`MARKET_SHAPES`) can be planted in a panel only with it.
@@ -220,10 +243,18 @@ class SyntheticSpec:
     plants: tuple[Plant, ...] = ()
     plant_corr: float = 0.0
     market_inputs: bool = False
+    # srcloop2: the panel column the market-level series is shown as, and how a market shape reads it
+    # (`MarketFrame`). The defaults are source 5's: the markets, tags and results of before
+    market_column: str = DEFAULT_MARKET_COLUMN
+    market_frame: MarketFrame = DEFAULT_MARKET_FRAME
     settle_funding: bool = False
     funding_coupling: tuple[PlantShape, float] | None = None
 
     def __post_init__(self) -> None:
+        if (problem := market_frame_problem(self.market_frame)) is not None:
+            raise ValueError(problem)
+        if not self.market_column:
+            raise ValueError("market_column must name the panel column of the market-level series")
         shapes = [p.shape for p in self.plants]
         if self.funding_coupling is not None:
             problem = funding_coupling_problem(self.funding_coupling, shapes, self.plant_corr, self.settle_funding)
@@ -355,21 +386,32 @@ def _past_sum(values: F64, bars: int) -> F64:
     return out
 
 
-def _stable_beta_tilt(rets: F64, stable: F64) -> F64:
+def _stable_beta_tilt(rets: F64, stable: F64, frame: MarketFrame = DEFAULT_MARKET_FRAME) -> F64:
     """Row k: g x beta ranked (the highest gets +0.5), g = the sign of the supply's last STABLE_DELTA_BARS change
     (rows k - 1 and k - 1 - STABLE_DELTA_BARS) against the mean of its last STABLE_Z_BARS changes (the sign of their
     z score), beta = each symbol's beta to the equal-weight mean of the returns rows k - STABLE_BETA_BARS .. k - 1.
-    `stable` holds the supply rows < T (row k reads rows < k). g = 0 gives a row of ties: no tilt."""
+    `stable` holds the supply rows < T (row k reads rows < k). g = 0 gives a row of ties: no tilt.
+    `frame` (srcloop2): transform "level" reads the series' mean over STABLE_DELTA_BARS rows where "delta" reads
+    its change over them; direction -1 turns g around. The default is the tilt of before, bit for bit."""
+    if (problem := market_frame_problem(frame)) is not None:
+        raise ValueError(problem)
+    transform, direction = frame
     t = rets.shape[0]
     gate = np.zeros(t)
     k_delta, k_z = STABLE_DELTA_BARS, STABLE_Z_BARS
     if t > k_delta:
         delta = np.zeros(t)
-        delta[k_delta:] = stable[k_delta:] - stable[:-k_delta]  # the change ending at each row
+        if transform == "delta":
+            delta[k_delta:] = stable[k_delta:] - stable[:-k_delta]  # the change ending at each row
+        else:  # the mean of the k_delta rows ending at each row (complete from row k_delta - 1 on)
+            run = np.concatenate([[0.0], np.cumsum(stable)])
+            delta[k_delta - 1 :] = (run[k_delta:] - run[:-k_delta]) / k_delta
         total = np.concatenate([[0.0], np.cumsum(delta)])  # total[j] = changes of rows < j
         for k in range(k_delta + k_z, t):  # the changes of rows k - k_z .. k - 1, all complete
             mean = (total[k] - total[k - k_z]) / k_z
             gate[k] = float(np.sign(delta[k - 1] - mean))
+    if direction == -1:
+        gate = 0.0 - gate
     market = rets.mean(axis=1, keepdims=True)
     bars = STABLE_BETA_BARS
     s_r, s_m = _past_sum(rets, bars), _past_sum(market, bars)
@@ -400,7 +442,8 @@ def _raw_tilt(shape: PlantShape, rets: F64, inputs: PlantInputs | None) -> F64:
                 f"plant {shape!r}: a supply of shape {stable.shape} is not that of a market of {t} bars ({t + 1} grid"
                 " points)"
             )
-        tilt = _stable_beta_tilt(rets, np.asarray(stable[:t], dtype=np.float64))
+        frame = DEFAULT_MARKET_FRAME if inputs is None else inputs.frame
+        tilt = _stable_beta_tilt(rets, np.asarray(stable[:t], dtype=np.float64), frame)
     elif shape in INPUT_SHAPES:  # the lowest funding / the cheapest premium gets +0.5
         if inputs is None:
             raise ValueError(f"plant {shape!r} needs the market's inputs (premium, funding)")
@@ -524,6 +567,9 @@ def _planted_tilts(
     coupling of a settled market reads (fimpl), so that it follows the very tilt the prices carry."""
     strengths: dict[PlantShape, float] = {p.shape: float(p.strength) for p in spec.plants}
     shapes: list[PlantShape] = [s for s in TILT_SHAPES if s in strengths]
+    if inputs is not None and inputs.stable is not None and inputs.frame != spec.market_frame:
+        # the tag and the calibration follow the spec's frame: inputs of another would plant another market
+        raise ValueError(f"the inputs' frame {inputs.frame} is not the spec's market_frame {spec.market_frame}")
     tilts: dict[PlantShape, F64] = {}
     if shapes:
         read: dict[PlantShape, F64] = _raw_tilts(shapes, out, inputs) if raw is None else {s: raw[s] for s in shapes}
@@ -987,13 +1033,19 @@ def _draw(closes: F64, spec: SyntheticSpec, seed: int, timeframe_ns: int) -> _Dr
     inputs: PlantInputs | None = None
     if read:
         full = null_plant_inputs(
-            closes.shape[1], null.shape[0] + 1, seed=seed, timeframe_ns=timeframe_ns, prefix_stable=spec.prefix_stable
+            closes.shape[1],
+            null.shape[0] + 1,
+            seed=seed,
+            timeframe_ns=timeframe_ns,
+            prefix_stable=spec.prefix_stable,
+            market_frame=spec.market_frame,
         )
         unread = np.zeros((0, 0))
         inputs = PlantInputs(
             premium=full.premium if "premium_tilt" in read else unread,
             funding=full.funding if "funding_tilt" in read else unread,
             stable=full.stable if read & MARKET_SHAPES else None,
+            frame=full.frame,
         )
     raw = _raw_tilts({p.shape for p in spec.plants}, null, inputs)
     for tilt in raw.values():
@@ -1024,6 +1076,7 @@ def calibrate_plant(
     prefix_stable: bool,
     timeframe_ns: int,
     iters: int,
+    market_frame: MarketFrame = DEFAULT_MARKET_FRAME,
 ) -> float:
     """The strength at which `shape`, planted ALONE, gives its oracle (`plant_oracle_pnl`, before costs) an annual
     SR of `annual_sr` on average over `draws` markets of `days` daily bars (seeds `seed`..`seed + draws - 1`, the
@@ -1042,7 +1095,9 @@ def calibrate_plant(
         raise ValueError(f"calibrate_plant needs >= 1 draws, got {draws}")
     _daily_bars("calibrate_plant", timeframe_ns)
     z = annual_sr_to_z(annual_sr, days)
-    bare = SyntheticSpec(block_len=block_len, hours=days + 1, null=null, prefix_stable=prefix_stable)
+    bare = SyntheticSpec(
+        block_len=block_len, hours=days + 1, null=null, prefix_stable=prefix_stable, market_frame=market_frame
+    )
     kept = [_draw(closes, replace(bare, plants=(Plant(shape, 0.0),)), seed + i, timeframe_ns) for i in range(draws)]
 
     def mean_z(strength: float) -> float:
@@ -1289,6 +1344,7 @@ def plant_zero(
     null: NullKind,
     prefix_stable: bool,
     timeframe_ns: int,
+    market_frame: MarketFrame = DEFAULT_MARKET_FRAME,
 ) -> PlantZero:
     """`strength_zero` for a plant shape: the oracle of `shape` on `draws` null markets of `days` bars (seeds
     `seed`..`seed + draws - 1`, as `calibrate_plant` draws them), nothing planted. A market is built, scored and
@@ -1297,7 +1353,12 @@ def plant_zero(
     if draws < 2:
         raise ValueError(f"plant_zero needs >= 2 draws, got {draws}")
     spec = SyntheticSpec(
-        block_len=block_len, hours=days + 1, null=null, prefix_stable=prefix_stable, plants=(Plant(shape, 0.0),)
+        block_len=block_len,
+        hours=days + 1,
+        null=null,
+        prefix_stable=prefix_stable,
+        plants=(Plant(shape, 0.0),),
+        market_frame=market_frame,
     )
     zs = np.array([_oracle_zs(_draw(closes, spec, seed + i, timeframe_ns), spec)[shape] for i in range(draws)])
     return PlantZero(shape, null, draws, float(zs.mean()), float(zs.std(ddof=1) / math.sqrt(draws)))
@@ -1348,7 +1409,12 @@ def planted_check(
     for i in range(draws):
         given = (
             null_plant_inputs(
-                closes.shape[1], rows, seed=seed + i, timeframe_ns=timeframe_ns, prefix_stable=spec.prefix_stable
+                closes.shape[1],
+                rows,
+                seed=seed + i,
+                timeframe_ns=timeframe_ns,
+                prefix_stable=spec.prefix_stable,
+                market_frame=spec.market_frame,
             )
             if with_inputs
             else None
@@ -1464,7 +1530,15 @@ def plant_inputs(
     )
 
 
-def null_plant_inputs(symbols: int, rows: int, *, seed: int, timeframe_ns: int, prefix_stable: bool) -> PlantInputs:
+def null_plant_inputs(
+    symbols: int,
+    rows: int,
+    *,
+    seed: int,
+    timeframe_ns: int,
+    prefix_stable: bool,
+    market_frame: MarketFrame = DEFAULT_MARKET_FRAME,
+) -> PlantInputs:
     """The input matrices of the market `synthetic_panel(..., seed=seed, inputs=True)` builds for `symbols` symbols
     and `rows` decisions on bars of `timeframe_ns`: the same random stream `[seed, 1]` and the same draws (the
     values of `null_inputs` depend on the number and order of the symbols, not on their names or the grid's
@@ -1476,7 +1550,8 @@ def null_plant_inputs(symbols: int, rows: int, *, seed: int, timeframe_ns: int, 
     )
     seen = plant_inputs(premium, funding, names, grid)
     # powerplan P4b-2: the market-level supply of the seed (its own stream [seed, 2], prefix stable in any case)
-    return replace(seen, stable=null_stable_supply(rows, seed=seed, timeframe_ns=timeframe_ns))
+    stable = null_stable_supply(rows, seed=seed, timeframe_ns=timeframe_ns)
+    return replace(seen, stable=stable, frame=market_frame)
 
 
 def _stable_series(rows: int, timeframe_ns: int, seed: int) -> tuple[tuple[tuple[int, int], ...], F64]:
@@ -1515,7 +1590,8 @@ def stable_regimes(rows: int, *, seed: int, timeframe_ns: int) -> tuple[tuple[in
 
 def null_stable_supply(rows: int, *, seed: int, timeframe_ns: int) -> F64:
     """The synthetic stablecoin supply (powerplan P4b-2, ADR-084 decision 3) on `rows` grid points of bars of
-    `timeframe_ns`: what `synthetic_panel(..., market_inputs)` shows as `stable_usd` at grid row j (one value for
+    `timeframe_ns`: what `synthetic_panel(..., market_inputs)` shows as `stable_usd` (or
+    `spec.market_column`) at grid row j (one value for
     every symbol) and what a market shape reads. By construction it predicts nothing unless a shape is planted."""
     return _stable_series(rows, timeframe_ns, seed)[1]
 
@@ -1576,7 +1652,9 @@ def synthetic_panel(
     given = None if early is None else plant_inputs(early[0], early[1], symbols, grid)
     if market_planted and stable is not None:
         given = (
-            PlantInputs(np.zeros((0, 0)), np.zeros((0, 0)), stable) if given is None else replace(given, stable=stable)
+            PlantInputs(np.zeros((0, 0)), np.zeros((0, 0)), stable, spec.market_frame)
+            if given is None
+            else replace(given, stable=stable, frame=spec.market_frame)
         )
     if spec.settle_funding and not inputs:
         raise ValueError("settle_funding needs inputs=True (the panel must carry the funding settlements)")
@@ -1636,6 +1714,11 @@ def synthetic_panel(
         tag += f":qv{zlib.crc32(volumes.encode('utf-8')):08x}"
     if spec.market_inputs:  # another panel (one more column): never the cached result of the one without
         tag += ":market"
+        if spec.market_column != DEFAULT_MARKET_COLUMN:  # srcloop2: the series under another column's name
+            frame = frame.rename({DEFAULT_MARKET_COLUMN: spec.market_column})
+            tag += f":mc[{spec.market_column}]"
+    if spec.market_frame != DEFAULT_MARKET_FRAME:  # another planted market: never the default frame's result
+        tag += f":mf[{spec.market_frame[0]},{spec.market_frame[1]}]"
     paid, mark = funding, None
     if spec.settle_funding:  # fimpl: another market (it pays funding): never the cached result of the unsettled one
         tag += ":settled"

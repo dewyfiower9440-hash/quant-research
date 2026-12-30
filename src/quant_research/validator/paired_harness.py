@@ -69,7 +69,10 @@ from quant_research.strategy.spec import StrategySpec, parse_spec
 from quant_research.validator.funnel_power import in_sample_sr_of, oracle_tail, rule_candidates
 from quant_research.validator.null_pipeline import (
     DAY_NS,
+    DEFAULT_MARKET_COLUMN,
+    DEFAULT_MARKET_FRAME,
     MARKET_SHAPES,
+    MarketFrame,
     NullKind,
     Plant,
     PlantShape,
@@ -259,6 +262,8 @@ class Harness:
         holdout_days: int = HOLDOUT_DAYS,
         ledger_tag: str = "paired-harness",
         market_inputs: bool = False,
+        market_column: str = DEFAULT_MARKET_COLUMN,
+        market_frame: MarketFrame = DEFAULT_MARKET_FRAME,
         settle_funding: bool = False,
         funding_coupling: tuple[PlantShape, float] | None = None,
     ) -> None:
@@ -278,6 +283,10 @@ class Harness:
         # powerplan P4b-2: every market of the harness carries the market-level supply (`SyntheticSpec.market_inputs`),
         # null markets too, so a family that reads it runs on all of them; off = the markets of before
         self.market_inputs = market_inputs
+        # srcloop2: the panel column the series is shown as and how a market shape reads it; the defaults are
+        # source 5's (the markets of before)
+        self.market_column = market_column
+        self.market_frame = market_frame
         # fimpl: every market of the harness (research windows, null markets and the holdout alike) settles its
         # funding, and a market that plants the coupling's shape pays the coupled rate (`SyntheticSpec`); off = the
         # markets of before. A coupling without settlement is refused here, as SyntheticSpec would on first use
@@ -308,6 +317,8 @@ class Harness:
             plants=plants,
             plant_corr=plant_corr,
             market_inputs=market,
+            market_column=self.market_column,
+            market_frame=self.market_frame,
             settle_funding=self.settle_funding,
             funding_coupling=coupling,
         )

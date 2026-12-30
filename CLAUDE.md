@@ -618,6 +618,26 @@ Stack: Python (uv)
   Coinbase 10, COIN-M 50; the 0.8 input rule is not relaxed), a 4h / 1d panel gets only the newest HOUR of an hourly
   market value, no freshness condition for a sparse close (Coinbase), name matching by base-asset letters only.
   Next: `srcloop2` (source cards, family frames, harness shapes), `srcloop3` (the loop driver, v6)
+- Source cards, the market-level frame and the card measurement tool (srcloop2, 2026-12-30, ADR-094 **adopted** by
+  its addendum 1 as a hybrid: sources open in card order and only after their own harness floor, the budget moves
+  adaptively only inside conditions 1 to 7, whose numbers are `srcloop3`'s; runbook `docs/operations.md` §48;
+  nothing registered, measured or run as a campaign, no fetched value read, no strategy has passed yet):
+  `strategy/templates.py` `MARKET_BETA` / `_market_beta` (column, transform `delta` | `level`, direction +1 / -1 /
+  None = both signs as grid points of `direction`; -1 swaps the entry sides, never `neg`: S0's depth), `stable_beta`
+  is one call of it (spec hashes pinned), new families `fng_beta`, `dfund_beta` (-1), `onchain_beta` with v5 1d
+  spaces outside `ALL_FAMILIES`; `search/source_cards.py` (`problems` holds a card list to the code) and the list
+  `docs/source-cards/2026-12-30-cards-r1.json` (+ `.md`): open `fng`, `dfund`, `onchain`; blocked `dvol` (w1 22 of 36
+  months), `cm_basis` and `um_flow` (the per-symbol frame was NOT built: the 0.8 input rule and its denominator are
+  unchanged); only `dfund`'s sign is fixed, on weak literature. Harness: `null_pipeline` `MarketFrame`,
+  `SyntheticSpec.market_column` / `market_frame`, `PlantInputs.frame` (defaults = the markets, tags and digests of
+  before; E7's and source 5's digests untouched), `paired_harness.Harness(market_column=, market_frame=)`;
+  `validator/source_recovery.py` (`draft_spec`, `SPECS` all None, source 5's judgments reused) +
+  `tools/measure_source.py --card <id> --trial` (trials only: every other call exits 3, the registered paths come
+  with `srcloop2b`); registered seeds now also 101..112 (`funnel_power.CARD_SEEDS`; the ADR-084
+  failure path keeps 93..100, the older lines that say 93+ describe the state before this). Seed-9 trials
+  (`docs/measurements/2026-12-30-source-cards-trials.md`): all three fit, about 8 to 9.5 s a batch (about 4.3 h a
+  card, estimate); `fng` and `onchain` plant the same frame as source 5, so the harness cannot tell them apart.
+  Inventory retaken 2026-12-30: coinbase is in the lake for both windows, bybit flow and deribit trades not yet
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
