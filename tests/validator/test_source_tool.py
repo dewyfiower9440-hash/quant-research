@@ -136,6 +136,7 @@ def test_the_harness_setup_file_is_pinned_before_a_trial_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setitem(MAIN.__globals__, "load_inputs", _inputs)  # the real `setup_problems`: the file is missing
+    monkeypatch.setitem(MAIN.__globals__, "setup_problems", TOOL["setup_problems"])  # not the module fixture's
     assert MAIN([*SETUP, "--card", "fng", "--trial", "--small", "--root", str(tmp_path)]) == 3
     assert "refused" in capsys.readouterr().out
     assert MAIN.__globals__["HARNESS_SETUP_SHA256"].startswith("70a0df42")
@@ -162,7 +163,7 @@ def test_a_trial_z4_row_runs_the_cards_family_on_the_cards_frame(trial: Path) ->
     r = rows[0]
     assert r["seed"] == seed_of(9, "signal", "z4", 0) and r["trial"] is True and r["card"] == "dfund"
     assert r["family"] == "dfund_beta" and r["settings_digest"] == sr.digest(spec)
-    assert r["registration_sha256"] == ""  # no registration document exists
+    assert len(r["registration_sha256"]) in (0, 64)  # "" before the registration document exists, its sha after
     assert r["plants"] == {"stable_beta": r["strength"]} and r["strength"] > 0
     assert isinstance(r["oracle_pass"], bool) and r["oracle_days"] > 0 and r["oracle_bar"] > 0
     arm = r[s5.ARM_KEY]
@@ -340,6 +341,7 @@ def test_the_real_start_checks_name_the_document_and_both_setup_files(
     """Nothing patched but the pins: the document does not hash to the fake pin (or is missing) and the folder holds
     no setup. The commit and work-tree checks are `start_problems`' own (tests/validator/test_paired_harness.py):
     in the registration commit itself they name nothing, so this test does not lean on them."""
+    monkeypatch.setitem(MAIN.__globals__, "setup_problems", TOOL["setup_problems"])  # not the module fixture's
     monkeypatch.setitem(MAIN.__globals__, "REGISTRATION_SHA256", FAKE_DOC_SHA)
     monkeypatch.setitem(MAIN.__globals__, "SETUP_SHA256", {"fng": "e" * 64, "dfund": None, "onchain": None})
     found = _fn("registered_call_problems")(tmp_path, "fng")
@@ -442,3 +444,16 @@ def test_the_report_judges_nothing_short_of_the_cards_own_whole_registered_rows(
     sd = _write_design(root, "fng", rows)
     assert MAIN(["--report", "--card", "fng", "--root", str(root)]) == 3
     assert "not judged" in capsys.readouterr().out and not (sd / "report.md").exists()
+
+
+def test_the_tool_pins_the_registration_document_as_it_is_and_a_setup_for_every_fixed_spec() -> None:
+    """The registration (srcloop2b step 5): an edit of the document after the pin, or a card without a pin, fails."""
+    import hashlib
+
+    doc = REPO / cast(str, TOOL["REGISTRATION_DOC"])
+    assert hashlib.sha256(doc.read_bytes()).hexdigest() == TOOL["REGISTRATION_SHA256"]
+    pins = cast(dict[str, str | None], TOOL["SETUP_SHA256"])
+    assert list(pins) == list(sr.SPECS) and all(isinstance(v, str) and len(v) == 64 for v in pins.values())
+    text = doc.read_bytes().decode("utf-8")
+    for card, spec in sr.SPECS.items():
+        assert spec is not None and sr.digest(spec) in text and cast(str, pins[card]) in text

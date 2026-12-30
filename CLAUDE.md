@@ -638,6 +638,17 @@ Stack: Python (uv)
   (`docs/measurements/2026-12-30-source-cards-trials.md`): all three fit, about 8 to 9.5 s a batch (about 4.3 h a
   card, estimate); `fng` and `onchain` plant the same frame as source 5, so the harness cannot tell them apart.
   Inventory retaken 2026-12-30: coinbase is in the lake for both windows, bybit flow and deribit trades not yet
+- Source cards registered (srcloop2b, 2026-12-30, ADR-094 addendum 2, `docs/measurements/2026-12-31-source-cards-registration.md`,
+  runbook `docs/operations.md` §49; fixed after c3 / E1 / E3 / E2 / E7 / source 5's verdict and the seed-9 trials, no
+  registered row seen): one document registers `fng` (seeds 101 / 102), `dfund` (103 / 104) and `onchain` (105 / 106);
+  `source_recovery.SPECS` = what the card list gives (digests `0aa4241a…` / `96ee771b…` / `a26d0f61…`),
+  `tools/measure_source.py` pins the document and each card's own setup file `run/source-<card>.setup.json` (fitted
+  once at commit `4ebc859`, no problem); design and floors are source 5's, per card, no number across cards; runs only
+  in the fixed tree `/home/csh/dev/auto/code-src1` as csh with `--root /home/csh/dev/qr-data` (unit `qr-src-measure`,
+  script `/home/csh/dev/src-measure.sh`, about 13 h for the three), stdout to files nobody reads before `--report`,
+  which is called only after all three cards are whole. `fng` and `onchain` plant source 5's frame: a pass is not
+  independent evidence between cards and not evidence of a signal in real data. The lines above that say `SPECS`
+  is all None and every non-trial call exits 3 describe the state before this
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

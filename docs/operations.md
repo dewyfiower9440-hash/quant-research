@@ -1139,3 +1139,14 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
   `runuser -u csh -- env HOME=/home/csh PATH=/home/csh/.local/bin:/usr/bin:/bin DATA_ROOT=/home/csh/dev/qr-data uv run python tools/measure_source.py --card <id> --trial --root /home/csh/dev/qr-data setup --draws 256 --iters 20 --zero-draws 4000`, 이어서 `... signal --condition z4|z6 [--limit N]`, `... null --kind neutral|bootstrap [--limit N]`. 상태는 `qr-data/run/source-trial-<id>/`(setup은 덮어쓰지 않는다: 다시 하려면 폴더를 사용자가 치운다). 시험은 seed 9만(56..92와 101..112는 거부). 2026-12-30의 기록: `docs/measurements/2026-12-30-source-cards-trials.md`(세 카드 모두 적합, 묶음당 8~9.5초, setup 8분, 메모리 약 350 MB).
 - **`--trial` 없는 호출은 모두 exit 3**이다(`--report` 포함): 어느 카드도 등록되지 않았다(`validator/source_recovery.py` `SPECS`가 모두 None). 등록 경로(등록 문서와 setup 파일의 sha 고정, 고정 작업 폴더, 보고)는 이 도구에 **아직 없다**: 카드의 등록 계획(`srcloop2b`)이 더한다.
 - **읽는 법**: 하네스의 합성 계열은 실제 정보원을 본뜬 것이 아니다. 카드의 열 이름으로 보여 줄 뿐이라, 틀이 같은 카드(`fng`, `onchain`: 변화, +1)는 ⑤와 같은 것을 잰다. 하네스 바닥은 "이 틀과 격자가 심은 신호를 찾는가"이지 실제 자료에 신호가 있다는 증거가 아니다.
+
+## 49. 정보원 카드의 등록 측정 (2026-12-30, task `srcloop2b`, ADR-094 보강 2)
+
+- **등록**: 문서 `docs/measurements/2026-12-31-source-cards-registration.md`(세 카드 `fng`, `dfund`, `onchain`을 한 장으로). 도구 `tools/measure_source.py`가 그 문서의 sha256(`REGISTRATION_SHA256`)과 카드별 setup 파일(`qr-data/run/source-<카드>.setup.json`, `SETUP_SHA256`)을 고정한다. §48의 "`--trial` 없는 호출은 모두 exit 3, `SPECS`가 모두 None, 등록 경로는 아직 없다"는 이 절 이전의 상태다.
+- **어디서 도는가**: 등록 커밋의 고정 작업 트리 `/home/csh/dev/auto/code-src1`에서만, csh로, 항상 `--root /home/csh/dev/qr-data`. 다른 커밋·고친 트리에서는 시작 점검이 거부한다(exit 3). 점검만: `uv run python tools/measure_source.py --card <id> --root /home/csh/dev/qr-data --check-only`.
+- **실행**: csh 사용자 유닛 `qr-src-measure`(스크립트 `/home/csh/dev/src-measure.sh`, 저장소 밖). 카드 `fng` → `dfund` → `onchain`, 카드 안에서는 z4 → z6 → neutral → bootstrap. 카드당 1,969배치 약 4.3시간, 셋 약 13시간(추정). 여유 메모리 정지(exit 3)면 10분 뒤 다시 부르고, 새 행 없는 exit 3이 6번이면 멈추고, 24시간에 멈춘다. 끊기면 유닛을 다시 시작한다(끝난 키는 건너뛴다).
+  - 시작: `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemd-run --user --unit qr-src-measure /home/csh/dev/src-measure.sh`
+  - 상태: `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemctl --user status qr-src-measure`, 진행 기록 `qr-data/run/source-runner-progress.txt`(부분 이름과 줄 수만).
+- **측정 중**: 게이트, 다른 측정, 캠페인, 저장소 편집을 하지 않는다. `--report` 전에는 줄 수와 행의 `key`·`seconds`·`peak_mb`·`free_mb`만 읽고, `run/source-<카드>/stdout-*.log`와 행의 후보·판정·오라클 필드는 읽지 않는다.
+- **판정**: 세 카드가 모두 끝난 뒤 카드마다 `uv run python tools/measure_source.py --card <id> --root /home/csh/dev/qr-data --report`(보고는 `run/source-<카드>/report.md`). 숫자는 `result-verifier`가 행에서 다시 센다. 통과한 카드는 "열 수 있는 정보원"일 뿐이고, 실제 자료의 신호나 카드 사이의 독립된 증거가 아니다. 탈락한 카드는 다시 재지 않는다.
+- **등록 setup은 다시 적합하지 않는다**: `--registered-setup`은 카드마다 한 번이었고 파일은 덮어쓰지 않는다.

@@ -1,5 +1,5 @@
-"""The harness recovery floor of a source card (srcloop2, ADR-094 addendum 1; `validator/source_recovery.py`): source
-5's measurement for a family of the market-level frame, one card a run.
+"""The harness recovery floor of a source card (srcloop2 / srcloop2b, ADR-094 addenda 1 and 2;
+`validator/source_recovery.py`): source 5's measurement for a family of the market-level frame, one card a run.
 
     uv run python tools/measure_source.py --card <id> --trial --root <root> setup --draws D --iters I --zero-draws Z
     uv run python tools/measure_source.py --card <id> --trial --root <root> signal --condition z4|z6 [--limit N]
@@ -8,6 +8,7 @@
     uv run python tools/measure_source.py --card <id> --root <root> setup --registered-setup --draws D --iters I \
         --zero-draws 4000
     uv run python tools/measure_source.py --card <id> --root <root> --check-only | signal ... | null ... | --report
+    (signal / null also take --max-hours H: no new market is started after it; the same call resumes)
 
 REGISTRATION (srcloop2b): the specs are fixed (`source_recovery.SPECS`, what the card list and the code give). A
 call without --trial runs only in the registration commit of the one document `REGISTRATION_DOC` (its sha256 in
@@ -120,8 +121,12 @@ CARDS = "docs/source-cards/2026-12-30-cards-r1.json"
 HARNESS_SETUP_SHA256 = "70a0df42c08a617554c6feef3ed34552086e2c5086dfecd3acaf3bd0600833d4"
 REGISTRATION_DOC = "docs/measurements/2026-12-31-source-cards-registration.md"  # one document for the cards
 # set by the registration commit: the document's sha256 and each card's own setup file (fitted once on its seed)
-REGISTRATION_SHA256: str | None = None
-SETUP_SHA256: dict[str, str | None] = {"fng": None, "dfund": None, "onchain": None}
+REGISTRATION_SHA256: str | None = "4d42b4fbdf96b1f05255dbaa55ca8f6bd08b9673d19df2deea363af735faddb8"
+SETUP_SHA256: dict[str, str | None] = {
+    "fng": "3787bce65ea24a920536e2141472455fee1b8453bd3ceb7607c79e85f169a907",
+    "dfund": "8b340f1d69f20dc67c6f4367907798e8826513effe9747e876e97bbb7be4f749",
+    "onchain": "67287e14ec9a6676295330ec74393e23e6a1e390997955cb05f7bed52ed7726d",
+}
 TRIAL_LIMIT = 20
 JUDGED_ON = ("r0",)
 
