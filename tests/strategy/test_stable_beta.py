@@ -43,7 +43,7 @@ from quant_research.strategy.space import (
     space_of,
 )
 from quant_research.strategy.spec import Node, StrategySpec
-from quant_research.strategy.templates import ALL_FAMILIES, GRID, REQUIRED_DATA, build
+from quant_research.strategy.templates import ALL_FAMILIES, GRID, MARKET_BETA, REQUIRED_DATA, build
 
 FAMILY = "stable_beta"
 BETAS = {"AUSDT": 2.0, "BUSDT": 1.0, "CUSDT": 0.5}
@@ -357,7 +357,7 @@ def test_existing_families_spaces_and_spec_hashes_are_unchanged() -> None:
         DIRECTIONAL_SPACES,
     ):
         for name in sorted(registry):
-            if name.startswith(FAMILY):
+            if name.split("@")[0] in MARKET_BETA:  # srcloop2: the frame's other families came later
                 continue
             for c in generate(registry[name], seed=11, count=2):
                 lines.append(f"{name} {'-' if c.spec is None else spec_hash(c.spec)}")

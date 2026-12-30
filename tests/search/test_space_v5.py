@@ -61,8 +61,11 @@ def test_every_v4_space_has_a_v5_twin_that_differs_in_equal_sizing_and_the_cross
     assert set(SPACES_V5) - {n.removesuffix("/v4") + "/v5" for n in SPACES_V4} == {
         "taker_share@1d/v5",
         "stable_beta@1d/v5",
+        "fng_beta@1d/v5",  # srcloop2 (ADR-094 addendum 1): the market-level frame's other families
+        "dfund_beta@1d/v5",
+        "onchain_beta@1d/v5",
     }
-    assert len(SPACES_V5) == len(SPACES_V4) + 2 and len(SPACES_V4) > 0
+    assert len(SPACES_V5) == len(SPACES_V4) + 5 and len(SPACES_V4) > 0
     for name, v4 in SPACES_V4.items():
         v5 = SPACES_V5[name.removesuffix("/v4") + "/v5"]
         assert (v5.params, v5.timeframe, v5.warmup_bars, v5.template_family) == (

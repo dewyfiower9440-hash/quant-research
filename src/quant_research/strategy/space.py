@@ -20,6 +20,7 @@ from quant_research.strategy.s0 import S0Context, check
 from quant_research.strategy.spec import TIMEFRAME_NS, StrategySpec, Timeframe
 from quant_research.strategy.templates import (
     CONSTITUENTS,
+    MARKET_BETA,
     MODEL_FAMILIES,
     REGIME_GATES,
     REGIME_SUFFIX,
@@ -492,30 +493,36 @@ def _two_point_axis(name: str, values: tuple[int, int]) -> IntAxis:
     return IntAxis(name, lo, hi, hi - lo)
 
 
-def _stable_beta_space() -> Space:
-    """`stable_beta` on the v5 1d structure and quantile axis of its sibling `low_vol` (same sides, universes,
-    sizings, time stops, rebalance and band); only the signal axes are its own. Registered in v5 only and outside
-    `templates.ALL_FAMILIES`, like `taker_share`: no campaign group gains a cell, the v6 registration places it."""
+def _market_beta_space(family: str) -> Space:
+    """A family of the market-level frame (`templates.MARKET_BETA`) on the v5 1d structure and quantile axis of
+    `low_vol` (same sides, universes, sizings, time stops, rebalance and band); only the signal axes are its own:
+    the window of the change (`delta`) or of the mean level (`level`), and for a family whose source card fixes no
+    direction both signs as grid points. Registered in v5 only and outside `templates.ALL_FAMILIES`, like
+    `taker_share`: no campaign group gains a cell, a registration places it."""
+    frame = MARKET_BETA[family]
     sibling = SPACES_V5[f"low_vol@1d{SPACE_V5_SUFFIX}"]
     quantile = next(a for a in sibling.params if a.name == "quantile")
     # the smoothing EMA adds its span to the signal's chain: 30 + 55 + 3 = 88 < 90, so every point passes S0
     struct = tuple(ChoiceAxis(a.name, STABLE_BETA_SMOOTH) if a.name == "smooth" else a for a in sibling.struct)
+    direction = (_two_point_axis("direction", (-1, 1)),) if frame.direction is None else ()
     return Space(
-        f"stable_beta@1d{SPACE_V5_SUFFIX}",
+        f"{family}@1d{SPACE_V5_SUFFIX}",
         (
-            _two_point_axis("delta", STABLE_BETA_DELTAS),
+            _two_point_axis(frame.transform, STABLE_BETA_DELTAS),
             IntAxis("z_window", STABLE_BETA_Z_WINDOW, STABLE_BETA_Z_WINDOW, 1),
             _two_point_axis("beta_window", STABLE_BETA_WINDOWS),
             quantile,
+            *direction,
         ),
         struct,
-        template="stable_beta",
+        template=family,
         timeframe="1d",
         warmup_bars=sibling.warmup_bars,
     )
 
 
-SPACES_V5[f"stable_beta@1d{SPACE_V5_SUFFIX}"] = _stable_beta_space()
+for _family in MARKET_BETA:  # stable_beta first: its space is what it was (P4b-2)
+    SPACES_V5[f"{_family}@1d{SPACE_V5_SUFFIX}"] = _market_beta_space(_family)
 DIRECTIONAL_SPACES: dict[str, Space] = {
     s.family: s
     for s in (

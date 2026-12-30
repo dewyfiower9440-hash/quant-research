@@ -27,7 +27,7 @@ from quant_research.strategy.compile import evaluate, order
 from quant_research.strategy.ops import AGG_FLOW, FNG, OPS, STABLECOINS
 from quant_research.strategy.s0 import check
 from quant_research.strategy.spec import Node, StrategySpec
-from quant_research.strategy.templates import ALL_FAMILIES, GRID, REQUIRED_DATA, build
+from quant_research.strategy.templates import ALL_FAMILIES, GRID, MARKET_BETA, REQUIRED_DATA, build
 
 M = 60 * 10**9
 DAY = 1_440 * M
@@ -74,7 +74,8 @@ def test_no_existing_family_reads_a_new_column() -> None:
     assert len(built) == len(ALL_FAMILIES) == 14
     for family, spec in built.items():
         assert not data_columns(spec) & set(NEW), family
-    assert not {need for needs in REQUIRED_DATA.values() for need in needs} & set(NEW)
+    # srcloop2: only the families of the market-level frame name such a need
+    assert not {n for family, needs in REQUIRED_DATA.items() if family not in MARKET_BETA for n in needs} & set(NEW)
 
 
 def test_existing_specs_keep_their_hash_and_datasets_without_the_new_operators(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,0 +1,70 @@
+{
+  "id": "cards-r1",
+  "fixed": "2026-12-30",
+  "cards": [
+    {
+      "id": "fng",
+      "status": "open",
+      "family": "fng_beta",
+      "frame": "market_beta",
+      "dataset": "alternative.fng_1d",
+      "columns": ["fng"],
+      "transform": "delta",
+      "direction": null,
+      "hypothesis": "The change of the Crypto Fear & Greed Index over 7 or 30 days against its own recent past marks a market state in which high-beta and low-beta contracts part ways. The literature gives no sign (contrarian and predictive results both exist, none on a beta spread), so both signs are grid points and each is a trial.",
+      "references": [
+        "Let, Sobanski, Swider, Wlosik (2023), Investor Sentiment and Efficiency of the Cryptocurrency Market: The Case of the Crypto Fear & Greed Index, Eurasian Business and Economics Perspectives, pp. 271-287 (abstract only: a contrarian rule beat holding on the top 20 coins, 2018-02..2021-12, not for every coin)",
+        "Han (2025), Investor sentiment and cross-section of cryptocurrency returns, Journal of Behavioral and Experimental Finance 46 (abstract only: an unconditional cross-sectional premium by sensitivity to the index, non-monotone; not a conditional beta spread)"
+      ],
+      "seeds": [101, 102]
+    },
+    {
+      "id": "dfund",
+      "status": "open",
+      "family": "dfund_beta",
+      "frame": "market_beta",
+      "dataset": "deribit.funding_1h",
+      "columns": ["deribit_funding_btc"],
+      "transform": "level",
+      "direction": -1,
+      "hypothesis": "A high level of the BTC perpetual funding rate on Deribit (its mean over 7 or 30 daily readings against its own recent past) marks crowded long positioning: risk-off, the lowest betas are long and the highest short. The evidence is weak: one working paper on crypto carry and crashes, a tail event, not a test of mean daily returns or of a beta spread.",
+      "references": [
+        "Schmeling, Schrimpf, Todorov (2023), Crypto carry, BIS Working Paper 1087 (summary page only: a high crypto carry predicts future price crashes; BTC and ETH; horizon and sample not confirmed)",
+        "He, Manela, Ross, von Wachter, Fundamentals of Perpetual Futures, arXiv 2212.06888 (mechanism only: funding tracks the futures-spot gap of the preceding hours; no return prediction test)"
+      ],
+      "seeds": [103, 104]
+    },
+    {
+      "id": "onchain",
+      "status": "open",
+      "family": "onchain_beta",
+      "frame": "market_beta",
+      "dataset": "coinmetrics.asset_1d",
+      "columns": ["cm_addr_btc"],
+      "transform": "delta",
+      "direction": null,
+      "hypothesis": "The change of the BTC active address count over 7 or 30 days against its own recent past marks a market state in which high-beta and low-beta contracts part ways. The literature shows contemporaneous exposure of returns to network growth, not prediction, so no sign is fixed: both signs are grid points and each is a trial.",
+      "references": [
+        "Liu, Tsyvinski (2021), Risks and Returns of Cryptocurrency, Review of Financial Studies 34(6) (abstract only: returns are exposed to network factors; the stated predictors are momentum and investor attention)",
+        "Cong, Karolyi, Tang, Zhao, Crypto Value, Factor Pricing, and Market Segmentation, Management Science (abstract only: a cross-sectional value effect of addresses to market cap, not a market-level growth signal)"
+      ],
+      "seeds": [105, 106]
+    },
+    {
+      "id": "dvol",
+      "status": "blocked",
+      "blocked_reason": "deribit.dvol_1h starts in 2021-03: research window w1 (2020-01..2022-12) holds 22 of its 36 months, about 0.61 by months, under the unchanged input rule of 0.8 of the member rows; a family that is data_missing in w1 cannot be confirmed across the two windows. The literature also fixes no sign (no crypto test found; the equity analogy is contested).",
+      "family": null,
+      "frame": "market_beta",
+      "dataset": "deribit.dvol_1h",
+      "columns": ["dvol_btc"],
+      "transform": "delta",
+      "direction": null,
+      "hypothesis": "A rise of the BTC implied volatility index would mark risk-off (the lowest betas outperform); not testable under the unchanged rules while w1 is not covered.",
+      "references": [
+        "Novy-Marx, Velikov, Betting Against Betting Against Beta (the funding-tightness evidence on the beta anomaly is disputed; equities only)"
+      ],
+      "seeds": [107, 108]
+    }
+  ]
+}

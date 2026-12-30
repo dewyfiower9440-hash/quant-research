@@ -81,6 +81,9 @@ Family = Literal[
     "spot_basis",  # v2.3 step 8
     "taker_share",  # t5fix1 (ADR-073 addendum): klines taker buy share, space v5 1d only, not drawn by campaigns
     "stable_beta",  # P4b-2 (ADR-084 decision 3): stablecoin-conditioned beta spread, space v5 1d only, not drawn
+    "fng_beta",  # srcloop2 (ADR-094 addendum 1): the market-level frame on other columns, space v5 1d only,
+    "dfund_beta",  # not drawn by campaigns
+    "onchain_beta",
     "combo",  # v2.4 step 6 (ADR-053): a linear combination of the cross-sectional families' signals
     "ridge",  # v2.4 step 7 (ADR-054): the same terms plus fixed auxiliary features, ridge coefficients
     "t5",  # ADR-073: a combination of ingredient specs (`components`) under a fixed weight rule (`combiner`)

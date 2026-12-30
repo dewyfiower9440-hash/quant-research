@@ -6,6 +6,8 @@ optimiser; the optimiser is Phase 4). They are NOT a search and their results ar
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
 
 from quant_research.strategy.spec import StrategySpec
 
@@ -107,6 +109,10 @@ REQUIRED_DATA: dict[str, tuple[str, ...]] = {
     "spot_basis": ("klines", "spot"),
     "taker_share": ("klines", "taker_buy_share"),  # t5fix1: the klines column, checked by the input rule
     "stable_beta": ("klines", "stablecoin_supply"),  # P4b-2: plus the market-level stablecoin column (DefiLlama)
+    # srcloop2 (ADR-094 addendum 1): the market-level frame on another column (the need is the column's name)
+    "fng_beta": ("klines", "fng"),
+    "dfund_beta": ("klines", "deribit_funding_btc"),
+    "onchain_beta": ("klines", "cm_addr_btc"),
     "combo": ("klines", "premium", "funding"),  # the union of its constituents
     "ridge": ("klines", "premium", "funding"),
 }
@@ -297,8 +303,9 @@ def build(family: str, params: Params, *, n: int = 10) -> StrategySpec:
         case "spot_basis":  # contract over spot: short the richest futures, long the cheapest (cash-and-carry)
             basis = {"op": "sub", "args": [{"op": "div", "args": [_close(), {"op": "spot_close"}]}, 1.0]}
             return _ranked("spot_basis", {"op": "sma", "args": [basis], "window": int(p["window"])}, p, n)
-        case "stable_beta":  # P4b-2 (ADR-084 decision 3): the stablecoin inflow conditions a beta spread
-            return _stable_beta(p, n)
+        case "stable_beta" | "fng_beta" | "dfund_beta" | "onchain_beta":
+            # P4b-2 (ADR-084 decision 3) and srcloop2: a market-level series conditions a beta spread
+            return _market_beta(family, p, n)
         case "combo" | "ridge":
             return build_model(family, p, n)
         case _:
@@ -420,23 +427,57 @@ def _ranked(family: str, value: Json, p: dict[str, float], n: int) -> StrategySp
     )
 
 
-def _stable_beta(p: dict[str, float], n: int) -> StrategySpec:
-    """g = sign(zscore(delta_k(stable_usd), z_window)): the sign of the USD-pegged stablecoin net issuance against
-    its own recent past; b = beta of the bar return to the members' equal-weight return over `beta_window` bars.
-    The direction is fixed before any result (ADR-084 decision 3, "net issuance up -> risk-on"): the signal ranks
-    g x b, so with g > 0 the highest betas are long and the lowest short, with g < 0 the reverse, and with g == 0
-    every member ties at the middle rank (no position; a null g gives no rank at all)."""
+@dataclass(frozen=True, slots=True)
+class MarketBeta:
+    """One family of the market-level frame (srcloop2, ADR-094 addendum 1): the market column it reads, how
+    (`delta`: its change over the grid's `delta` bars; `level`: its mean over the grid's `level` bars), and the
+    direction its source card fixes (+1: a rising series is risk-on, long the highest betas; -1: the reverse;
+    None: both signs are grid points of the param `direction`, each a trial)."""
+
+    column: str
+    transform: Literal["delta", "level"]
+    direction: Literal[1, -1] | None
+
+
+MARKET_BETA: dict[str, MarketBeta] = {
+    "stable_beta": MarketBeta("stable_usd", "delta", 1),  # ADR-084 decision 3: net issuance up -> risk-on
+    "fng_beta": MarketBeta("fng", "delta", None),
+    "dfund_beta": MarketBeta("deribit_funding_btc", "level", -1),
+    "onchain_beta": MarketBeta("cm_addr_btc", "delta", None),
+}
+
+
+def _market_beta(family: str, p: dict[str, float], n: int) -> StrategySpec:
+    """g = sign(zscore(x, z_window)), x =the market column's change over `delta` bars or its mean over
+    `level` bars: the sign of the series against its own recent past; b = beta of the bar return to the members'
+    equal-weight return over `beta_window` bars. The signal ranks g x b, so with g > 0 the highest betas are long
+    and the lowest short, with g < 0 the reverse, and with g == 0 every member ties at the middle rank (no
+    position; a null g gives no rank at all). That is direction +1 (`stable_beta`, source 5); direction -1 takes
+    the opposite sides of the same ranks."""
+    frame = MARKET_BETA[family]
     q = p["quantile"]
     ret1: Json = {"op": "ret", "args": [_close()], "window": 1}
-    issuance: Json = {"op": "delta", "args": [{"op": "stable_usd"}], "window": int(p["delta"])}
+    column: Json = {"op": frame.column}
+    if frame.transform == "delta":
+        series: Json = {"op": "delta", "args": [column], "window": int(p["delta"])}
+    else:
+        series = {"op": "sma", "args": [column], "window": int(p["level"])}
+    g: Json = {"op": "sign", "args": [{"op": "zscore", "args": [series], "window": int(p["z_window"])}]}
+    direction = frame.direction if frame.direction is not None else p["direction"]
+    if direction not in (1, -1):
+        raise ValueError(f"{family}: direction must be 1 or -1, got {direction!r}")
+    # direction -1 swaps the sides instead of negating g: the tree keeps its depth (S0 allows 8, and the space's
+    # smoothing already adds a level), and the middle-rank tie at g == 0 stays a tie
+    high: Json = {"op": "gt", "args": ["signal", q]}
+    low: Json = {"op": "lt", "args": ["signal", round(1 - q, 10)]}
     return _common(
-        "stable_beta",
+        family,
         {
-            "g": {"op": "sign", "args": [{"op": "zscore", "args": [issuance], "window": int(p["z_window"])}]},
+            "g": g,
             "b": {"op": "beta", "args": [ret1, {"op": "xs_mean", "args": [ret1]}], "window": int(p["beta_window"])},
         },
         {"op": "rank_xs", "args": [{"op": "mul", "args": ["g", "b"]}]},
-        {"long": {"op": "gt", "args": ["signal", q]}, "short": {"op": "lt", "args": ["signal", round(1 - q, 10)]}},
+        {"long": high, "short": low} if direction == 1 else {"long": low, "short": high},
         n,
     )
 
