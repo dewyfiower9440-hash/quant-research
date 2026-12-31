@@ -649,6 +649,19 @@ Stack: Python (uv)
   which is called only after all three cards are whole. `fng` and `onchain` plant source 5's frame: a pass is not
   independent evidence between cards and not evidence of a signal in real data. The lines above that say `SPECS`
   is all None and every non-trial call exits 3 describe the state before this
+- Source cards verdict (srcloop2b, 2026-12-31, ADR-094 addendum 3, `docs/measurements/2026-12-31-source-cards-verdict.md`):
+  all three cards are **testable source: yes**. z4 recovery / oracle of 129: `fng` 13 / 70 ((a) 0.1857), `dfund`
+  26 / 53 (0.4906), `onchain` 13 / 68 (0.1912); (b) and (c) met; null R0 false candidates 0 / 888 except `onchain`
+  1 / 888 in each null, no final pass anywhere. The three are openable sources in ADR-094's sense: not evidence of
+  a signal in real data, not independent evidence between cards (`fng` and `onchain` plant source 5's frame), and
+  `V6_SOURCES` is still None. Nothing is re-measured. The run took 821 minutes of wall clock as the csh unit
+  `qr-src-measure`, with one machine reboot in it (about 02:00 on 2026-12-31, cause unknown; restarted with the same
+  `SRC_START`, finished keys skipped; a `systemd-run` unit needs `--setenv=PATH=...` for `uv` and does not survive
+  a reboot: `docs/operations.md` §49). The recount from the raw rows matched. Next (the user's direction of
+  2026-12-31 in the session, not yet a plan or an ADR: all data work is finished before v6 is registered): the bulk
+  port, the universe membership rule (the user chose option (나) of ADR-087 addendum 4, a rule v3; its definition and
+  ADR are that plan's), the value audit of the new columns, the registry clean-up, the paper-side data and unattended
+  operation, each as its own approved plan, then `srcloop3`
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
