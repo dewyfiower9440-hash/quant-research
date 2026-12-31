@@ -21,6 +21,7 @@ TREE_CONDITION = (
     "/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; "
     "c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'"
 )
+ESCAPE = re.compile(r"%%|%h|\$\$")  # what systemd unescapes in these scripts, read from the left in one pass
 posix_only = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("git") is None or not Path("/usr/bin/git").exists(), reason="sh and git"
 )
@@ -93,7 +94,12 @@ def shell_of(condition: str, home: Path) -> str:
     assert condition.startswith(prefix) and condition.endswith("'")
     script = condition[len(prefix) : -1]
     assert "'" not in script
-    return script.replace("%h", str(home)).replace("%%", "%").replace("$$", "$")
+    # Review: a "%" or "$" that is NOT escaped would run here as the shell's own and be something else under
+    # systemd ("%m" is the machine id, "$c" an environment variable): nothing may be left once the escapes are out.
+    bare = ESCAPE.sub("", script)
+    assert "%" not in bare and "$" not in bare, f"unescaped % or $ in {script!r}"
+    plain = {"%h": str(home), "%%": "%", "$$": "$"}
+    return ESCAPE.sub(lambda m: plain[m.group(0)], script)
 
 
 def git(repo: Path, *args: str) -> None:
@@ -186,7 +192,7 @@ def test_a_timer_starts_its_job_and_catches_up_after_downtime(job: str) -> None:
 def test_the_schedules_do_not_share_a_minute() -> None:
     calendars = {job: value(UNITS / f"{job}.timer", "Timer", "OnCalendar") for job in JOBS}
     assert calendars == {
-        "qr-bulk-universe": "*-*-03..07 04:30:00",  # retried daily until this month's file exists
+        "qr-bulk-universe": "*-*-03..28 04:30:00",  # retried daily until this month's file exists
         "qr-bulk-download": "*-*-* 05:10:00",
         "qr-data-queue": "*-*-* *:42:00",
         "qr-external-fetch": "*-*-* 06:20:00",
@@ -238,14 +244,23 @@ def test_the_external_fetch_asks_only_keyless_sources_the_tool_knows() -> None:
         "defillama",
         "deribit-funding",
         "coinbase",
-        "bybit",
         "deribit-trades",
+        "bybit",  # last: the one that can meet the memory bound
     ]
     assert set(asked) <= known
     assert "coinalyze" not in asked  # needs a key file: never from this unit
     log = "append:%h/dev/qr-data/logs/external-fetch.log"
     unit = UNITS / "qr-external-fetch.service"
     assert value(unit, "Service", "StandardOutput") == log and value(unit, "Service", "StandardError") == log
+
+
+def test_the_external_fetch_is_bounded_and_is_the_first_to_go_when_memory_runs_out() -> None:
+    """Measured 2026-12-31: one Bybit day of trades took 4,463 MB of 7.7 GB, and the tool has no gate of its own.
+    The unit is bounded just above that and killed before any collector; the gated bulk tools carry no such line."""
+    unit = UNITS / "qr-external-fetch.service"
+    assert value(unit, "Service", "MemoryMax") == "5G"
+    assert value(unit, "Service", "MemorySwapMax") == "0"
+    assert value(unit, "Service", "OOMScoreAdjust") == "500"
 
 
 def test_the_data_queue_runs_for_two_hours_at_most_and_the_unit_waits_longer() -> None:

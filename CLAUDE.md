@@ -524,7 +524,7 @@ Stack: Python (uv)
   are listed in ADR-090 (panel length vs the validator's warm-up for EMA-like values is NOT measured; past members
   have no D0 bars; REST vs bulk klines unverified because the overlap is holdout). `LakeFeed.liquidity` and
   `select_by_liquidity` were unused (removed by tradepath2c). The catalog's universe is stale (2026-11): the bulk universe port comes before
-  the paper unit is started. Next: `tradepath2c` (the item below)
+  the paper unit is started (ported by bulkport, 2026-12-31, which writes a download list only: the catalog is still stale, its reload is the universe-rule plan's). Next: `tradepath2c` (the item below)
 - The paper process orders by the engines' rules (tradepath2c, 2026-12-29, ADR-091, runbook `docs/operations.md`
   §44; nothing installed or started, no real DB opened, no strategy has passed yet): `paper/rules.py` (pure:
   `on_schedule` = the engines' `rebalance_schedule` at the newest decision, `strategy_equity` = starting capital +
@@ -662,6 +662,16 @@ Stack: Python (uv)
   port, the universe membership rule (the user chose option (나) of ADR-087 addendum 4, a rule v3; its definition and
   ADR are that plan's), the value audit of the new columns, the registry clean-up, the paper-side data and unattended
   operation, each as its own approved plan, then `srcloop3`
+- Bulk and external downloads on Linux (bulkport, 2026-12-31, data plan 1 of 6, installed with four timers enabled since 2026-12-31 14:41 KST, runbook `docs/operations.md` §50,
+  record `docs/measurements/2026-12-31-bulkport.md`): csh user units `qr-bulk-universe` (3rd to 28th, skipped once
+  this UTC month's `bulk/universe-<date>.json` exists; a download list only, the catalog's universe is untouched),
+  `qr-bulk-download` (daily), `qr-data-queue` (hourly; both behind one flock and the resource gate),
+  `qr-external-fetch` (daily, keyless sources; no gate of its own: a Bybit day took 4,463 MB, so the unit has
+  `MemoryMax=5G`, no swap and is the first the kernel kills). They run from the project's `.venv`: a run is skipped
+  while `src`, `tools`, `pyproject.toml` or `uv.lock` have uncommitted changes, and fails when git cannot answer.
+  `bulk/s3.py` `listing` and `tools/bulk_universe.py` (`--root`) continue a truncated page by NextMarker / the
+  page's last key and raise `httpx.HTTPError` when a marker cannot advance. Stop the external fetch before a gate
+  or a measurement. Open: `fetch_bybit_day` reads a whole day at once (proposed for the registry plan)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -748,7 +758,7 @@ Stack: Python (uv)
 - Autonomous loop (v2.3, ADR-049): `search/campaign.py` (cells, causes, rounds), `search/campaign_runner.py` (driver,
   cross-window confirmation), `catalog/coverage.py`, `bulk/tiers.py` (data queue planning); tools `run_campaign.py`,
   `run_data_queue.py`, `run_validator.py`; user-run tasks `tools/register_campaign_task.ps1`,
-  `register_data_queue_task.ps1`, `register_validator_task.ps1` (`docs/operations.md` section 18). State outside the
+  `register_data_queue_task.ps1`, `register_validator_task.ps1` (`docs/operations.md` section 18; on Linux the data queue is the unit `qr-data-queue`: §50). State outside the
   repo: `qr-data/run/campaign-c1.json`, `data-queue.json`, `data-queue-state.json`, report `qr-data/run/campaign-c1.md`
 - PowerShell tests are outside the gate and CI: `Invoke-Pester -Path tests/powershell` (the scripts only with `-WhatIf`)
 - Execution plan (blocked since 2026-11-11, open steps 4 / 9 / 11 wait on user-run jobs): `docs/plans/2026-11-08-phase0-1-build.md`

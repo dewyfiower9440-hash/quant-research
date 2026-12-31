@@ -1,12 +1,12 @@
-# The 3rd to the 7th of every month, 04:30 local time (KST): the source publishes a month's files in the first
-# days of the next one. The service skips itself once this month's file exists, so the later days are the retries
-# of a run that was skipped (uncommitted code) or failed. Persistent: a run missed while the machine was off
-# starts at the next boot.
+# The 3rd to the 28th of every month, 04:30 local time (KST): the source publishes a month's files in the first
+# days of the next one. The service skips itself once this month's file exists, so the later days cost nothing and
+# are the retries of a run that was skipped (uncommitted code, which can last for days) or failed. Persistent: a
+# run missed while the machine was off starts at the next boot.
 [Unit]
 Description=quant-research bulk universe file schedule
 
 [Timer]
-OnCalendar=*-*-03..07 04:30:00
+OnCalendar=*-*-03..28 04:30:00
 Persistent=true
 Unit=qr-bulk-universe.service
 

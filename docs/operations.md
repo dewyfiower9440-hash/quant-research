@@ -942,8 +942,9 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
 ## 35. 리눅스 수집기 운영 (systemd 사용자 유닛) (2026-12-20, task `migrate-m2`)
 - 2026-12-20 19:04 KST부터 리눅스(`csh@192.168.200.145`)에서 다음이 돈다. 모두 csh의 systemd 사용자 유닛이다.
   - T0 수집기
-  - D0 작업 6종
+  - D0 작업 6종(지금은 10종: 아래 유닛 목록)
   - 주간 리뷰
+  - 벌크·외부 받기 유닛 넷(2026-12-31부터, §50)
 - Windows 예약 작업(`register_*.ps1`)은 되돌리기용으로 저장소에 남긴다. Windows PC는 꺼져 있다.
 - 유닛 원본은 `deploy/systemd/`에 있고, `~csh/.config/systemd/user/`에 설치된다. linger를 켜 두었다(`loginctl enable-linger csh`). 그래서 로그인하지 않아도 부팅 때 시작한다. Windows의 S4U에 해당한다.
   - `qr-collector-supervisor.service`:
@@ -955,6 +956,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - exit 4(잠금 보유)는 실패로 치지 않는다.
     - 실행 제한은 2시간이다.
   - `qr-weekly-review.service` + `.timer`: 월요일 09:00에 research.db를 백업한 뒤 리뷰를 쓴다(`run/weekly-review/`).
+  - `qr-bulk-universe` / `qr-bulk-download` / `qr-data-queue` / `qr-external-fetch`의 `.service` + `.timer`(2026-12-31, `bulkport`): 저장소의 `.venv`에서 돈다. 절차는 §50.
   - `qr-paper.service`(2026-12-28, `tradepath1`): 저장소에만 있다. 설치 스크립트를 돌리면 파일은 복사되지만 켜지지 않는다. 절차는 §41.
   - 모든 유닛은 `DATA_ROOT=%h/dev/qr-data`를 명시하고, 비밀은 담지 않는다. 키는 `d0/keys.py`가 `~/dev/secrets`에서 읽는다.
 - root(Claude Code 세션)에서는 csh의 매니저에 붙어서 조작한다.
@@ -991,7 +993,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     ```
   - 유닛 파일을 바꾸면 csh로 `tools/install_systemd_units.sh [--apply]`를 돌린다. `daemon-reload`까지 하고, 유닛을 켜거나 시작하지는 않는다. `--expect-paper`는 §41.
 - 되돌리기:
-  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer qr-d0-binance-mark-klines-1m.timer qr-d0-binance-funding-settled.timer`, 이어서 `$U stop 'qr-d0@*.service'`(돌고 있는 작업)
+  1. `$U disable --now qr-collector-supervisor.service qr-weekly-review.timer qr-d0-1m.timer qr-d0-1h.timer qr-d0-1d.timer qr-d0-upbit-sec.timer qr-d0-ext.timer qr-d0-binance-contract-ls.timer qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer qr-d0-binance-mark-klines-1m.timer qr-d0-binance-funding-settled.timer qr-bulk-universe.timer qr-bulk-download.timer qr-data-queue.timer qr-external-fetch.timer`, 이어서 `$U stop 'qr-d0@*.service' qr-bulk-download.service qr-data-queue.service qr-external-fetch.service`(돌고 있는 작업)
   2. `~csh/.config/systemd/user/qr-*`를 지우고 `daemon-reload`
   3. `loginctl disable-linger csh`
   - Windows 분기 코드는 그대로라서, Windows 작업을 다시 켜면 예전처럼 돈다.
@@ -1078,7 +1080,7 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 
 ## 42. 모의매매용 자료 수집: D0 1분봉과 호가 범위 (2026-12-28, task `tradepath2a`, ADR-089)
 - **무엇.** 모의매매가 백테스트와 같은 양(체결가 1분봉, 거래대금)으로 신호·순위·죽은 봉을 계산하도록 D0가 유니버스 v2 구성원의 Binance 선물 1분봉을 받고, T0가 그 구성원의 호가를 받는다. 모의매매가 이 자료를 읽는 것은 `tradepath2b`다(§43). 연구와 validator는 읽지 않는다(catalog에 등록하지 않는다).
-- **종목 파일.** `tools/export_universe_symbols.py --root /home/csh/dev/qr-data [--write]`(csh로; catalog.db를 읽기 전용으로, 유니버스 구성원 표만)가 `run/universe-symbols.json`을 쓴다. 구성원 = 규칙 v2의 열린 구간, 없으면 catalog가 덮는 마지막 달의 구성원. 출력의 `as_of_month`가 그 달이고 `stale: true`면 31일 넘게 묵은 것이다(그래도 쓴다: 고치는 것은 벌크 유니버스 작업이다). **유니버스를 다시 불러온 뒤에는 이 도구를 다시 돌린다.** 반드시 csh로 돌린다(root로 돌리면 `run/`의 파일이 root 소유가 된다). `--now <오프셋 있는 ISO 시각>`은 `stale` 판정의 기준 시각이고, catalog가 없거나 구성원이 없으면 exit 3이다. 파일이 손상되면 D0의 두 작업은 실행이 실패하고 T0는 경고(`collector.universe_file_malformed` / `_unreadable`)만 남기고 순위만으로 돈다. D0는 다음 실행부터, T0는 하루 한 번의 갱신(또는 재시작)에서 새 파일을 읽는다.
+- **종목 파일.** `tools/export_universe_symbols.py --root /home/csh/dev/qr-data [--write]`(csh로; catalog.db를 읽기 전용으로, 유니버스 구성원 표만)가 `run/universe-symbols.json`을 쓴다. 구성원 = 규칙 v2의 열린 구간, 없으면 catalog가 덮는 마지막 달의 구성원. 출력의 `as_of_month`가 그 달이고 `stale: true`면 31일 넘게 묵은 것이다(그래도 쓴다: 고치려면 카탈로그의 유니버스를 다시 불러와야 한다. `qr-bulk-universe`는 받기 목록만 쓴다: §50). **유니버스를 다시 불러온 뒤에는 이 도구를 다시 돌린다.** 반드시 csh로 돌린다(root로 돌리면 `run/`의 파일이 root 소유가 된다). `--now <오프셋 있는 ISO 시각>`은 `stale` 판정의 기준 시각이고, catalog가 없거나 구성원이 없으면 exit 3이다. 파일이 손상되면 D0의 두 작업은 실행이 실패하고 T0는 경고(`collector.universe_file_malformed` / `_unreadable`)만 남기고 순위만으로 돈다. D0는 다음 실행부터, T0는 하루 한 번의 갱신(또는 재시작)에서 새 파일을 읽는다.
 - **D0 작업 둘.** `binance-klines-1m`(매시 01:20, 01~04분에 분당 50까지; 종목마다 커서 뒤의 닫힌 봉)과 `binance-klines-backfill`(10분마다 06:40, 16:40, …; 종목의 첫 봉 앞 150일을 뒤로 채우고, 다 채우면 아무것도 묻지 않는다). 파일이 없으면 둘 다 아무것도 하지 않는다(`d0.klines_no_symbols`). 자료는 `d0/binance.klines_1m/`과 `d0/binance.klines_1m_backfill/`, 커서는 `d0/_state/klines-fwd-<종목>.json`과 `klines-back-<종목>.json`. 두 작업은 타이머로만 돈다(`--loop` 일정에 없다). `1h`·`1d`·`binance-contract-ls`가 도는 동안과 그 분의 D0 장부가 100에 닿은 뒤에는 묻지 않고, 재시도를 다 쓴 실패(5xx·전송 오류)가 3번 잇달으면 그 실행을 끝낸다(`d0.klines_giving_up`; 4xx는 그 종목만 건너뛴다). 분당 몫과 예산표는 `docs/d0.md`와 `docs/measurements/2026-12-28-tradepath2a-endpoints.md`.
 - **켜기(한 번).** §35의 D0 재빌드 순서(타이머 정지 → `$B d0 --apply` → `tools/install_systemd_units.sh --apply`) 뒤에 `$U enable --now qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`. 기존 6개는 `$U start`로 다시 시작한다.
 - **T0.** 유닛의 `BINANCE_TOP_N=100`: 호가는 실시간 상위 100 ∪ 종목 파일, 5분 metrics는 상위 50 그대로(`binance_metrics_top_n`; 두 패스가 겹치는 구간의 호출 수 때문이다). 종목 목록은 시작 때와 하루 한 번 다시 계산한다. 유닛 파일을 바꿨으므로 `tools/install_systemd_units.sh --apply` 뒤 `$U restart qr-collector-supervisor.service`(정지는 `run/STOP`을 거친다; 호가 공백 1~2분).
@@ -1127,7 +1129,7 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 ## 47. 자료 대장과 공개 자료 받기, 새 패널 열 (2026-12-30, task `srcloop1b`, ADR-094 초안)
 
 - **대장(읽기 전용, 파일 이름만 센다).** `runuser -u csh -- env HOME=/home/csh PATH=/home/csh/.local/bin:/usr/bin:/bin DATA_ROOT=/home/csh/dev/qr-data uv run python tools/source_inventory.py --root /home/csh/dev/qr-data --write` → `run/source-inventory/rows-<UTC>.jsonl`(이전 결과를 덮어쓰지 않는다). 데이터셋마다 달 수, 처음·끝, 종목, w1 / w2 / 사이 / 뒤의 달 수. **카탈로그에 등록돼 있다는 것은 파일이 있다는 뜻이 아니다**: 새 자료를 쓰는 계획은 대장부터 낸다.
-- **받기.** `tools/fetch_external.py --sources <이름들>`(csh로, `DATA_ROOT` 지정). 월 단위로 이어받는다(`run/external-fetched.json`). 418 / 429면 전체가 멈춘다: 다시 시작하지 않고 보고한다. 긴 받기는 csh 사용자 유닛으로(`/home/csh/dev/srcloop-fetch.sh`, 유닛 `qr-srcloop-fetch`, 로그 `run/srcloop-fetch/`; 저장소 밖). 상태: `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemctl --user is-active qr-srcloop-fetch`. 받는 동안 `bulk/external.py`는 고치지 않는다(소스마다 새 프로세스가 뜬다). 받는 일은 보류 구간의 달도 받지만, 연구 역할은 연구 창의 월만 연다.
+- **받기.** `tools/fetch_external.py --sources <이름들>`(csh로, `DATA_ROOT` 지정). 월 단위로 이어받는다(`run/external-fetched.json`). 418 / 429면 전체가 멈춘다: 다시 시작하지 않고 보고한다. 주기적인 받기는 2026-12-31부터 유닛 `qr-external-fetch`가 한다(§50): 손으로 받을 때는 그 유닛이 돌지 않는 것을 먼저 확인한다(도구에 잠금이 없고 같은 상태 파일을 쓴다; 겹쳤을 때의 동작은 미확인). 아래의 `qr-srcloop-fetch`는 srcloop1b 때의 일회성 유닛이고 재부팅 때 사라졌다. 그때의 긴 받기는 csh 사용자 유닛으로 했다(`/home/csh/dev/srcloop-fetch.sh`, 유닛 `qr-srcloop-fetch`, 로그 `run/srcloop-fetch/`; 저장소 밖). 상태: `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh systemctl --user is-active qr-srcloop-fetch`. 받는 동안 `bulk/external.py`는 고치지 않는다(소스마다 새 프로세스가 뜬다). 받는 일은 보류 구간의 달도 받지만, 연구 역할은 연구 창의 월만 연다.
 - **받은 것(2026-12-30).** 1차: `alternative.fng_1d`, `coinmetrics.asset_1d`, `deribit.dvol_1h`, `deribit.funding_1h`, `deribit.index_1h`(모두 두 창에 걸친다; DVOL은 2021-03부터). 2차(진행 중): `coinbase.candles_1m`, `bybit.trading_flow_1m`, `deribit.trades_flow_1h`. 기록 `docs/measurements/2026-12-30-source-fetch.md`.
 - **패널의 새 열.** 목록과 규칙은 `docs/measurements/2026-12-30-source-columns.md`. 시장 수준(`MARKET_DATASETS`): 결정 시각만으로 뒤로 as-of, 일 자료는 하루, 시간 자료는 두 시간보다 오래되면 null. 종목별(`SYMBOL_DATASETS`): 결정의 자기 봉으로 모은다(종가는 마지막 저장된 분, 흐름은 합), 봉에 분이 없거나 아직 알려지지 않았으면 null, 앞 봉을 끌어오지 않는다. 패널에 붙이려면 `load_panel(..., datasets=(...))`에 그 데이터셋을 넣는다. 전략에서는 열 이름이 곧 데이터 연산자다(`{"op": "fng"}`); 입력 규칙은 `missing_inputs(family, panel, also=("fng",))`로 같은 0.8에 본다.
 - **주의.** `backtest/panel.py`·`panel_store.py`·`data/access.py`·`data/lake.py`를 고치면 shard 키가 모두 바뀐다(`_source_hash`): 기존 shard는 필요할 때 다시 만들어진다(1d 576개 포함). 값을 수익과 견주어 보는 일은 등록된 측정·캠페인 밖에서는 하지 않는다. 새 열을 읽는 전략은 모의매매에서 `unsupported`다.
@@ -1155,10 +1157,12 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 
 ## 50. 벌크·외부 받기의 리눅스 유닛 (2026-12-31, task `bulkport`)
 
-- **유닛 넷**(`deploy/systemd/`, csh의 사용자 유닛, 모두 oneshot·`Nice=10`·타이머 `Persistent=true`): `qr-bulk-universe`(매달 3~7일 04:30, 이번 달(UTC) 파일이 이미 있으면 건너뛴다: 3일에 건너뛰거나 실패한 달을 다음 날이 메운다; `tools/bulk_universe.py`: `bulk/universe-<UTC 날짜>.json`만 쓴다. **받기 목록일 뿐 카탈로그의 유니버스는 건드리지 않는다**), `qr-bulk-download`(매일 05:10, `tools/bulk_download.py`를 가장 새 유니버스 파일로), `qr-data-queue`(매시 42분, `tools/run_data_queue.py --max-hours 2`), `qr-external-fetch`(매일 06:20, `tools/fetch_external.py --sources fng coinmetrics dvol defillama deribit-funding coinbase bybit deribit-trades`; Coinalyze는 키 파일이 필요해 넣지 않았다).
-- **저장소의 `.venv`에서 돈다**(주간 리뷰 유닛과 같다). 그래서 `ExecCondition`이 `git diff --quiet HEAD -- src tools pyproject.toml uv.lock`을 본다: **실행되는 코드**에 커밋하지 않은 변경이 있으면 그 회차는 **건너뛴다**(exit 1, 실패가 아니다; 문서만 고친 상태는 막지 않는다). 코드를 오래 고치는 동안에는 받기가 쉰다는 뜻이다. git 자체가 답하지 못하면(저장소 소유자가 바뀜, 저장소가 아님 등 0·1 이외의 종료) 255로 바꿔 유닛이 **실패**로 보이게 했다: 조용히 계속 쉬는 일을 막는다. 건너뛴 회차는 `systemctl --user status <유닛>`과 저널에서 본다(정확한 문구는 5단계의 가동에서 확인).
+- **유닛 넷**(`deploy/systemd/`, csh의 사용자 유닛, 모두 oneshot·`Nice=10`·타이머 `Persistent=true`): `qr-bulk-universe`(매달 3~28일 04:30, 이번 달(UTC) 파일이 이미 있으면 건너뛴다: 3일에 건너뛰거나 실패한 달을 다음 날이 메운다; `tools/bulk_universe.py`: `bulk/universe-<UTC 날짜>.json`만 쓴다. **받기 목록일 뿐 카탈로그의 유니버스는 건드리지 않는다**), `qr-bulk-download`(매일 05:10, `tools/bulk_download.py`를 가장 새 유니버스 파일로), `qr-data-queue`(매시 42분, `tools/run_data_queue.py --max-hours 2`), `qr-external-fetch`(매일 06:20, `tools/fetch_external.py --sources fng coinmetrics dvol defillama deribit-funding coinbase bybit deribit-trades`; Coinalyze는 키 파일이 필요해 넣지 않았다).
+- **저장소의 `.venv`에서 돈다**(주간 리뷰 유닛과 같다). 그래서 `ExecCondition`이 `git diff --quiet HEAD -- src tools pyproject.toml uv.lock`을 본다: **실행되는 코드**에 커밋하지 않은 변경이 있으면 그 회차는 **건너뛴다**(exit 1, 실패가 아니다; 문서만 고친 상태는 막지 않는다). 코드를 오래 고치는 동안에는 받기가 쉰다는 뜻이다. git 자체가 답하지 못하면(저장소 소유자가 바뀜, 저장소가 아님 등 0·1 이외의 종료) 255로 바꿔 유닛이 **실패**로 보이게 했다: 조용히 계속 쉬는 일을 막는다. 건너뛴 회차는 `systemctl --user status <유닛>`과 저널에서 본다: `Skipped due to 'exec-condition'`으로 끝나고 실패 표시는 없다(2026-12-31 확인).
 - **겹치지 않는다**: `qr-bulk-download`와 `qr-data-queue`는 `flock -n -E 0 <data root>/run/bulk-units.lock` 뒤에서 돈다. 잠금을 못 잡은 쪽은 exit 0으로 곧바로 끝나고 다음 회차에 다시 온다.
 - **종료 코드**: 벌크 도구의 3(자원 가드가 멈춤)과 2(이미 도는 중)는 결과로 친다(`SuccessExitStatus`). 1(오류)과 4(실패한 파일)는 실패로 남는다. 외부 받기는 원천 하나가 실패하거나 418 / 429를 받으면 exit 1이고 유닛이 실패로 보인다: `systemctl --user --failed`로 본 뒤 **원인을 보고 다시 시작한다**(418 / 429면 바로 다시 시작하지 않는다; 다음 날 회차가 빠진 달을 잇는다).
+- **상태**: 2026-12-31 14:41 KST에 설치했고 타이머 넷이 enable 돼 있다(기록 `docs/measurements/2026-12-31-bulkport.md` 2절). 시작 제한 시간은 유니버스 3시간, 벌크 받기 12시간, 자료 대기열 4시간, 외부 받기 20시간이다. 되돌리기는 §35의 되돌리기 1번에 같이 있다.
+- **메모리**: 벌크 도구 둘은 자원 가드를 거친다(프로세스 1,024 MB, 여유 RAM 1,536 MB). 외부 받기에는 가드가 없고 Bybit의 하루 체결 파일을 통째로 읽는다: 2026-12-31에 최대 상주 4,463 MB를 쟀다(RAM 7.7 GB). 그래서 그 유닛만 `OOMScoreAdjust=500`(메모리가 모자라면 수집기보다 먼저 죽는다)·`MemoryMax=5G`·`MemorySwapMax=0`이다. 한도에 걸리면 유닛이 **실패**로 보일 것이다(저널에 oom-kill; 실제로 걸려 본 적은 없다, 미확인). Bybit이 원천 목록의 **마지막**인 것도 그래서다(거기서 죽어도 앞의 원천은 받았다; 그날이 든 달은 다음 회차가 처음부터 다시 받는다): 한도를 올리지 말고 도구가 그 파일을 나눠 읽게 고치는 것이 먼저다. 외부 받기가 도는 동안에는 여유 RAM이 모자라 벌크 쪽이 exit 3으로 쉴 수 있다(다음 회차가 잇는다). 게이트나 측정을 돌릴 때는 외부 받기를 멈춘다(`systemctl --user stop qr-external-fetch.service`, 달·날 단위로 이어받는다; 멈춘 뒤의 실패 표시는 `reset-failed`).
 - **설치와 켜기**(csh로): `tools/install_systemd_units.sh --apply`(복사와 daemon-reload만, 아무것도 켜지 않는다) → `systemctl --user enable --now qr-bulk-universe.timer qr-bulk-download.timer qr-data-queue.timer qr-external-fetch.timer`. 한 번 손으로: `systemctl --user start --no-block qr-data-queue.service`. root에서는 앞에 `runuser -u csh -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/csh`를 붙인다.
 - **보는 곳**: `systemctl --user list-timers 'qr-*'`, 로그 `qr-data/logs/bulk-download.log`·`data-queue.log`·`external-fetch.log`, 상태 `run/bulk.progress.json`·`run/bulk-extras.progress.json`·`run/data-queue-state.json`·`run/external-fetched.json`.
 - **`tools/bulk_universe.py`**: `--root`(없으면 `DATA_ROOT`, 그것도 없으면 플랫폼 기본값) 아래에 쓴다. 예전에는 리눅스에서 저장소 안의 `C:/dev/qr-data/bulk`에 썼다. 새 유니버스 파일이 생기면 완료 표시(`bulk/complete-<파일 이름>.json`)가 새 이름을 기다리므로 다음 회차가 카탈로그에 없는 것(새 달)만 받는다.
