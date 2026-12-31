@@ -666,9 +666,10 @@ Stack: Python (uv)
   record `docs/measurements/2026-12-31-bulkport.md`): csh user units `qr-bulk-universe` (3rd to 28th, skipped once
   this UTC month's `bulk/universe-<date>.json` exists; a download list only, the catalog's universe is untouched),
   `qr-bulk-download` (daily), `qr-data-queue` (hourly; both behind one flock and the resource gate),
-  `qr-external-fetch` (daily, keyless sources; no gate of its own: a Bybit day took 4,463 MB, so the unit has
-  `MemoryMax=5G`, no swap and is the first the kernel kills; it does NOT fetch `defillama`: that source revises old
-  days and a daily fetch wrote new versions of research-window months, F-036, so never run `--sources defillama`
+  `qr-external-fetch` (daily; no gate of its own: a Bybit day took 4,463 MB, so the unit has
+  `MemoryMax=5G`, no swap and is the first the kernel kills; it fetches `coinbase`, `deribit-trades` and `bybit` only: `defillama`, `fng`,
+  `coinmetrics`, `dvol` and `deribit-funding` ask for their whole history on every run, and the DefiLlama source
+  revises old days, so the daily fetch wrote new versions of research-window months, F-036: never run those five
   until the version research reads is fixed). They run from the project's `.venv`: a run is skipped
   while `src`, `tools`, `pyproject.toml` or `uv.lock` have uncommitted changes, and fails when git cannot answer.
   `bulk/s3.py` `listing` and `tools/bulk_universe.py` (`--root`) continue a truncated page by NextMarker / the

@@ -455,4 +455,5 @@
 - 증상: 외부 받기 두 회차가 `defillama.stablecoins_1d`에 새 판 104개를 21개 달 폴더에 썼다. `ALL`(`stable_usd`)은 w1의 2개 달, w2의 12개 달 포함(파일 이름·시각만 셈).
 - 원인: 원천이 과거 값을 고쳐 내고, `write_monthly`는 내용이 달라진 달마다 새 판을 쓰며, 읽기는 가장 새 판을 쓴다. 한 번만 받을 때는 문제가 없던 설계를 매일 돌렸다(계획의 조사에서 놓쳤다: 원천 목록을 정할 때 "과거 달을 다시 쓰는가"를 확인하지 않았다).
 - 조치: 유닛에서 `defillama`를 뺐다(테스트 고정). 새 판은 지우지 않았다. 기록 `docs/measurements/2026-12-31-bulkport.md` 3절.
-- 남은 것: 연구가 읽을 판의 고정, 닫힌 달을 다시 쓰지 않는 규칙, 다른 일별 원천의 같은 위험(계획 ③ / ④). 값의 차이는 미확인.
+- 남은 것: 연구가 읽을 판의 고정, 닫힌 달을 다시 쓰지 않는 규칙(계획 ③ / ④). 값의 차이는 미확인.
+- 보강(같은 날, 리뷰 지적): `fng`·`coinmetrics`·`dvol`·`deribit-funding`(funding / index)도 매 회차 `--start`부터 전체 이력을 받아 `month_done` 확인 없이 `write_monthly`로 간다(`tools/fetch_external.py:121-161`). 그날은 2026-12 폴더만 건드렸지만 같은 경로라 유닛에서 같이 뺐다. 남은 셋(`coinbase`·`deribit-trades`·`bybit`)의 보호는 `run/external-fetched.json` 하나다(없거나 깨지면 전부 다시 받는다, `bulk/external.py:318-326`).

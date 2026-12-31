@@ -238,18 +238,15 @@ def test_the_external_fetch_asks_only_keyless_sources_the_tool_knows() -> None:
     known = {*tool["SOURCES"], *tool["EXPANSION_SOURCES"]}
     asked = start("qr-external-fetch").split("--sources ", 1)[1].split()
     assert asked == [
-        "fng",
-        "coinmetrics",
-        "dvol",
-        "deribit-funding",
         "coinbase",
         "deribit-trades",
         "bybit",  # last: the one that can meet the memory bound
     ]
     assert set(asked) <= known
     assert "coinalyze" not in asked  # needs a key file: never from this unit
-    # Its source revises old days, so a daily fetch wrote new versions of research-window months (2026-12-31).
-    assert "defillama" not in asked
+    # These fetch their whole history on every run and write_monthly keeps no closed month fixed: defillama wrote
+    # new versions of research-window months on 2026-12-31 (F-036), the other four take the same path.
+    assert not {"defillama", "fng", "coinmetrics", "dvol", "deribit-funding"} & set(asked)
     log = "append:%h/dev/qr-data/logs/external-fetch.log"
     unit = UNITS / "qr-external-fetch.service"
     assert value(unit, "Service", "StandardOutput") == log and value(unit, "Service", "StandardError") == log
