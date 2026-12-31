@@ -667,7 +667,9 @@ Stack: Python (uv)
   this UTC month's `bulk/universe-<date>.json` exists; a download list only, the catalog's universe is untouched),
   `qr-bulk-download` (daily), `qr-data-queue` (hourly; both behind one flock and the resource gate),
   `qr-external-fetch` (daily, keyless sources; no gate of its own: a Bybit day took 4,463 MB, so the unit has
-  `MemoryMax=5G`, no swap and is the first the kernel kills). They run from the project's `.venv`: a run is skipped
+  `MemoryMax=5G`, no swap and is the first the kernel kills; it does NOT fetch `defillama`: that source revises old
+  days and a daily fetch wrote new versions of research-window months, F-036, so never run `--sources defillama`
+  until the version research reads is fixed). They run from the project's `.venv`: a run is skipped
   while `src`, `tools`, `pyproject.toml` or `uv.lock` have uncommitted changes, and fails when git cannot answer.
   `bulk/s3.py` `listing` and `tools/bulk_universe.py` (`--root`) continue a truncated page by NextMarker / the
   page's last key and raise `httpx.HTTPError` when a marker cannot advance. Stop the external fetch before a gate

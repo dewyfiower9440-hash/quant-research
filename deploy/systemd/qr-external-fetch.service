@@ -8,6 +8,9 @@
 # (OOMScoreAdjust, never a collector), and it cannot grow past MemoryMax (a first bound just above the measured
 # peak; no swap, so a day that needs more ends the run as a visible failure instead of slowing the machine).
 # bybit is the LAST source for that reason: a run killed there has already fetched the others.
+# defillama is NOT fetched here: its source revises old days, and two runs on 2026-12-31 wrote new versions of
+# months inside the research windows (the reader takes the newest version). It comes back only with a rule that
+# keeps research-window months fixed (docs/operations.md section 50).
 [Unit]
 Description=quant-research external public sources
 
@@ -21,7 +24,7 @@ OOMScoreAdjust=500
 MemoryMax=5G
 MemorySwapMax=0
 ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
-ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources fng coinmetrics dvol defillama deribit-funding coinbase deribit-trades bybit
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources fng coinmetrics dvol deribit-funding coinbase deribit-trades bybit
 StandardOutput=append:%h/dev/qr-data/logs/external-fetch.log
 StandardError=append:%h/dev/qr-data/logs/external-fetch.log
 TimeoutStartSec=20h

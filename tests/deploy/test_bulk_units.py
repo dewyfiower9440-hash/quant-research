@@ -241,7 +241,6 @@ def test_the_external_fetch_asks_only_keyless_sources_the_tool_knows() -> None:
         "fng",
         "coinmetrics",
         "dvol",
-        "defillama",
         "deribit-funding",
         "coinbase",
         "deribit-trades",
@@ -249,6 +248,8 @@ def test_the_external_fetch_asks_only_keyless_sources_the_tool_knows() -> None:
     ]
     assert set(asked) <= known
     assert "coinalyze" not in asked  # needs a key file: never from this unit
+    # Its source revises old days, so a daily fetch wrote new versions of research-window months (2026-12-31).
+    assert "defillama" not in asked
     log = "append:%h/dev/qr-data/logs/external-fetch.log"
     unit = UNITS / "qr-external-fetch.service"
     assert value(unit, "Service", "StandardOutput") == log and value(unit, "Service", "StandardError") == log
