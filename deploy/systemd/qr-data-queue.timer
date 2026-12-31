@@ -1,0 +1,12 @@
+# Hourly at hh:42 local time. A run that is still going is not started again (oneshot), and a queue with nothing
+# left to do ends at once.
+[Unit]
+Description=quant-research data queue schedule
+
+[Timer]
+OnCalendar=*-*-* *:42:00
+Persistent=true
+Unit=qr-data-queue.service
+
+[Install]
+WantedBy=timers.target

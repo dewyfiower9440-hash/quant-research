@@ -1,0 +1,12 @@
+# Daily at 05:10 local time (KST). Most days the completion marker ends the run at once; after a new universe
+# file the run downloads what the catalog does not hold yet.
+[Unit]
+Description=quant-research bulk download schedule
+
+[Timer]
+OnCalendar=*-*-* 05:10:00
+Persistent=true
+Unit=qr-bulk-download.service
+
+[Install]
+WantedBy=timers.target

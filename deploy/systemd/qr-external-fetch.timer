@@ -1,0 +1,11 @@
+# Daily at 06:20 local time (KST).
+[Unit]
+Description=quant-research external public sources schedule
+
+[Timer]
+OnCalendar=*-*-* 06:20:00
+Persistent=true
+Unit=qr-external-fetch.service
+
+[Install]
+WantedBy=timers.target

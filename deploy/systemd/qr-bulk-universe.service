@@ -1,0 +1,22 @@
+# The monthly bulk universe file (plan bulkport, 2026-12-31): tools/bulk_universe.py writes
+# <data root>/bulk/universe-<UTC date>.json, the DOWNLOAD list of the bulk jobs (the catalog's universe rule and
+# its members are loaded by other tools and are not touched). Runs from the project's .venv like the weekly review.
+# First ExecCondition: the run is SKIPPED (exit 1, not a failure) while the code a job runs (src, tools,
+# pyproject.toml, uv.lock) has uncommitted changes, so a half-edited tool is never what a timer starts; edited
+# documents do not hold a job back. Any other git exit (128 "dubious ownership", no repository, a broken index)
+# becomes 255, which systemd marks as FAILED: a repository the user cannot read must not look like a quiet skip.
+# Second ExecCondition: skipped when a universe file of this UTC month exists ("%%" is systemd's escape for "%"),
+# so the timer can try on several days and a month missed on the 3rd is made up on the 4th.
+[Unit]
+Description=quant-research bulk universe file
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
+ExecCondition=/bin/sh -c '! ls %h/dev/qr-data/bulk/universe-$$(date -u +%%Y%%m)*.json >/dev/null 2>&1'
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/bulk_universe.py
+TimeoutStartSec=3h

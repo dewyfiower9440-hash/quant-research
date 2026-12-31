@@ -1,0 +1,18 @@
+# The public external sources (tools/fetch_external.py, months resumed by <data root>/run/external-fetched.json):
+# the keyless ones only. Coinalyze needs a key file and is not fetched by this unit.
+# Exit 1 = a source failed or answered 418 / 429 (everything stopped): a failure, shown by `systemctl --user
+# --failed`; the next daily run resumes the months that are missing. ExecCondition as in qr-bulk-universe.service.
+[Unit]
+Description=quant-research external public sources
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources fng coinmetrics dvol defillama deribit-funding coinbase bybit deribit-trades
+StandardOutput=append:%h/dev/qr-data/logs/external-fetch.log
+StandardError=append:%h/dev/qr-data/logs/external-fetch.log
+TimeoutStartSec=20h

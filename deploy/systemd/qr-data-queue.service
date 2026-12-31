@@ -1,0 +1,16 @@
+# The data queue (tools/register_data_queue_task.ps1 on Windows): tools/run_data_queue.py takes the next action
+# of <data root>/run/data-queue.json for at most two hours, with the newest universe file (its own default).
+# flock and ExecCondition as in qr-bulk-download.service. Exit 2 (its own lock is held) is an outcome.
+[Unit]
+Description=quant-research data queue
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
+ExecStart=/usr/bin/flock -n -E 0 %h/dev/qr-data/run/bulk-units.lock %h/dev/auto/code/.venv/bin/python tools/run_data_queue.py --max-hours 2 --log-file %h/dev/qr-data/logs/data-queue.log
+SuccessExitStatus=2
+TimeoutStartSec=4h

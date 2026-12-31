@@ -1,0 +1,20 @@
+# The base bulk download (tools/register_bulk_task.ps1 on Windows): tools/bulk_download.py with the NEWEST
+# <data root>/bulk/universe-*.json (the shell picks it; "$$" is systemd's escape for "$"). Resumes from the
+# catalog; a full run without failures writes its completion marker and later runs exit 0 at once.
+# flock: this job and the data queue share the resource gate, so only one of them runs at a time; the run that
+# finds the lock taken ends at once with exit 0 (-E 0) and its timer tries again at the next slot.
+# Exit 3 (the resource gate paused it) and 2 (its own lock is held) are outcomes, not failures; 1 (error) and
+# 4 (files failed) stay failures. ExecCondition as in qr-bulk-universe.service.
+[Unit]
+Description=quant-research bulk download (base kinds)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/auto/code
+Environment=DATA_ROOT=%h/dev/qr-data
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
+ExecStart=/bin/sh -c 'exec /usr/bin/flock -n -E 0 %h/dev/qr-data/run/bulk-units.lock %h/dev/auto/code/.venv/bin/python tools/bulk_download.py --universe "$$(ls -1 %h/dev/qr-data/bulk/universe-*.json | tail -n 1)" --log-file %h/dev/qr-data/logs/bulk-download.log'
+SuccessExitStatus=2 3
+TimeoutStartSec=12h
