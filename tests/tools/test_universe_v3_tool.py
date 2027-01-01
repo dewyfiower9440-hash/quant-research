@@ -152,6 +152,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     v3_raw = exclusions_json_v3(load_exclusions(v2_raw, sha256=EXCLUSIONS_SHA256), snapshot="test")
     (repo / EXCLUSIONS_FILE_V3).write_bytes(v3_raw)
     monkeypatch.setitem(MAIN.__globals__, "REPO", repo)
+    monkeypatch.setitem(MAIN.__globals__, "EXCLUSIONS_SHA256_V3", None)  # the temp list is not the pinned one
     return root
 
 

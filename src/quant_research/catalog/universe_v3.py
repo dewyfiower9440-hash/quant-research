@@ -30,7 +30,8 @@ Span = tuple[int, int | None]
 PIT_RULE_V3 = "binance.um.pit_top100.v3"
 DAY_NS = 86_400 * 10**9
 EXCLUSIONS_FILE_V3 = "docs/universe/pit_top100-v3-exclusions.json"
-EXCLUSIONS_SHA256_V3: str | None = None  # pinned when the list is frozen (plan univ3, step 6)
+# frozen 2027-01-01 from the exchangeInfo snapshot of 2026-12-31: the v2 list (263) plus 18 later listings
+EXCLUSIONS_SHA256_V3: str | None = "9adea4c27f739a4fc5bde3b6b1f9439cf5ac271aaf852840ff077b2acac81b27"
 V2_FROZEN_EDGE = "2026-11"  # the last month the catalog's v2 rows know (loaded from the report of 2026-11-09)
 
 

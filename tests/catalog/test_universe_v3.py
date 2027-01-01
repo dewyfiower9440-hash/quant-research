@@ -232,3 +232,21 @@ def test_a_cut_member_does_not_come_back_on_a_day_without_a_bar() -> None:
         dead_cut(spans, zero_days=frozenset(), missing_days=frozenset({d("2024-12-31")}), as_of_day=d("2025-03-31"))
         == spans
     )
+
+
+def test_the_frozen_v3_list_is_the_pinned_file_and_the_v2_list_plus_later_listings() -> None:
+    """The file in the repository is the one pinned in code; every v2 entry is in it unchanged, and what it adds
+    are non-crypto products listed after the v2 list was frozen."""
+    from pathlib import Path
+
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+    from quant_research.catalog.universe_v3 import EXCLUSIONS_FILE_V3, EXCLUSIONS_SHA256_V3
+
+    repo = Path(__file__).resolve().parents[2]
+    assert EXCLUSIONS_SHA256_V3 is not None
+    v2 = load_exclusions((repo / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
+    v3 = load_exclusions((repo / EXCLUSIONS_FILE_V3).read_bytes(), sha256=EXCLUSIONS_SHA256_V3)
+    assert exclusions_problem(v2, v3) is None
+    added = [e for e in v3 if e.symbol not in {x.symbol for x in v2}]
+    assert len(v2) == 263 and len(added) == 18
+    assert all(e.cls == "tradfi" and e.from_ns >= ns("2026-12-01") for e in added)
