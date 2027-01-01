@@ -327,6 +327,10 @@ def test_a_bybit_header_or_width_the_parser_does_not_know_is_refused() -> None:
         parse_bybit_chunk((BYBIT_HEADER.rstrip("\n") + ",RPI,extra\n" + row).encode())
     with pytest.raises(ValueError, match="columns"):
         parse_bybit_chunk((row.rstrip("\n") + ",0,0\n").encode())
+    with pytest.raises(pl.exceptions.ComputeError):  # wider rows after narrower ones are never cut to fit
+        parse_bybit_chunk((row + row.rstrip("\n") + ",0\n").encode())
+    crlf = BYBIT_HEADER.rstrip("\n") + ",RPI\r\n" + row.rstrip("\n") + ",0\r\n"
+    assert parse_bybit_chunk(crlf.encode()).height == 1
 
 
 def test_bybit_rows_with_an_unknown_side_or_wrong_width_are_refused() -> None:
