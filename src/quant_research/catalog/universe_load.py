@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 
 from quant_research.catalog.store import Catalog, CatalogError, Instrument, MarketType
 from quant_research.catalog.universe_v2 import Exclusion, v2_spans
+from quant_research.catalog.universe_v3 import PIT_RULE_V3
 
 PERPETUAL_DELIVERY_MS = 4_000_000_000_000  # perpetuals carry a far-future deliveryDate (year 2100)
 _PREFIX = re.compile(r"^(1000000|100000|10000|1000|1M)([A-Z].*)$")
@@ -29,7 +30,8 @@ _MULTIPLIER = {"1000000": 1e6, "100000": 1e5, "10000": 1e4, "1000": 1e3, "1M": 1
 PIT_RULE_V1 = "binance.um.pit_top100.v1"
 PIT_RULE_V2 = "binance.um.pit_top100.v2"  # v1 without the non-crypto products (`catalog.universe_v2`, c3reg)
 PIT_RULE = PIT_RULE_V1  # c1 / c2 and every tool that does not choose a rule stay on v1
-UNIVERSE_RULES = {"v1": PIT_RULE_V1, "v2": PIT_RULE_V2}  # `CampaignConfig.universe` -> rule version
+# `CampaignConfig.universe` -> rule version; v3 = v2 without the contracts that stopped trading (univ3, ADR-095)
+UNIVERSE_RULES = {"v1": PIT_RULE_V1, "v2": PIT_RULE_V2, "v3": PIT_RULE_V3}
 COLLECTOR_BINANCE_RULE = "binance.um.collector_top.v1"
 COLLECTOR_UPBIT_RULE = "upbit.collector_krw.v1"
 
@@ -177,3 +179,77 @@ def load_universe_v2(catalog: Catalog, exclusions: Sequence[Exclusion]) -> int:
         for iid, a, b in want:
             catalog.add_membership(iid, PIT_RULE_V2, from_ns=a, to_ns=b)
     return len(want)
+
+
+# ----------------------------------------------------------------------------- rule v3 (univ3, ADR-095)
+
+
+@dataclass(frozen=True, slots=True)
+class V3Load:
+    inserted: int
+    deleted: int
+    instruments: int
+
+
+def rule_spans(catalog: Catalog, rule: str) -> dict[str, list[tuple[int, int | None]]]:
+    """A rule's rows as {symbol: spans}; a symbol held under two instruments is refused (its spans would merge)."""
+    ids: dict[str, int] = {}
+    out: dict[str, list[tuple[int, int | None]]] = {}
+    for iid, symbol, start, end in rule_rows(catalog, rule):
+        if ids.setdefault(symbol, iid) != iid:
+            raise CatalogError(f"{rule} holds {symbol} under two instruments ({ids[symbol]}, {iid})")
+        out.setdefault(symbol, []).append((start, end))
+    return out
+
+
+def load_universe_v3(
+    catalog: Catalog, spans: Mapping[str, Sequence[tuple[int, int | None]]], *, loaded_until_ns: int | None
+) -> V3Load:
+    """Bring the catalog's v3 rows to `spans` (v1, v2 and every other rule are never touched). The past cannot
+    change: with rows already loaded up to `loaded_until_ns` (the time the last load knew everything before), a
+    span that ended by then must be there unchanged, no span may appear or disappear before it, and a span still
+    running then may only get another end after it. Otherwise `CatalogError`, and nothing is written. Only the tail
+    is replaced, in one transaction; a symbol without an instrument row gets one (onboard unknown)."""
+    want = {(symbol, start, end) for symbol, rows in spans.items() for start, end in rows}
+    if not want:
+        raise CatalogError(f"nothing to load for {PIT_RULE_V3}")
+    have = {(symbol, start, end) for _, symbol, start, end in rule_rows(catalog, PIT_RULE_V3)}
+    if have and loaded_until_ns is None:
+        raise CatalogError(f"{PIT_RULE_V3} holds {len(have)} rows but there is no record of the load that wrote them")
+    if not have and loaded_until_ns is not None:
+        raise CatalogError(f"a load up to {loaded_until_ns} is recorded but the catalog has no v3 rows")
+    if loaded_until_ns is not None:
+        until = loaded_until_ns
+
+        def before(rows: set[tuple[str, int, int | None]]) -> set[tuple[str, int, int]]:
+            """Who was a member when, up to `until`: a row that ends exactly there and one still open are the same."""
+            return {(s, a, until if b is None or b > until else b) for s, a, b in rows if a < until}
+
+        changed = sorted(before(have) ^ before(want))
+        if changed:
+            symbol, start, end = changed[0]
+            raise CatalogError(
+                f"{PIT_RULE_V3}: the membership of {symbol} before the last load ({until}) differs now, at the span "
+                f"({start}, {end}) ({len(changed)} such rows): the past of a rule cannot change"
+            )
+    ids: dict[str, int] = {}
+    for iid, symbol in catalog.conn.execute(
+        "select instrument_id, venue_symbol from instrument where venue = 'binance' and market_type = 'usdm_perp'"
+    ):
+        if ids.setdefault(str(symbol), int(iid)) != int(iid):
+            raise CatalogError(f"the catalog holds {symbol} under two instruments ({ids[str(symbol)]}, {iid})")
+    added = 0
+    with catalog.transaction():
+        for symbol, start, _ in sorted(have - want, key=lambda row: (row[0], row[1])):
+            catalog.conn.execute(
+                "delete from universe_membership where instrument_id = ? and rule_version = ? and from_ns = ?",
+                (ids[symbol], PIT_RULE_V3, start),
+            )
+        for symbol, start, end in sorted(want - have, key=lambda row: (row[0], row[1])):
+            if symbol not in ids:
+                ids[symbol] = catalog.add_instrument(
+                    Instrument("binance", symbol, symbol.removesuffix("USDT"), "USDT", "usdm_perp")
+                )
+                added += 1
+            catalog.add_membership(ids[symbol], PIT_RULE_V3, from_ns=start, to_ns=end)
+    return V3Load(len(want - have), len(have - want), added)

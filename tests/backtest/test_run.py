@@ -237,7 +237,7 @@ def test_the_evaluation_rules_name_a_universe_other_than_v1(panel: Panel, env: t
     _, key = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V2), catalog, RunConfig(engine="event"))
     assert evaluation_rules("v2") == f"funding_rule={FUNDING_RULE},tradable_rule=2,universe={key['universe']}"
     with pytest.raises(ValueError, match="universe"):
-        evaluation_rules("v3")
+        evaluation_rules("v9")
 
 
 def test_v1_and_v2_panels_of_the_same_setting_get_different_keys(
