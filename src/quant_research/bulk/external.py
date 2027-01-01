@@ -18,7 +18,8 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+import zlib
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -245,6 +246,7 @@ COINBASE_PAGE = 300  # candles per request (documented maximum)
 DERIBIT_TRADES_DATASET = "deribit.trades_flow_1h"
 DERIBIT_TRADES_URL = "https://history.deribit.com/api/v2/public/get_last_trades_by_currency_and_time"
 DERIBIT_TRADE_PAGE = 1_000
+DERIBIT_FLUSH_PAGES = 200  # trades held before they are reduced to hours (200,000 at most, plus one millisecond)
 DERIBIT_FUNDING_DATASET = "deribit.funding_1h"
 DERIBIT_INDEX_DATASET = "deribit.index_1h"
 DERIBIT_FUNDING_URL = "https://www.deribit.com/api/v2/public/get_funding_rate_history"
@@ -253,6 +255,7 @@ DERIBIT_RV_DATASET = "deribit.realized_vol_1h"
 DERIBIT_RV_URL = "https://www.deribit.com/api/v2/public/get_historical_volatility"
 BYBIT_FLOW_DATASET = "bybit.trading_flow_1m"
 BYBIT_TRADING_URL = "https://public.bybit.com/trading/{symbol}/{symbol}{day}.csv.gz"
+BYBIT_STREAM_BYTES = 1 << 20  # a day's file is read from the network this much at a time
 DEFILLAMA_DATASET = "defillama.stablecoins_1d"
 DEFILLAMA_CHART_URL = "https://stablecoins.llama.fi/stablecoincharts/{scope}"
 DEFILLAMA_LIST_URL = "https://stablecoins.llama.fi/stablecoins"
@@ -500,6 +503,59 @@ def fetch_deribit_trades(
     raise ExternalSourceError(f"deribit trades paging exceeded {MAX_PAGES * 100} pages")
 
 
+def fetch_deribit_hours(
+    client: httpx.Client,
+    currency: str,
+    kind: DeribitKind,
+    *,
+    start_ms: int,
+    end_ms: int,
+    pace_s: float = 0.2,
+    sleep: Sleep = time.sleep,
+    flush_pages: int = DERIBIT_FLUSH_PAGES,
+) -> pl.DataFrame:
+    """`aggregate_deribit_hours` of every trade in [start_ms, end_ms), without holding the window's trades: the
+    paging is `fetch_deribit_trades`' own, and every `flush_pages` pages the trades BEFORE the cursor's millisecond
+    are de-duplicated, reduced to hours and dropped (a later page starts at the cursor, so only trades of that
+    millisecond or later can come again: those stay). The partial hours are summed at the end; every column is a
+    sum or a count. (A busy month held whole took 2.96 GB, bulkport 2027-01-01.)"""
+    lo_ns, hi_ns = start_ms * 10**6, end_ms * 10**6
+
+    def reduce(trades: pl.DataFrame) -> pl.DataFrame:
+        kept = trades.unique("trade_id", keep="first").filter((pl.col("ts_ns") >= lo_ns) & (pl.col("ts_ns") < hi_ns))
+        return aggregate_deribit_hours(kept, currency=currency, kind=kind)
+
+    hours: list[pl.DataFrame] = []
+    held: list[pl.DataFrame] = []
+    cursor = start_ms
+    for n in range(1, MAX_PAGES * 100 + 1):
+        params: dict[str, str | int] = {
+            "currency": currency.upper(),
+            "kind": kind,
+            "start_timestamp": cursor,
+            "end_timestamp": end_ms - 1,
+            "count": DERIBIT_TRADE_PAGE,
+            "sorting": "asc",
+        }
+        page, has_more = parse_deribit_trades(_get(client, DERIBIT_TRADES_URL, params))
+        held.append(page)
+        sleep(pace_s)
+        if not has_more or page.is_empty():
+            hours.append(reduce(pl.concat(held)))
+            summed = pl.concat(hours).group_by("event_ns").agg(pl.exclude("event_ns").sum())
+            return summed.sort("event_ns")
+        last = int(cast(int, page["ts_ns"].max())) // 10**6
+        if last <= cursor and page.height >= DERIBIT_TRADE_PAGE:
+            raise ExternalSourceError(f"deribit {currency} {kind}: a full page at {cursor} ms cannot be paged past")
+        cursor = max(last, cursor + 1) if last <= cursor else last
+        if n % flush_pages == 0:
+            buffered = pl.concat(held)
+            settled = pl.col("ts_ns") < cursor * 10**6
+            hours.append(reduce(buffered.filter(settled)))
+            held = [buffered.filter(~settled)]
+    raise ExternalSourceError(f"deribit trades paging exceeded {MAX_PAGES * 100} pages")
+
+
 # Deribit funding history (hourly; it also carries the hourly index price) and realized volatility
 
 
@@ -637,20 +693,28 @@ def fetch_bybit_listing(client: httpx.Client, symbol: str) -> list[str]:
 def fetch_bybit_day(client: httpx.Client, symbol: str, day: str) -> tuple[pl.DataFrame, str] | None:
     """(minutes, sha256 of the file) of one day, or None when the day has no file (404). The files carry no
     checksum: the sha256 of what was read is returned for the record."""
-    from quant_research.bulk.flow import bybit_flow_from_gzip
+    from quant_research.bulk.flow import bybit_flow_from_stream
 
-    response = client.get(bybit_day_url(symbol, day))
-    if response.status_code in (418, 429):
-        raise RateLimitedError(f"Bybit answered HTTP {response.status_code} for {symbol} {day}; stopped")
-    if response.status_code == 404:
-        return None
-    response.raise_for_status()
-    blob = response.content
-    try:
-        minutes = bybit_flow_from_gzip(blob)
-    except (OSError, ValueError, pl.exceptions.PolarsError) as e:
-        raise ExternalSourceError(f"Bybit {symbol} {day}: unreadable trade file ({type(e).__name__}: {e})") from e
-    return minutes, hashlib.sha256(blob).hexdigest()
+    digest = hashlib.sha256()
+
+    def pieces(response: httpx.Response) -> Iterator[bytes]:
+        for piece in response.iter_bytes(BYBIT_STREAM_BYTES):
+            digest.update(piece)
+            yield piece
+
+    # Streamed: the file is never held whole. Held whole (`response.content`), each day's file stayed in memory
+    # until a full garbage collection, one file per day fetched (F-037: the unit met its 5 GB bound).
+    with client.stream("GET", bybit_day_url(symbol, day)) as response:
+        if response.status_code in (418, 429):
+            raise RateLimitedError(f"Bybit answered HTTP {response.status_code} for {symbol} {day}; stopped")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        try:
+            minutes = bybit_flow_from_stream(pieces(response))
+        except (OSError, ValueError, zlib.error, pl.exceptions.PolarsError) as e:
+            raise ExternalSourceError(f"Bybit {symbol} {day}: unreadable trade file ({type(e).__name__}: {e})") from e
+    return minutes, digest.hexdigest()
 
 
 # DefiLlama stablecoins (daily)

@@ -147,8 +147,7 @@ def main() -> int:
                     symbol = f"{asset.upper()}-{kind.upper()}"
 
                     def fetch(lo: int, hi: int, cur: str = asset, k: ex.DeribitKind = kind) -> pl.DataFrame:
-                        trades = ex.fetch_deribit_trades(client, cur, k, start_ms=lo, end_ms=hi)
-                        return ex.aggregate_deribit_hours(trades, currency=cur, kind=k)
+                        return ex.fetch_deribit_hours(client, cur, k, start_ms=lo, end_ms=hi)
 
                     r, w = by_month(ex.DERIBIT_TRADES_DATASET, symbol, ex.DERIBIT_TRADES_URL, fetch)
                     rows, written = rows + r, written + w

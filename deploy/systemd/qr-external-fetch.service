@@ -2,12 +2,13 @@
 # the keyless ones only. Coinalyze needs a key file and is not fetched by this unit.
 # Exit 1 = a source failed or answered 418 / 429 (everything stopped): a failure, shown by `systemctl --user
 # --failed`; the next daily run resumes the months that are missing. ExecCondition as in qr-bulk-universe.service.
-# Memory: the tool has no resource gate of its own and reads a whole Bybit day of trades at once. Measured on
-# 2026-12-31 (BTCUSDT days of 2024): peak resident memory 4,463 MB on this 7.7 GB machine, which took the free
-# memory under the bulk gate's floor. So the unit is the one the kernel kills first when memory runs out
-# (OOMScoreAdjust, never a collector), and it cannot grow past MemoryMax (a first bound just above the measured
-# peak; no swap, so a day that needs more ends the run as a visible failure instead of slowing the machine).
-# bybit is the LAST source for that reason: a run killed there has already fetched the others.
+# Memory: the tool has no resource gate of its own, so the unit is the one the kernel kills first when memory
+# runs out (OOMScoreAdjust, never a collector) and it cannot grow past MemoryMax (no swap: a run that needs more
+# ends as a visible failure instead of slowing the machine). The bound was met once, on 2027-01-01 (F-037): the
+# tool held each Bybit day's compressed file whole and those files stayed in memory until a full garbage
+# collection, one per day fetched (the 4,463 MB measured on 2026-12-31 was that growth, not one day), on top of a
+# Deribit month held whole (2.96 GB measured). Both are read in parts since then: the same Bybit day fetched 40
+# times stays near 180 MB. The bound stays as the safety net.
 # defillama, fng, coinmetrics, dvol and deribit-funding are NOT fetched here: each run asks for their whole history
 # and write_monthly writes a new version of any month whose content changed. The DefiLlama source revises old days:
 # two runs on 2026-12-31 wrote new versions of months inside the research windows (the reader takes the newest

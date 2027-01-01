@@ -12,14 +12,14 @@ missing data). Stamps are milliseconds; files that switched to microseconds are 
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import io
 import os
 import time
 import uuid
 import zipfile
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import httpx
@@ -32,6 +32,7 @@ from quant_research.data.lake import write_frame
 AGG_FLOW_DATASET = "binance.um.bulk.agg_flow_1m"
 LARGE_QUOTE = 100_000.0  # quote notional (USDT) of one aggregate trade counted as large
 CHUNK_BYTES = 64 * 1024 * 1024
+BYBIT_CHUNK_BYTES = 8 * 1024 * 1024  # measured on a 309 MB day: peak 341 MB against 787 MB at CHUNK_BYTES
 MINUTE_NS = 60 * 10**9
 _MICROSECONDS_FROM = 10**14  # ms stamps are ~1.7e12; us stamps ~1.7e15
 _COLUMNS = ("agg_trade_id", "price", "quantity", "first_trade_id", "last_trade_id", "transact_time", "is_buyer_maker")
@@ -153,25 +154,54 @@ def parse_bybit_chunk(raw: bytes) -> pl.DataFrame:
     )
 
 
-def bybit_flow_from_gzip(blob: bytes, *, chunk_bytes: int = CHUNK_BYTES) -> pl.DataFrame:
-    """Minutes of one gzip-compressed Bybit trades file, decompressed `chunk_bytes` at a time (whole lines)."""
+def bybit_flow_from_stream(chunks: Iterable[bytes], *, chunk_bytes: int = BYBIT_CHUNK_BYTES) -> pl.DataFrame:
+    """Minutes of one gzip-compressed Bybit trades file that arrives in pieces: every piece is decompressed as it
+    comes and the text is parsed `chunk_bytes` at a time (whole lines), so neither the compressed file nor its
+    text is ever held whole (F-037: a day's file held whole stayed in memory until a full garbage collection, one
+    file per day fetched). The blocks are cut exactly where a read of `chunk_bytes` from the whole file cuts them,
+    so the result does not depend on how the pieces arrive. A stream that ends inside a gzip member is a
+    ValueError; bytes that are not gzip raise zlib.error."""
     parts: list[pl.DataFrame] = []
-    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as member:
-        rest = b""
-        while block := member.read(chunk_bytes):
-            data = rest + block
+    buffer = bytearray()  # decompressed text not yet cut into blocks
+    rest = b""  # the unfinished last line of the block before
+    unzip = zlib.decompressobj(wbits=31)
+    started = False  # the current member has received bytes
+
+    def cut_blocks(*, final: bool) -> None:
+        nonlocal rest
+        while len(buffer) >= chunk_bytes or (final and buffer):
+            data = rest + bytes(buffer[:chunk_bytes])
+            del buffer[:chunk_bytes]
             cut = data.rfind(b"\n")
             if cut < 0:
                 rest = data
                 continue
             rest = data[cut + 1 :]
             parts.append(aggregate_minutes(parse_bybit_chunk(data[: cut + 1])))
-        if rest.strip():
-            parts.append(aggregate_minutes(parse_bybit_chunk(rest)))
+
+    for piece in chunks:
+        while piece:
+            started = True
+            buffer += unzip.decompress(piece)
+            piece = unzip.unused_data
+            if unzip.eof:  # the member ended: what follows (here or in a later piece) is another member
+                unzip = zlib.decompressobj(wbits=31)
+                started = False
+            cut_blocks(final=False)
+    if started:
+        raise ValueError("the gzip stream ended inside the file")
+    cut_blocks(final=True)
+    if rest.strip():
+        parts.append(aggregate_minutes(parse_bybit_chunk(rest)))
     if not parts:
         return aggregate_minutes(parse_agg_chunk(b""))
     combined = pl.concat(parts, how="vertical")
     return combined.group_by("event_ns").agg(pl.exclude("event_ns").sum()).sort("event_ns")
+
+
+def bybit_flow_from_gzip(blob: bytes, *, chunk_bytes: int = CHUNK_BYTES) -> pl.DataFrame:
+    """Minutes of one gzip-compressed Bybit trades file held whole (tests and small files; the fetch streams)."""
+    return bybit_flow_from_stream([blob], chunk_bytes=chunk_bytes)
 
 
 def fetch_verified_to_file(client: httpx.Client, url: str, target: Path) -> tuple[str, int]:

@@ -21,6 +21,7 @@ from quant_research.bulk.external import (
     COINMETRICS_METRICS,
     DVOL_DATASET,
     FNG_DATASET,
+    DeribitKind,
     ExternalSourceError,
     RateLimitedError,
     aggregate_deribit_hours,
@@ -37,6 +38,7 @@ from quant_research.bulk.external import (
     fetch_coinbase,
     fetch_coinmetrics,
     fetch_deribit_funding,
+    fetch_deribit_hours,
     fetch_deribit_trades,
     fetch_dvol,
     fetch_fng,
@@ -530,6 +532,61 @@ def test_deribit_refuses_a_full_page_it_cannot_page_past() -> None:
         fetch_deribit_trades(client, "BTC", "future", start_ms=base, end_ms=base + HOUR_MS, sleep=_no_sleep)
 
 
+def _deribit_server(trades: list[dict[str, object]], *, page: int, asked: list[int]) -> httpx.MockTransport:
+    """Answers like the history server: the first `page` trades at or after start_timestamp, oldest first."""
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        start, end = int(r.url.params["start_timestamp"]), int(r.url.params["end_timestamp"])
+        asked.append(start)
+        left = [t for t in trades if start <= int(str(t["timestamp"])) <= end]
+        return _json({"result": {"trades": left[:page], "has_more": len(left) > page}})
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize("flush_pages", [1, 2, 7, 200])
+@pytest.mark.parametrize("kind", ["option", "future"])
+def test_deribit_hours_fetched_in_batches_equal_the_hours_of_all_trades(flush_pages: int, kind: DeribitKind) -> None:
+    base = JAN1 * 1000
+    names = ["BTC-3JAN25-90000-C", "BTC-3JAN25-80000-P", "BTC_USDC-3JAN25-90000-C", "BTC-PERPETUAL"]
+    trades = [  # three trades per millisecond, so pages and batches end inside a millisecond
+        _trade(
+            base + (i // 3) * 20_000, i, names[i % 4], "buy" if i % 5 else "sell", 1.0 + i % 7, 0.01, block=i % 11 == 0
+        )
+        for i in range(2000)
+    ]
+    window = {"start_ms": base, "end_ms": base + 5 * HOUR_MS}
+    asked: list[int] = []
+    with httpx.Client(transport=_deribit_server(trades, page=50, asked=asked)) as client:
+        whole = fetch_deribit_trades(client, "btc", kind, sleep=_no_sleep, **window)
+        reference = aggregate_deribit_hours(whole, currency="btc", kind=kind)
+        pages = len(asked)
+        hours = fetch_deribit_hours(client, "btc", kind, sleep=_no_sleep, flush_pages=flush_pages, **window)
+    assert len(asked) == 2 * pages  # the same requests as the whole-window fetch
+    assert whole.height == 2000 and reference.height == 4
+    assert hours.columns == reference.columns and hours.dtypes == reference.dtypes
+    for column in ("event_ns", "trades", "block_trades"):
+        assert hours[column].to_list() == reference[column].to_list()
+    for column in set(reference.columns) - {"event_ns", "trades", "block_trades"}:  # sums in another order
+        assert hours[column].to_list() == pytest.approx(reference[column].to_list(), rel=1e-12)
+
+
+def test_deribit_hours_of_an_empty_window_and_of_an_unpageable_page() -> None:
+    base = JAN1 * 1000
+    with httpx.Client(transport=_deribit_server([], page=50, asked=[])) as client:
+        empty = fetch_deribit_hours(client, "btc", "option", start_ms=base, end_ms=base + HOUR_MS, sleep=_no_sleep)
+        nothing = aggregate_deribit_hours(
+            parse_deribit_trades({"result": {"trades": []}})[0], currency="btc", kind="option"
+        )
+    assert empty.is_empty() and empty.schema == nothing.schema
+    full = [_trade(base, i, "BTC-PERPETUAL", "buy", 10.0, 1.0) for i in range(1000)]
+    with (
+        httpx.Client(transport=_deribit_server(full + full, page=1000, asked=[])) as client,
+        pytest.raises(ExternalSourceError, match="cannot be paged past"),
+    ):
+        fetch_deribit_hours(client, "BTC", "future", start_ms=base, end_ms=base + HOUR_MS, sleep=_no_sleep)
+
+
 def test_deribit_hours_split_calls_puts_sides_and_blocks_and_keep_the_totals() -> None:
     base = JAN1 * 1000
     body = {
@@ -593,6 +650,38 @@ def test_deribit_realized_vol_points_become_hourly_rows() -> None:
     assert frame.rows() == [(JAN1 * 10**9, 50.1), ((JAN1 * 1000 + HOUR_MS) * 10**6, 49.0)]
     with pytest.raises(ExternalSourceError):
         parse_deribit_realized_vol({"result": [[1, 2, 3]]})
+
+
+def test_a_bybit_day_is_read_as_it_arrives_and_gives_the_frame_and_sha256_of_the_file() -> None:
+    import gzip
+    import hashlib
+
+    from quant_research.bulk.flow import bybit_flow_from_gzip
+
+    header = "timestamp,symbol,side,size,price,tickDirection,trdMatchID,grossValue,homeNotional,foreignNotional\n"
+    rows = "".join(
+        f"{JAN1 + i * 7.3},BTCUSDT,{'Buy' if i % 3 else 'Sell'},{0.01 * (i + 1)},{30_000.0 + i},PlusTick,id-{i},1,1,1\n"
+        for i in range(300)
+    )
+    blob = gzip.compress((header + rows).encode())
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        if "2025-01-03" in r.url.path:
+            return httpx.Response(503)
+        if "2025-01-02" in r.url.path:  # the connection gives only half of the file
+            return httpx.Response(200, content=iter([blob[: len(blob) // 2]]))
+        return httpx.Response(200, content=(blob[i : i + 11] for i in range(0, len(blob), 11)))
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        got = fetch_bybit_day(client, "BTCUSDT", "2025-01-01")
+        assert got is not None
+        minutes, sha = got
+        assert minutes.equals(bybit_flow_from_gzip(blob, chunk_bytes=8 * 1024 * 1024))
+        assert int(minutes["trades"].sum()) == 300 and sha == hashlib.sha256(blob).hexdigest()
+        with pytest.raises(ExternalSourceError, match="unreadable"):
+            fetch_bybit_day(client, "BTCUSDT", "2025-01-02")
+        with pytest.raises(httpx.HTTPStatusError):  # the tool keeps the day wanted
+            fetch_bybit_day(client, "BTCUSDT", "2025-01-03")
 
 
 def test_a_bybit_day_without_a_file_is_none_and_a_bad_file_is_a_source_error() -> None:

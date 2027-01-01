@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import zipfile
+import zlib
 from pathlib import Path
 
 import httpx
@@ -18,6 +19,7 @@ from quant_research.bulk.flow import (
     LARGE_QUOTE,
     aggregate_minutes,
     bybit_flow_from_gzip,
+    bybit_flow_from_stream,
     download_flow_month,
     fetch_verified_to_file,
     flow_from_zip,
@@ -245,6 +247,56 @@ def test_bybit_chunks_split_inside_a_line_lose_nothing() -> None:
     for column in ("buy_qty", "sell_qty", "buy_quote", "sell_quote"):  # sums in another order: last-bit differences
         assert whole[column].to_list() == pytest.approx(chunked[column].to_list())
     assert int(whole["trades"].sum()) == 50
+
+
+def _whole_file_reference(blob: bytes, *, chunk_bytes: int) -> pl.DataFrame:
+    """The reader before the stream (bulkport, 2027-01-01), kept as the reference: the whole file held, GzipFile."""
+    parts: list[pl.DataFrame] = []
+    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as member:
+        rest = b""
+        while block := member.read(chunk_bytes):
+            data = rest + block
+            cut = data.rfind(b"\n")
+            if cut < 0:
+                rest = data
+                continue
+            rest = data[cut + 1 :]
+            parts.append(aggregate_minutes(parse_bybit_chunk(data[: cut + 1])))
+        if rest.strip():
+            parts.append(aggregate_minutes(parse_bybit_chunk(rest)))
+    combined = pl.concat(parts, how="vertical")
+    return combined.group_by("event_ns").agg(pl.exclude("event_ns").sum()).sort("event_ns")
+
+
+@pytest.mark.parametrize("piece", [1, 7, 64, 10_000])
+def test_a_bybit_file_arriving_in_pieces_gives_the_frame_of_the_whole_file(piece: int) -> None:
+    base = 1_700_000_000
+    trades = [(base + i * 7.3, "Buy" if i % 3 else "Sell", 0.01 * (i + 1), 30_000.0 + i) for i in range(200)]
+    blob = gzip.compress((BYBIT_HEADER + _bybit_rows(trades)).encode())
+    pieces = [blob[i : i + piece] for i in range(0, len(blob), piece)]
+    for chunk_bytes in (97, 4096, 1 << 20):  # the same blocks as the old reader cut: equal to the last bit
+        reference = _whole_file_reference(blob, chunk_bytes=chunk_bytes)
+        assert bybit_flow_from_stream(iter(pieces), chunk_bytes=chunk_bytes).equals(reference)
+        assert bybit_flow_from_gzip(blob, chunk_bytes=chunk_bytes).equals(reference)
+    assert int(bybit_flow_from_stream(iter(pieces))["trades"].sum()) == 200
+
+
+def test_a_bybit_stream_reads_every_gzip_member_and_no_bytes_are_no_minutes() -> None:
+    base = 1_700_000_000
+    first = [(base + i * 1.0, "Buy", 0.5, 30_000.0) for i in range(5)]
+    second = [(base + 600.0 + i, "Sell", 0.25, 30_001.0) for i in range(7)]
+    blob = gzip.compress((BYBIT_HEADER + _bybit_rows(first)).encode()) + gzip.compress(_bybit_rows(second).encode())
+    flow = bybit_flow_from_stream(iter([blob[:30], blob[30:]]))
+    assert int(flow["trades"].sum()) == 12
+    assert bybit_flow_from_stream(iter([])).is_empty() and bybit_flow_from_stream(iter([b""])).is_empty()
+
+
+def test_a_bybit_stream_that_ends_inside_the_file_or_is_not_gzip_is_refused() -> None:
+    blob = gzip.compress((BYBIT_HEADER + _bybit_rows([(1_700_000_000.0, "Buy", 1.0, 1.0)] * 50)).encode())
+    with pytest.raises(ValueError, match="ended inside"):
+        bybit_flow_from_stream(iter([blob[: len(blob) // 2]]))
+    with pytest.raises((ValueError, zlib.error)):
+        bybit_flow_from_stream(iter([b"not gzip at all"]))
 
 
 def test_bybit_rows_with_an_unknown_side_or_wrong_width_are_refused() -> None:
