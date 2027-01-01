@@ -125,6 +125,12 @@ _BYBIT_NAMES = (
     "foreign_notional",
 )
 _BYBIT_COLUMNS = len(_BYBIT_NAMES)
+_BYBIT_FILE_HEADER = (
+    b"timestamp,symbol,side,size,price,tickDirection,trdMatchID,grossValue,homeNotional,foreignNotional"
+)
+# Files from 2025-04-16 on carry an eleventh column, RPI (the headers of BTCUSDT 2025-04-01 / 2025-04-16 /
+# 2026-11-30, read on 2027-01-01). Its rows are trades like the others and the four fields read keep their place.
+_BYBIT_HEADERS = frozenset({_BYBIT_FILE_HEADER, _BYBIT_FILE_HEADER + b",RPI"})
 
 
 def parse_bybit_chunk(raw: bytes) -> pl.DataFrame:
@@ -132,13 +138,18 @@ def parse_bybit_chunk(raw: bytes) -> pl.DataFrame:
     `aggregate_minutes` reads. `timestamp` is seconds with a fraction, `side` the taker's side, `size` the base
     quantity. Rows come newest first; the aggregation does not depend on the order."""
     if raw.startswith(_BYBIT_HEADER):
-        raw = raw.split(b"\n", 1)[1] if b"\n" in raw else b""
+        header, _, raw = raw.partition(b"\n")
+        if header.strip() not in _BYBIT_HEADERS:  # a layout nobody has looked at: never guessed
+            raise ValueError(f"Bybit trade file with an unknown header {header[:200]!r}")
     if not raw.strip():
         return parse_agg_chunk(b"")
     frame = pl.read_csv(io.BytesIO(raw), has_header=False, infer_schema=False)
-    if frame.width != _BYBIT_COLUMNS:
-        raise ValueError(f"Bybit trade rows have {frame.width} columns, expected {_BYBIT_COLUMNS}")
-    frame = frame.rename(dict(zip(frame.columns, _BYBIT_NAMES, strict=True)))
+    if frame.width not in (_BYBIT_COLUMNS, _BYBIT_COLUMNS + 1):
+        raise ValueError(
+            f"Bybit trade rows have {frame.width} columns, expected {_BYBIT_COLUMNS} or {_BYBIT_COLUMNS + 1}"
+        )
+    names = (*_BYBIT_NAMES, "rpi")[: frame.width]  # the eleventh column (files from 2025-04) is not read
+    frame = frame.rename(dict(zip(frame.columns, names, strict=True)))
     frame = frame.select(pl.all().str.strip_chars()).filter(
         pl.col("timestamp").is_not_null() & (pl.col("timestamp") != "")
     )

@@ -306,6 +306,29 @@ def test_a_bybit_stream_that_ends_inside_the_file_or_is_not_gzip_is_refused() ->
             bybit_flow_from_stream(iter(zeros_first))
 
 
+def test_bybit_files_with_the_rpi_column_give_the_same_minutes() -> None:
+    """From 2025-04 the files carry an eleventh column, RPI (seen in the headers on 2027-01-01): every row is still a
+    trade, and the four fields the flow reads are where they were."""
+    base = 1_700_000_000
+    trades = [(base + i * 7.3, "Buy" if i % 3 else "Sell", 0.01 * (i + 1), 30_000.0 + i) for i in range(60)]
+    old = BYBIT_HEADER + _bybit_rows(trades)
+    new = BYBIT_HEADER.rstrip("\n") + ",RPI\n" + "".join(line + ",0\n" for line in _bybit_rows(trades).splitlines())
+    with_rpi = bybit_flow_from_gzip(gzip.compress(new.encode()))  # one block each: the same order of sums
+    assert with_rpi.equals(bybit_flow_from_gzip(gzip.compress(old.encode())))
+    assert int(bybit_flow_from_gzip(gzip.compress(new.encode()), chunk_bytes=97)["trades"].sum()) == 60
+    assert int(with_rpi["trades"].sum()) == 60
+
+
+def test_a_bybit_header_or_width_the_parser_does_not_know_is_refused() -> None:
+    row = _bybit_rows([(1.0, "Buy", 1.0, 1.0)])
+    with pytest.raises(ValueError, match="header"):
+        parse_bybit_chunk((BYBIT_HEADER.replace("size,price", "price,size") + row).encode())
+    with pytest.raises(ValueError, match="header"):
+        parse_bybit_chunk((BYBIT_HEADER.rstrip("\n") + ",RPI,extra\n" + row).encode())
+    with pytest.raises(ValueError, match="columns"):
+        parse_bybit_chunk((row.rstrip("\n") + ",0,0\n").encode())
+
+
 def test_bybit_rows_with_an_unknown_side_or_wrong_width_are_refused() -> None:
     with pytest.raises(ValueError, match="neither Buy nor Sell"):
         parse_bybit_chunk(_bybit_rows([(1.0, "Long", 1.0, 1.0)]).encode())

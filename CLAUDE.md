@@ -671,7 +671,9 @@ Stack: Python (uv)
   each Bybit day's compressed file was held whole and stayed in memory until a full garbage collection, one file
   per day fetched, and a Deribit month was held whole; both are read in parts since then
   (`bulk/flow.py` `bybit_flow_from_stream`, `bulk/external.py` `fetch_bybit_day` / `fetch_deribit_hours`; the
-  same day fetched 40 times stays near 180 MB). `defillama`, `fng`,
+  same day fetched 40 times stays near 180 MB). Bybit files carry an eleventh column `RPI` from 2025-04-16
+  (F-038: `parse_bybit_chunk` takes 10 or 11 columns and only the two known headers; whether the trade set keeps
+  its definition across that day is unverified, plans 3 / 4). `defillama`, `fng`,
   `coinmetrics`, `dvol` and `deribit-funding` ask for their whole history on every run, and the DefiLlama source
   revises old days, so the daily fetch wrote new versions of research-window months, F-036: never run those five
   until the version research reads is fixed). They run from the project's `.venv`: a run is skipped
