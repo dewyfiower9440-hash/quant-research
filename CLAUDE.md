@@ -524,7 +524,7 @@ Stack: Python (uv)
   are listed in ADR-090 (panel length vs the validator's warm-up for EMA-like values is NOT measured; past members
   have no D0 bars; REST vs bulk klines unverified because the overlap is holdout). `LakeFeed.liquidity` and
   `select_by_liquidity` were unused (removed by tradepath2c). The catalog's universe is stale (2026-11): the bulk universe port comes before
-  the paper unit is started (ported by bulkport, 2026-12-31, which writes a download list only: the catalog is still stale, its reload is the universe-rule plan's). Next: `tradepath2c` (the item below)
+  the paper unit is started (ported by bulkport, 2026-12-31, which writes a download list only: the catalog is still stale, its reload is the universe-rule plan's; univ3 (2027-01-01) loaded rule v3 to 2026-12 but the v2 rows paper reads are still those of 2026-11: plan 2b). Next: `tradepath2c` (the item below)
 - The paper process orders by the engines' rules (tradepath2c, 2026-12-29, ADR-091, runbook `docs/operations.md`
   §44; nothing installed or started, no real DB opened, no strategy has passed yet): `paper/rules.py` (pure:
   `on_schedule` = the engines' `rebalance_schedule` at the newest decision, `strategy_equity` = starting capital +
@@ -681,6 +681,24 @@ Stack: Python (uv)
   `bulk/s3.py` `listing` and `tools/bulk_universe.py` (`--root`) continue a truncated page by NextMarker / the
   page's last key and raise `httpx.HTTPError` when a marker cannot advance. Stop the external fetch before a
   registered measurement (a gate may run beside it: `docs/operations.md` §50)
+- Universe rule v3 (univ3, 2027-01-01, data plan 2 of 6, part 2a; ADR-095, F-039, runbook `docs/operations.md` §51,
+  record `docs/measurements/2027-01-01-universe-v3.md`): `binance.um.pit_top100.v3` = the catalog's FROZEN v2 rows
+  (to 2026-11; a universe report built again gives another past, so nothing before the edge is recomputed) + later
+  months from the report of that time, minus the time after a day whose 1d bar has quote volume 0 (membership ends
+  at the next day's start; a return only at a later month start whose eve has a bar with volume; a day without a
+  bar never cuts). `catalog/universe_v3.py` (pure: `dead_cut`, `extend_base`, the list check, `rows_sha256`),
+  `catalog/universe_load.py` `load_universe_v3` (tail only; any change of who was a member before the last load is
+  refused), `tools/universe_v3.py exclusions|daily|spans|load-catalog` (dry runs without their flag; days are fetched
+  once; exit 1 refused, 3 a check, 4 the source refused), list `docs/universe/pit_top100-v3-exclusions.json` (v2's 263 + 18,
+  pinned by `EXCLUSIONS_SHA256_V3`; a changed list is a new rule version). Loaded 2027-01-01 as of 2026-12-31: 1,466
+  rows, 590 symbols, 26 symbols cut by 810 member days (w1 222, w2 318; the zero-volume member days are 122 / 328 as
+  the value audit counted), recount matched; record `run/universe-v3-loaded.json`, catalog copy in `qr-backup/catalog/`.
+  Readers: `UNIVERSE_RULES["v3"]`, `run_campaign.py --universe v3` (`v3_catalog_problem`; a v3 campaign submits
+  nothing to the validator: `validator_hold`), data tools `--rule v3` (records under `run/<name>-v3/`; the symbol export writes
+  `run/universe-symbols-v3.json`, which no collector reads); defaults and
+  every v1 / v2 key are unchanged. **The validator and the paper process still read v2** (plan 2b; its first item:
+  `tools/submit_candidates.py` does not look at a run's universe). No v3 shard exists yet; no monthly refresh unit
+  (plan 6). v2's open members are 64 (36 of the top 100 are non-crypto, slots are not refilled)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

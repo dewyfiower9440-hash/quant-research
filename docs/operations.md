@@ -1170,3 +1170,38 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **보는 곳**: `systemctl --user list-timers 'qr-*'`, 로그 `qr-data/logs/bulk-download.log`·`data-queue.log`·`external-fetch.log`, 상태 `run/bulk.progress.json`·`run/bulk-extras.progress.json`·`run/data-queue-state.json`·`run/external-fetched.json`.
 - **`tools/bulk_universe.py`**: `--root`(없으면 `DATA_ROOT`, 그것도 없으면 플랫폼 기본값) 아래에 쓴다. 예전에는 리눅스에서 저장소 안의 `C:/dev/qr-data/bulk`에 썼다. 새 유니버스 파일이 생기면 완료 표시(`bulk/complete-<파일 이름>.json`)가 새 이름을 기다리므로 다음 회차가 카탈로그에 없는 것(새 달)만 받는다.
 - **디스크**: 벌크 가드는 여유 50 GB 아래에서 멈춘다(`bulk/guard.py`). 2026-12-31의 여유는 64.6 GB이고 수집기가 매일 쓴다(`docs/measurements/2026-12-31-bulkport.md` 1절): 가드에서 멈추기 시작하면 공간을 만드는 것은 사용자 결정이다.
+
+## 51. 유니버스 v3의 갱신 (2027-01-01, task `univ3`, ADR-095)
+
+모두 csh로, `--root /home/csh/dev/qr-data`. 플래그 없이는 전부 dry run이다. 기록: `docs/measurements/2027-01-01-universe-v3.md`.
+
+1. 새 달의 유니버스 파일이 있어야 한다(`qr-bulk-universe`가 매달 3 ~ 28일에 `bulk/universe-<date>.json`을 쓴다: §50).
+2. `uv run python tools/universe_v3.py --root ... daily --write`: 기준일은 기본이 오늘 - 2일(바탕의 마지막 달 말일을
+   넘지 않는다). 앞 날짜 파일이 정한 날은 다시 받지 않는다. 종료 코드 3 "not published" = 기준일 파일이 아직
+   원천에 없다: 같은 `--as-of`로 나중에 다시 돌리거나 파일을 지우고 더 이른 날을 고른다(쓴 것을 손으로 고치지
+   않는다). 종료 코드 4 = 원천이 418 / 429로 거부: 그 회차는 끝, 나중에 **그 회차의 기준일을 `--as-of`로 적어**
+   이어받는다(기본 기준일은 날마다 달라지고, 미완성 파일이 있으면 다른 기준일은 종료 코드 3 "is not complete"로
+   거부된다).
+3. `... spans --write`: 무엇이 잘리는지 개수로 본다(`run/universe-v3/spans-<date>.json`). 꼬리 첫 달의 교체가 평소
+   (월 20 ~ 40종목)를 크게 벗어나거나 잘린 양이 설명되지 않으면 올리지 않고 원인을 찾는다.
+4. `... load-catalog`(복사본에서) → `... load-catalog --apply --backup /home/csh/dev/qr-backup/catalog/catalog-before-universe-v3-<date>.db`.
+   모두 종료 코드 3이고 아무것도 쓰지 않는다: "the past of a rule cannot change" = 날짜 파일이나 유니버스 파일이
+   달라져 앞 올리기의 기준 시각 이전의 구성원이 바뀌었다(날짜 파일을 지우고 다시 만든 경우 등); "are not the rows
+   run/universe-v3-loaded.json recorded" / "no record of the load" / "the catalog has no v3 rows" = 적재 기록
+   (`run/universe-v3-loaded.json`)과 카탈로그가 어긋났다(손으로 고친 행, 되돌린 복사본). 기록 파일을 손으로 고치지
+   않는다: 원인을 찾고, 필요하면 5번으로 되돌린다. 종료 코드 1 = 제외 목록이 코드에 고정되지 않았다.
+5. 되돌리기: v3 행만 지우고(`delete from universe_membership where rule_version = 'binance.um.pit_top100.v3'`) 적재
+   기록을 치우거나, 올리기 전의 복사본으로 카탈로그를 바꾼다(수집기를 멈추고). v1 / v2 행은 올리기가 건드리지
+   않는다(도구가 전후를 대조한다).
+6. 새 비크립토 상품이 상위 100에 들어오면 제외 목록이 낡는다: 목록을 바꾸는 것은 새 규칙 버전이다(ADR-095 결정 2).
+   `... exclusions`(dry run)의 `added`는 v2 목록(263개)에 없는 항목 수라서 지금 목록 그대로면 18이다: 18보다
+   크면(`exclusions`가 281보다 크면) 보고한다. `sha256`은 스냅샷 이름이 목록에 들어가 새 스냅샷에서는 늘 다르므로
+   기준이 아니다. `--write`는 내용이 다르면 종료 코드 1로 거부한다.
+7. 읽는 쪽: `tools/run_campaign.py --universe v3`(카탈로그의 v3 행이 적재 기록과 같아야 시작; 후보는 validator에
+   제출되지 않는다), 자료 도구 여섯(`audit_values`, `count_dead_bars`, `reconcile_missing_months`,
+   `source_inventory`, `measure_dead_exposure`, `export_universe_symbols`)의 `--rule v3`(기본 v2; v3의 기록은
+   `run/<이름>-v3/`에 따로, 종목 내보내기만 파일 `run/universe-symbols-v3.json`; §38 / §40 / §42 / §47의 명령에
+   그대로 붙인다). validator와 모의매매는 v2다(②b 전): v3를 올려도 수집기가 읽는 `run/universe-symbols.json`과 그
+   `stale` 표시는 그대로이고, `universe-symbols-v3.json`은 아무 수집기도 읽지 않는다.
+8. v3 캠페인을 돌릴 유닛은 없다: Windows의 `tools/register_campaign_task.ps1`은 `-Universe`에 v1 / v2만 받고
+   리눅스용 캠페인 유닛은 아직 없다(v6 등록 때의 일).
