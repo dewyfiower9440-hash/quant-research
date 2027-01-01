@@ -662,7 +662,7 @@ Stack: Python (uv)
   port, the universe membership rule (the user chose option (나) of ADR-087 addendum 4, a rule v3; its definition and
   ADR are that plan's), the value audit of the new columns, the registry clean-up, the paper-side data and unattended
   operation, each as its own approved plan, then `srcloop3`
-- Bulk and external downloads on Linux (bulkport, 2026-12-31, data plan 1 of 6, installed with four timers enabled since 2026-12-31 14:41 KST, runbook `docs/operations.md` §50,
+- Bulk and external downloads on Linux (bulkport, 2026-12-31, data plan 1 of 6, closed 2027-01-01 with one check carried to `univ3`: a timer-started fetch run resuming the last; installed with four timers enabled since 2026-12-31 14:41 KST, runbook `docs/operations.md` §50,
   record `docs/measurements/2026-12-31-bulkport.md`): csh user units `qr-bulk-universe` (3rd to 28th, skipped once
   this UTC month's `bulk/universe-<date>.json` exists; a download list only, the catalog's universe is untouched),
   `qr-bulk-download` (daily), `qr-data-queue` (hourly; both behind one flock and the resource gate),
