@@ -6,9 +6,10 @@
 # runs out (OOMScoreAdjust, never a collector) and it cannot grow past MemoryMax (no swap: a run that needs more
 # ends as a visible failure instead of slowing the machine). The bound was met once, on 2027-01-01 (F-037): the
 # tool held each Bybit day's compressed file whole and those files stayed in memory until a full garbage
-# collection, one per day fetched (the 4,463 MB measured on 2026-12-31 was that growth, not one day), on top of a
-# Deribit month held whole (2.96 GB measured). Both are read in parts since then: the same Bybit day fetched 40
-# times stays near 180 MB. The bound stays as the safety net.
+# collection, one per day fetched (the 4,463 MB measured on 2026-12-31 was that growth, not one day).
+# Apart from that a Deribit month of trades was held whole (2.96 GB in the run after the killed one). Both are read
+# in parts since then: the same Bybit day fetched 40 times stays near 180 MB. The bound stays as the safety net.
+# deribit-trades is last: it takes about an hour a month (days for the history), bybit a few hours in all.
 # defillama, fng, coinmetrics, dvol and deribit-funding are NOT fetched here: each run asks for their whole history
 # and write_monthly writes a new version of any month whose content changed. The DefiLlama source revises old days:
 # two runs on 2026-12-31 wrote new versions of months inside the research windows (the reader takes the newest
@@ -27,7 +28,7 @@ OOMScoreAdjust=500
 MemoryMax=5G
 MemorySwapMax=0
 ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
-ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources coinbase deribit-trades bybit
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources coinbase bybit deribit-trades
 StandardOutput=append:%h/dev/qr-data/logs/external-fetch.log
 StandardError=append:%h/dev/qr-data/logs/external-fetch.log
 TimeoutStartSec=20h

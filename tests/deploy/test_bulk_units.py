@@ -238,8 +238,8 @@ def test_the_external_fetch_asks_only_keyless_sources_the_tool_knows() -> None:
     known = {*tool["SOURCES"], *tool["EXPANSION_SOURCES"]}
     asked = start("qr-external-fetch").split("--sources ", 1)[1].split()
     # bybit was out for a day (2027-01-01, F-037: each day's file held whole met MemoryMax) and is back since the
-    # fetch reads a day as it arrives; it stays last, the one that met the bound.
-    assert asked == ["coinbase", "deribit-trades", "bybit"]
+    # fetch reads a day as it arrives. deribit-trades is last: the slow one (about an hour a month).
+    assert asked == ["coinbase", "bybit", "deribit-trades"]
     assert set(asked) <= known
     assert "coinalyze" not in asked  # needs a key file: never from this unit
     # These fetch their whole history on every run and write_monthly keeps no closed month fixed: defillama wrote

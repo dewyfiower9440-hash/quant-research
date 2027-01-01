@@ -166,6 +166,7 @@ def bybit_flow_from_stream(chunks: Iterable[bytes], *, chunk_bytes: int = BYBIT_
     rest = b""  # the unfinished last line of the block before
     unzip = zlib.decompressobj(wbits=31)
     started = False  # the current member has received bytes
+    ended = False  # a member has ended: zero padding may follow
 
     def cut_blocks(*, final: bool) -> None:
         nonlocal rest
@@ -181,12 +182,17 @@ def bybit_flow_from_stream(chunks: Iterable[bytes], *, chunk_bytes: int = BYBIT_
 
     for piece in chunks:
         while piece:
+            if ended and not started:  # after a member: zero padding is skipped, as GzipFile does
+                piece = piece.lstrip(b"\0")
+                if not piece:
+                    break
             started = True
             buffer += unzip.decompress(piece)
             piece = unzip.unused_data
             if unzip.eof:  # the member ended: what follows (here or in a later piece) is another member
                 unzip = zlib.decompressobj(wbits=31)
                 started = False
+                ended = True
             cut_blocks(final=False)
     if started:
         raise ValueError("the gzip stream ended inside the file")

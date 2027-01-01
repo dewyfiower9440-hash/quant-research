@@ -289,6 +289,10 @@ def test_a_bybit_stream_reads_every_gzip_member_and_no_bytes_are_no_minutes() ->
     flow = bybit_flow_from_stream(iter([blob[:30], blob[30:]]))
     assert int(flow["trades"].sum()) == 12
     assert bybit_flow_from_stream(iter([])).is_empty() and bybit_flow_from_stream(iter([b""])).is_empty()
+    padded = blob + bytes(512)  # zero padding after the last member: skipped, as the old reader did
+    reference = _whole_file_reference(padded, chunk_bytes=4096)
+    assert bybit_flow_from_stream(iter([padded]), chunk_bytes=4096).equals(reference)
+    assert bybit_flow_from_stream(iter([blob, bytes(300), bytes(212)]), chunk_bytes=4096).equals(reference)
 
 
 def test_a_bybit_stream_that_ends_inside_the_file_or_is_not_gzip_is_refused() -> None:
@@ -297,6 +301,9 @@ def test_a_bybit_stream_that_ends_inside_the_file_or_is_not_gzip_is_refused() ->
         bybit_flow_from_stream(iter([blob[: len(blob) // 2]]))
     with pytest.raises((ValueError, zlib.error)):
         bybit_flow_from_stream(iter([b"not gzip at all"]))
+    for zeros_first in ([bytes(64)], [bytes(10) + blob], [bytes(10), blob]):  # never "a day without trades"
+        with pytest.raises(zlib.error):
+            bybit_flow_from_stream(iter(zeros_first))
 
 
 def test_bybit_rows_with_an_unknown_side_or_wrong_width_are_refused() -> None:
