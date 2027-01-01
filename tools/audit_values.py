@@ -3,6 +3,7 @@
     uv run python tools/audit_values.py --root /home/csh/dev/qr-data            # dry run: the keys it would read
     uv run python tools/audit_values.py --root /home/csh/dev/qr-data --run      # read, one state row per key
     uv run python tools/audit_values.py --root /home/csh/dev/qr-data --report   # the totals (all keys needed)
+    uv run python tools/audit_values.py --root /home/csh/dev/qr-data --rule v3  # the members of rule v3
 
 Reads, for every (symbol, month) in which the symbol is a member of `binance.um.pit_top100.v2` and the month lies in
 a research window (w1 2020-01..2022-12, w2 2024-12..2026-06), the newest lake file of the futures, mark, index and
@@ -11,7 +12,10 @@ premium 1m klines, the spot 1m klines, the 5m metrics (w2 only); per (symbol, wi
 trial, nothing changed in the lake. The catalog is opened read-only, every month is checked against the research
 windows before a file is opened (a month outside is refused, never trimmed), the panels are read under
 `run/research.lock`. Writes only `<root>/run/value-audit/rows.jsonl` (appended; a key already there is not read
-again) and, with `--report`, prints the totals. Exit 0 done, 2 the research lock is held, 3 refused / incomplete."""
+again) and, with `--report`, prints the totals. `--rule v3` audits the member months of
+`binance.um.pit_top100.v3` instead (its panels are the shards cached under that rule) and keeps its own state,
+`<root>/run/value-audit-v3/rows.jsonl`: the v2 rows are never mixed with another rule's.
+Exit 0 done, 2 the research lock is held, 3 refused / incomplete."""
 
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.backtest.panel import Panel, PanelConfig, bulk_source
 from quant_research.backtest.panel_store import DEFAULT_DATASETS, PanelStore, ShardMeta, Window, window_symbols
 from quant_research.catalog.epochs import EPOCH2_WINDOWS
+from quant_research.catalog.universe_load import PIT_RULE_V3
 from quant_research.data import value_audit as va
 from quant_research.data.access import PointInTime
 from quant_research.data.lake import bulk_files
@@ -45,6 +50,7 @@ METRICS = "binance.um.bulk.metrics_5m"
 FUNDING = "binance.um.bulk.funding"
 BARS = (KLINES, MARK, INDEX, PREMIUM, SPOT, METRICS)
 RULE = "binance.um.pit_top100.v2"
+RULES = {"v2": RULE, "v3": PIT_RULE_V3}  # `--rule`: the universe membership the tool reads
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # as tools/run_campaign.py
 METRICS_WINDOWS = ("w2",)  # w1 has no metrics (a known limit, `brain/sources.py`)
 OUT_DIR = "value-audit"
@@ -211,11 +217,17 @@ def days_of(
     return out
 
 
-def membership(conn: sqlite3.Connection) -> dict[str, list[va.Span]]:
+def out_dir_of(rule: str) -> str:
+    """The folder under `run/` a rule's state goes to: v2 keeps the old one, another rule gets its own (`-v3`), so
+    the rows of two rules are never mixed."""
+    return OUT_DIR if rule == RULE else f"{OUT_DIR}-{rule.rsplit('.', 1)[-1]}"
+
+
+def membership(conn: sqlite3.Connection, rule: str = RULE) -> dict[str, list[va.Span]]:
     rows = conn.execute(
         "select i.venue_symbol, m.from_ns, m.to_ns from universe_membership m join instrument i using (instrument_id) "
         "where m.rule_version = ? order by 1, 2",
-        (RULE,),
+        (rule,),
     ).fetchall()
     out: dict[str, list[va.Span]] = {}
     for symbol, lo, hi in rows:
@@ -276,7 +288,7 @@ def read_cached(
     return Panel(frame, pl.DataFrame(), [], config), missing
 
 
-def load_panels(root: Path) -> dict[str, tuple[Panel, list[str]]]:
+def load_panels(root: Path, *, rule: str = RULE) -> dict[str, tuple[Panel, list[str]]]:
     """The two 1d research panels (the keys and datasets of `load_universe_panel`), under the research lock.
     Nothing is built (`read_cached`), so no lake file is opened here."""
     from quant_research.capture.lock import InstanceLock
@@ -290,17 +302,24 @@ def load_panels(root: Path) -> dict[str, tuple[Panel, list[str]]]:
             pit = PointInTime(catalog)
             store = PanelStore(root / "cache" / "panels")
             for name in WINDOWS:
-                out[name] = read_cached(pit, root, store, Window(*window_ns(name)), config, RULE)
+                out[name] = read_cached(pit, root, store, Window(*window_ns(name)), config, rule)
         finally:
             catalog.close()
     return out
 
 
 def run(
-    root: Path, keys: Sequence[Key], spans: Spans, gaps: Mapping[str, Sequence[tuple[int, int]]], limit: int | None
+    root: Path,
+    keys: Sequence[Key],
+    spans: Spans,
+    gaps: Mapping[str, Sequence[tuple[int, int]]],
+    limit: int | None,
+    *,
+    rule: str = RULE,
 ) -> int:
-    """Audit every key not in the state file yet (at most `limit` of them); returns how many it wrote."""
-    out_dir = root / "run" / OUT_DIR
+    """Audit every key not in the state file yet (at most `limit` of them); returns how many it wrote. `rule` is
+    the rule `spans` were read under: it names the state folder and the shards the panels are read from."""
+    out_dir = root / "run" / out_dir_of(rule)
     out_dir.mkdir(parents=True, exist_ok=True)
     state = out_dir / STATE
     rows = read_state(state)
@@ -322,7 +341,8 @@ def run(
                 if any(key_text(k) not in rows for k in keys if k[0] == "bars" and k[2] in months_of(a)):
                     continue  # the panel is compared with the klines rows: they come first
                 if panels is None:
-                    panels = LOAD_PANELS(root)
+                    # `LOAD_PANELS` is the v2 loader (and the tests' seam); another rule names itself
+                    panels = LOAD_PANELS(root) if rule == RULE else load_panels(root, rule=rule)
                 panel, missing = panels[a]
                 row = audit_panel(panel, missing, days_of(rows, months_of(a)))
             row = {"key": key_text(key), **row}
@@ -406,7 +426,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true", help="read the files and append the state rows")
     parser.add_argument("--report", action="store_true", help="print the totals (every key must be in the state)")
     parser.add_argument("--limit", type=int, default=None, help="with --run: at most this many keys in this call")
+    parser.add_argument("--rule", choices=sorted(RULES), default="v2", help="the universe rule (default v2)")
     args = parser.parse_args(argv)
+    rule = RULES[cast("str", args.rule)]
     research = [(w.from_ns, w.to_ns) for w in EPOCH2_WINDOWS if w.role == "research"]
     for window in WINDOWS:  # before anything is read
         for month in months_of(window):
@@ -420,18 +442,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 3
     conn = sqlite3.connect(f"file:{catalog_path.as_posix()}?mode=ro", uri=True)
     try:
-        spans = membership(conn)
+        spans = membership(conn, rule)
         gaps = known_gaps(conn)
     finally:
         conn.close()
     keys = plan(spans)
     if not keys or not spans:
-        print(json.dumps({"refused": f"the catalog has no rows of {RULE}"}))
+        print(json.dumps({"refused": f"the catalog has no rows of {rule}"}))
         return 3
-    state = args.root / "run" / OUT_DIR / STATE
+    state = args.root / "run" / out_dir_of(rule) / STATE
     if args.run:
         try:
-            written = run(args.root, keys, spans, gaps, args.limit)
+            written = run(args.root, keys, spans, gaps, args.limit, rule=rule)
         except AlreadyRunningError as e:
             print(json.dumps({"refused": f"another research process holds run/research.lock: {e}"}))
             return 2

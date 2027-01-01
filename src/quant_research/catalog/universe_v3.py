@@ -17,6 +17,7 @@ Pure: no I/O. Times are UTC nanoseconds, days are whole UTC days since the epoch
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import asdict
@@ -244,3 +245,14 @@ def needed_months(spans: Sequence[Span], *, as_of_day: int) -> list[str]:
             months.add(month_key(at))
             at = month_after(at)
     return sorted(months)
+
+
+# ----------------------------------------------------------------------------- the record of a load
+
+LOADED_FILE = "run/universe-v3-loaded.json"  # under the data root: what the last `load-catalog --apply` wrote
+
+
+def rows_sha256(spans: Mapping[str, Sequence[Span]]) -> str:
+    """The digest of a rule's rows that the load record keeps: the catalog's v3 rows must give it back."""
+    doc = {symbol: [[start, end] for start, end in rows] for symbol, rows in sorted(spans.items())}
+    return hashlib.sha256((json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()).hexdigest()

@@ -60,6 +60,7 @@ from quant_research.catalog.universe_v3 import (
     DAY_NS,
     EXCLUSIONS_FILE_V3,
     EXCLUSIONS_SHA256_V3,
+    LOADED_FILE,
     V2_FROZEN_EDGE,
     Span,
     base_problem,
@@ -74,6 +75,7 @@ from quant_research.catalog.universe_v3 import (
     member_days,
     month_after,
     month_key,
+    rows_sha256,
 )
 from quant_research.config import load_settings
 from quant_research.data.lake import SegmentStream
@@ -83,7 +85,7 @@ VISION = "https://data.binance.vision"
 MONTHLY = "data/futures/um/monthly/klines/{symbol}/1d/"
 DAILY = "data/futures/um/daily/klines/{symbol}/1d/"
 WINDOWS = {"w1": ("2020-01-01", "2022-12-31"), "w2": ("2024-12-01", "2026-06-30")}  # research windows, inclusive
-LOADED = "run/universe-v3-loaded.json"
+LOADED = LOADED_FILE
 Spans = dict[str, list[Span]]
 
 
@@ -118,7 +120,7 @@ def _spans_of(doc: Mapping[str, Sequence[Sequence[int | None]]]) -> Spans:
 
 
 def _rows_sha(spans: Mapping[str, Sequence[Span]]) -> str:
-    return _sha(_json({s: [[a, b] for a, b in rows] for s, rows in sorted(spans.items())}))
+    return rows_sha256(spans)
 
 
 def newest_report(root: Path) -> Path:

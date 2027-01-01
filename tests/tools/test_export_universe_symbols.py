@@ -13,7 +13,7 @@ from typing import cast
 
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog, Instrument
-from quant_research.catalog.universe_load import PIT_RULE_V1, PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V1, PIT_RULE_V2, PIT_RULE_V3
 
 REPO = Path(__file__).resolve().parents[2]
 TOOL = runpy.run_path(str(REPO / "tools" / "export_universe_symbols.py"))
@@ -128,3 +128,41 @@ def test_the_catalog_is_opened_read_only(tmp_path: Path) -> None:
     db.chmod(0o444)  # a writer would fail here (the WAL side files of a read-only reader are not the database)
     assert _main("--root", str(root), "--write")[0] == 0
     assert db.read_bytes() == before
+
+
+# --- univ3: `--rule v2|v3` ---------------------------------------------------------------------------------------
+
+
+def _two_rules(root: Path) -> Path:
+    return _catalog(
+        root,
+        [
+            ("AUSDT", PIT_RULE_V2, _ns(2026, 1), None),
+            ("BUSDT", PIT_RULE_V2, _ns(2026, 1), None),
+            ("AUSDT", PIT_RULE_V3, _ns(2026, 1), None),
+            ("BUSDT", PIT_RULE_V3, _ns(2026, 1), _ns(2026, 3)),  # v3 cut it when it stopped trading
+        ],
+    )
+
+
+def test_rule_v3_reads_the_v3_rows_and_writes_its_own_file_beside_the_v2_file(tmp_path: Path) -> None:
+    root = _two_rules(tmp_path)
+    now = ("--now", "2026-03-10T00:00:00+00:00")
+    code, v2 = _main("--root", str(root), "--write", *now)
+    assert code == 0 and v2["rule"] == PIT_RULE_V2 and v2["symbols"] == ["AUSDT", "BUSDT"]
+    before = (root / OUT).read_bytes()
+    code, v3 = _main("--root", str(root), "--write", "--rule", "v3", *now)
+    assert code == 0 and v3["rule"] == PIT_RULE_V3 and v3["symbols"] == ["AUSDT"]
+    own = root / "run" / "universe-symbols-v3.json"
+    assert json.loads(own.read_text(encoding="utf-8")) == v3
+    assert (root / OUT).read_bytes() == before  # the collectors' file is not replaced by another rule's members
+    assert sorted(p.name for p in (root / "run").iterdir()) == ["universe-symbols-v3.json", "universe-symbols.json"]
+
+
+def test_rule_v2_named_is_the_default_and_a_rule_without_members_is_refused_by_its_name(tmp_path: Path) -> None:
+    root = _catalog(tmp_path, [("AUSDT", PIT_RULE_V2, _ns(2026, 1), None)])
+    now = ("--now", "2026-01-15T00:00:00+00:00")
+    assert _main("--root", str(root), "--rule", "v2", *now) == _main("--root", str(root), *now)
+    code, got = _main("--root", str(root), "--write", "--rule", "v3", *now)
+    assert code == 3 and PIT_RULE_V3 in str(got["refused"])
+    assert not (root / "run").exists()

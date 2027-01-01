@@ -17,7 +17,7 @@ import pytest
 
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog, Instrument
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 
 REPO = Path(__file__).resolve().parents[2]
 TOOL = runpy.run_path(str(REPO / "tools" / "source_inventory.py"))
@@ -185,3 +185,45 @@ def test_a_folder_of_another_shape_is_told_apart_from_no_folder_in_the_table(tmp
     assert lines[CAPTURE].endswith(" | yes | 1 | 1")
     w2 = cast("dict[str, dict[str, object]]", _rows(root)[CAPTURE]["windows"])["w2"]
     assert w2["symbols"] == 0
+
+
+# --- univ3: `--rule v2|v3` ---------------------------------------------------------------------------------------
+
+
+def _root_v3(tmp_path: Path) -> Path:
+    """`_root` plus rule v3: AUSDT alone, 2022-11 .. 2022-12 (v3 cut BUSDT, which has no file)."""
+    root = _root(tmp_path)
+    catalog = Catalog.open(root / "meta" / "catalog.db")
+    row = catalog.conn.execute("select instrument_id from instrument where venue_symbol = 'AUSDT'").fetchone()
+    catalog.add_membership(int(row[0]), PIT_RULE_V3, from_ns=_ns(2022, 11), to_ns=_ns(2023, 1))
+    catalog.close()
+    return root
+
+
+def _w1(rows: object) -> dict[str, object]:
+    row = next(r for r in cast("list[dict[str, object]]", rows) if r["dataset"] == KLINES)
+    return cast("dict[str, dict[str, object]]", row["windows"])["w1"]
+
+
+def test_rule_v3_counts_coverage_against_the_v3_member_months_and_the_default_stays_v2(tmp_path: Path) -> None:
+    root = _root_v3(tmp_path)
+    v2, v3 = _w1(_fn("run")(root)), _w1(_fn("run")(root, rule=PIT_RULE_V3))
+    assert (v2["member_months"], v2["covered"], v2["coverage"]) == (3, 2, 2 / 3)
+    assert (v3["member_months"], v3["covered"], v3["coverage"]) == (2, 2, 1.0)
+
+
+def test_rule_v3_saves_under_its_own_folder_and_leaves_the_v2_rows_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root_v3(tmp_path)
+    monkeypatch.setitem(_fn("main").__globals__, "stamp", lambda: "20270101T000000Z")
+    code, text = _main("--root", str(root), "--write")  # the default: v2, the old folder
+    assert code == 0 and f"{KLINES} | 3 2022-11..2023-01 | 1 | 2/0.667 | " in text
+    old = root / "run" / "source-inventory" / "rows-20270101T000000Z.jsonl"
+    before = old.read_bytes()
+    code, text = _main("--root", str(root), "--write", "--rule", "v3")  # the same second, another folder: no clash
+    assert code == 0 and f"{KLINES} | 3 2022-11..2023-01 | 1 | 2/1.000 | " in text
+    own = root / "run" / "source-inventory-v3" / "rows-20270101T000000Z.jsonl"
+    assert _w1([json.loads(line) for line in own.read_text(encoding="utf-8").splitlines()])["member_months"] == 2
+    assert old.read_bytes() == before
+    assert [p.name for p in old.parent.iterdir()] == [old.name]

@@ -16,7 +16,7 @@ import polars as pl
 
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog, Instrument
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 from quant_research.data.lake import write_frame
 
 REPO = Path(__file__).resolve().parents[2]
@@ -256,3 +256,59 @@ def test_main_refuses_a_limit_of_zero(tmp_path: Path) -> None:
     with contextlib.redirect_stdout(buffer):
         code = _fn("main")(["--root", str(root), "--write", "--limit", "0"])
     assert code == 3 and "limit" in json.loads(buffer.getvalue())["refused"]
+
+
+# --- univ3: `--rule v2|v3` ---------------------------------------------------------------------------------------
+
+
+def _root_v3(tmp_path: Path) -> Path:
+    """`_root` plus rule v3: AUSDT alone, 2022-04 (v3 cut BUSDT, whose April ends in a tail)."""
+    root = _root(tmp_path)
+    catalog = Catalog.open(root / "meta" / "catalog.db")
+    row = catalog.conn.execute("select instrument_id from instrument where venue_symbol = 'AUSDT'").fetchone()
+    catalog.add_membership(int(row[0]), PIT_RULE_V3, from_ns=_ns(2022, 4), to_ns=_ns(2022, 5))
+    catalog.close()
+    return root
+
+
+def test_rule_v3_plans_the_v3_member_months_and_the_default_stays_v2(tmp_path: Path) -> None:
+    root = _root_v3(tmp_path)
+    run = _fn("run")
+    assert run(root, write=False, limit=None) == {"universe": PIT_RULE_V2, "keys": 3, "done": 0, "to_read": 3}
+    assert run(root, write=False, limit=None, rule=PIT_RULE_V3) == {
+        "universe": PIT_RULE_V3,
+        "keys": 1,
+        "done": 0,
+        "to_read": 1,
+    }
+
+
+def test_rule_v3_keeps_its_own_state_file_and_never_touches_the_v2_rows(tmp_path: Path) -> None:
+    root = _root_v3(tmp_path)
+    main = _fn("main")
+    v2_state = root / "run" / "dead-bars" / "rows.jsonl"
+    v3_state = root / "run" / "dead-bars-v3" / "rows.jsonl"
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        assert main(["--root", str(root), "--write", "--rule", "v3"]) == 0
+    printed = json.loads(buffer.getvalue())
+    assert (printed["universe"], printed["keys"], printed["complete"]) == (PIT_RULE_V3, 1, True)
+    assert [json.loads(line)["symbol"] for line in v3_state.read_text(encoding="utf-8").splitlines()] == ["AUSDT"]
+    assert not v2_state.exists()
+    before = v3_state.read_bytes()
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        assert main(["--root", str(root), "--write"]) == 0  # the default: rule v2, the old path, all 3 keys read
+    printed = json.loads(buffer.getvalue())
+    assert (printed["universe"], printed["keys"], printed["done"]) == (PIT_RULE_V2, 3, 3)
+    assert len(v2_state.read_text(encoding="utf-8").splitlines()) == 3
+    assert v3_state.read_bytes() == before
+
+
+def test_a_catalog_without_rows_of_the_chosen_rule_is_refused_by_its_name(tmp_path: Path) -> None:
+    root = _root(tmp_path)  # v2 rows only
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = _fn("main")(["--root", str(root), "--write", "--rule", "v3"])
+    assert code == 3 and PIT_RULE_V3 in json.loads(buffer.getvalue())["refused"]
+    assert not (root / "run").exists()

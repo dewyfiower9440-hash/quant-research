@@ -789,3 +789,19 @@ def test_a_combination_on_a_real_panel_records_the_forced_exits_of_all_its_ingre
     combo = combination((a, b), Combiner(kind="equal"))
     assert run_backtest(combo, real, catalog, ledger, config).metrics["forced_exits"] == sum(each)
     assert "forced_exits" not in run_backtest(combo, dying, catalog, ledger, config).metrics
+
+
+def test_v3_has_its_own_experiment_key_and_rule_version(panel: Panel, env: tuple[Catalog, TrialLedger]) -> None:
+    """univ3: a v3 panel is a real panel with its own `universe` in the key; v1 and v2 keys are what they were."""
+    from dataclasses import replace
+
+    from quant_research.backtest.run import real_panel
+    from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
+
+    catalog, _ = env
+    _, v2 = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V2), catalog, RunConfig(engine="event"))
+    _, v3 = experiment_config(_spec(), replace(panel, universe=PIT_RULE_V3), catalog, RunConfig(engine="event"))
+    assert v2["universe"] == "v2" and v3 == {**v2, "universe": "v3"}
+    assert real_panel(replace(panel, universe=PIT_RULE_V3))
+    assert evaluation_rules("v3") == f"funding_rule={FUNDING_RULE},tradable_rule=2,universe=v3"
+    assert evaluation_rules("v2") == f"funding_rule={FUNDING_RULE},tradable_rule=2,universe=v2"

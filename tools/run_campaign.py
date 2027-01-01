@@ -354,6 +354,51 @@ def v2_catalog_problem(catalog_path: Path) -> str | None:
         catalog.close()
 
 
+VALIDATOR_UNIVERSES = ("v1", "v2")  # what `tools/run_validator.py` can judge (it holds rule v2 out of holdout)
+
+
+def validator_hold(universe: str) -> str | None:
+    """Why a campaign's candidates are not sent to the validator outbox (univ3 review): the validator judges every
+    request on the v2 members and a request does not name its universe, so a v3 candidate would be judged on other
+    members than it was found on and spend a query. Until the validator reads v3 (its own plan) a v3 campaign
+    submits nothing. None = submit as before."""
+    if universe in VALIDATOR_UNIVERSES:
+        return None
+    return f"universe {universe}: the validator judges on v2 members only, candidates are not submitted"
+
+
+def v3_catalog_problem(root: Path) -> str | None:
+    """Why a v3 campaign must not start (univ3): the v3 rows are not the rows the last `tools/universe_v3.py
+    load-catalog --apply` recorded under the data root (no record, no rows, rows changed by hand or by a restored
+    backup), or the record was written under another exclusion list than the one pinned in code. v3 cannot be
+    recomputed here like v2: its days come from the source. None = the rows are what that load wrote."""
+    from quant_research.catalog.store import Catalog, CatalogError
+    from quant_research.catalog.universe_load import PIT_RULE_V3, rule_spans
+    from quant_research.catalog.universe_v3 import EXCLUSIONS_SHA256_V3, LOADED_FILE, rows_sha256
+
+    try:
+        record = json.loads((root / LOADED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"no readable record of a v3 load ({LOADED_FILE}): {type(e).__name__}: run tools/universe_v3.py"
+    if not isinstance(record, dict):
+        return f"{LOADED_FILE} is not a load record"
+    loaded = cast(dict[str, object], record)
+    if EXCLUSIONS_SHA256_V3 is None or loaded.get("exclusions_sha256") != EXCLUSIONS_SHA256_V3:
+        return f"{LOADED_FILE} was not written under the pinned v3 exclusion list"
+    catalog = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        have = rule_spans(catalog, PIT_RULE_V3)
+    except CatalogError as e:
+        return f"catalog {PIT_RULE_V3} rows refused: {e}"
+    finally:
+        catalog.close()
+    if not have:
+        return f"catalog has no {PIT_RULE_V3} rows: run tools/universe_v3.py load-catalog"
+    if rows_sha256(have) != loaded.get("rows_sha256"):
+        return f"catalog holds {PIT_RULE_V3} rows the last load did not write: run tools/universe_v3.py load-catalog"
+    return None
+
+
 def versions_by_area(
     cells: Sequence[Any],
     coverage: Mapping[str, Mapping[str, str]],
@@ -627,7 +672,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stage1-rule", choices=("r0", "r1", "r2"), default="r0", help="T1 stage-1 rule (ADR-067)")
     ap.add_argument("--selection-rule", choices=("funnel", "f1b"), default="funnel", help="ADR-079: f1b needs v5")
     # c3reg: the universe rule (v2 = v1 without the non-crypto products); c1 / c2 resume on the v1 default
-    ap.add_argument("--universe", choices=("v1", "v2"), default="v1", help="pit_top100 rule version (c3: v2)")
+    ap.add_argument(
+        "--universe",
+        choices=("v1", "v2", "v3"),
+        default="v1",
+        help="pit_top100 rule version (c3: v2; v3 = v2 without the contracts that stopped trading, univ3)",
+    )
     ap.add_argument("--s1-count", type=int, default=60)
     ap.add_argument("--top-k", type=int, default=5)
     ap.add_argument("--seed", type=int, default=0)
@@ -779,8 +829,8 @@ def main() -> int:
         except (ValueError, OSError) as e:
             print(json.dumps({"refused": f"absence ledger {ledger_path.name}: {type(e).__name__}: {e}"}))
             return 3
-    if config.universe == "v2":  # c3reg review: without the v2 rows every cell's panel fails and the cell retires
-        why = v2_catalog_problem(root / "meta" / "catalog.db")
+    if config.universe in ("v2", "v3"):  # c3reg review: without the rule's rows every cell's panel fails and retires
+        why = v2_catalog_problem(root / "meta" / "catalog.db") if config.universe == "v2" else v3_catalog_problem(root)
         if why is not None:
             print(json.dumps({"refused": why}))
             return 3
@@ -986,8 +1036,12 @@ def main() -> int:
         # `exhausted` (with its power interval; needs the harness recovery at this N). Never an absence: the rho
         # bound's coverage is not confirmed (RHO_UPPER_COVERAGE_OK), so `rho_bound_usable` is that constant.
         # v2.3 step 9 (B10): new candidates go to the validator outbox at the end of every tick (research.lock held)
-        sent = submit_campaign_candidates(research, state.history, rule=DecisionRule(), now_ns=time.time_ns())
-        print(json.dumps({"validator_submitted": sent.submitted, "validator_skipped": sent.skipped}))
+        held = validator_hold(config.universe)
+        if held is None:
+            sent = submit_campaign_candidates(research, state.history, rule=DecisionRule(), now_ns=time.time_ns())
+            print(json.dumps({"validator_submitted": sent.submitted, "validator_skipped": sent.skipped}))
+        else:  # the candidates stay in the campaign's history: nothing is lost, nothing is judged on other members
+            print(json.dumps({"validator_submitted": 0, "validator_held": held}))
         # After the submission, and never fatal (review): a ledger problem must not cost the tick its report.
         if recovery is not None and config.family_budget is not None:
             found_z4, planted_z4 = recovery

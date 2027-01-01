@@ -17,6 +17,7 @@ import pytest
 
 from quant_research.backtest.panel import Panel, PanelConfig, assemble, decision_grid, settlements
 from quant_research.catalog.epochs import EPOCH2_WINDOWS
+from quant_research.catalog.universe_load import PIT_RULE_V3
 
 REPO = Path(__file__).resolve().parents[2]
 TOOL = runpy.run_path(str(REPO / "tools" / "audit_values.py"))
@@ -281,3 +282,55 @@ def test_read_cached_reuses_shards_and_never_builds_one(tmp_path: Path) -> None:
         assert sorted(p.name for p in (tmp_path / "cache").iterdir()) == before  # nothing built
     finally:
         catalog.close()
+
+
+# --- univ3: `--rule v2|v3` ---------------------------------------------------------------------------------------
+
+
+def _with_v3(root: Path) -> Path:
+    """Rule v3 beside `make_root`'s v2 row: BUSDT, a member in January and February 2020 (two bars keys, not one)."""
+    conn = sqlite3.connect(root / "meta" / "catalog.db")
+    conn.execute("insert into instrument values (2, 'BUSDT')")
+    conn.execute("insert into universe_membership values (2, ?, ?, ?)", (PIT_RULE_V3, T0, JAN_END + 29 * D))
+    conn.commit()
+    conn.close()
+    return root
+
+
+def test_rule_v3_plans_the_v3_members_and_a_rule_without_rows_is_refused_by_its_name(root: Path) -> None:
+    code, out = _run(["--root", str(root), "--rule", "v3"])
+    assert code == 3 and PIT_RULE_V3 in out["refused"]  # `make_root` holds v1 and v2 rows only
+    _with_v3(root)
+    assert _run(["--root", str(root)]) == _run(["--root", str(root), "--rule", "v2"])
+    assert _run(["--root", str(root)])[1]["keys"] == 4  # the default still plans v2's AUSDT
+    code, out = _run(["--root", str(root), "--rule", "v3"])
+    assert code == 0 and out == {"keys": 5, "by_kind": {"bars": 2, "funding": 1, "panel": 2}, "done": 0}
+    assert not (root / "run").exists()
+
+
+def test_rule_v3_keeps_its_own_state_and_loads_the_panels_of_its_rule(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_v3(root)
+    write(root, KLINES, "20210301T000000000Z", minutes(31))
+    loaded: list[str] = []
+
+    def panels_of(root_: Path, *, rule: str) -> dict[str, tuple[Panel, list[str]]]:
+        loaded.append(rule)
+        return fake_panels(root_)
+
+    monkeypatch.setitem(MAIN.__globals__, "load_panels", panels_of)
+    code, out = _run(["--root", str(root), "--run"])  # the default: v2, the old path, the v2 loader (`LOAD_PANELS`)
+    assert (code, out) == (0, {"written": 4, "done": 4, "keys": 4})
+    v2_state = root / "run" / "value-audit" / "rows.jsonl"
+    before = v2_state.read_bytes()
+    assert loaded == [] and [p.name for p in (root / "run").iterdir()] == ["value-audit"]
+    code, out = _run(["--root", str(root), "--run", "--rule", "v3"])
+    assert (code, out) == (0, {"written": 5, "done": 5, "keys": 5})  # nothing of the v2 state counts as done
+    assert loaded == [PIT_RULE_V3]
+    v3_state = root / "run" / "value-audit-v3" / "rows.jsonl"
+    keys = [json.loads(line)["key"] for line in v3_state.read_text(encoding="utf-8").splitlines()]
+    assert sorted(keys) == ["bars|BUSDT|2020-01", "bars|BUSDT|2020-02", "funding|BUSDT|w1", "panel|w1|", "panel|w2|"]
+    assert v2_state.read_bytes() == before
+    assert _run(["--root", str(root), "--report", "--rule", "v3"])[0] == 0
+    assert _run(["--root", str(root), "--rule", "v3"])[1]["done"] == 5 and _run(["--root", str(root)])[1]["done"] == 4

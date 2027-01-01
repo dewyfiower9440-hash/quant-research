@@ -115,7 +115,9 @@ SR_METRIC: dict[str, str] = {"raw": "sr_daily", "residual": "sr_residual_daily"}
 # ADR-079: "funnel" = S1 sample -> promotion -> S2 -> the best S2's S3 (every campaign before); "f1b" = the 1d rule
 # cells combine the top of their whole signal grid at the reference structure (`search.f1b`)
 SelectionRule = Literal["funnel", "f1b"]
-UniverseVersion = Literal["v1", "v2"]  # c3reg: rule pit_top100.v1 / .v2 (`catalog.universe_load.UNIVERSE_RULES`)
+UniverseVersion = Literal[
+    "v1", "v2", "v3"
+]  # c3reg, univ3: rule pit_top100.v1 / .v2 / .v3 (`catalog.universe_load.UNIVERSE_RULES`)
 # ADR-085 C1 (powerplan P4a): what the cross S3 runs on. "confirmation" = the other window's confirmation split
 # (ADR-049 decision 3, every campaign before); "evaluation" = the other window's whole evaluation span
 # (`evaluation_span`: selection start to window end). Selection, the own S3, the pooling and the N are the same
@@ -223,8 +225,8 @@ class CampaignConfig:
             found, planted = self.harness_recovery
             if not 0 < found <= planted:
                 raise ValueError(f"harness_recovery: 0 < found <= planted, got {self.harness_recovery!r}")
-        if self.universe not in ("v1", "v2"):
-            raise ValueError(f"universe must be 'v1' or 'v2', got {self.universe!r}")
+        if self.universe not in ("v1", "v2", "v3"):
+            raise ValueError(f"universe must be 'v1', 'v2' or 'v3', got {self.universe!r}")
         if not (math.isfinite(self.min_s1_exposure) and self.min_s1_exposure >= 0.0):
             raise ValueError(f"min_s1_exposure must be finite and >= 0, got {self.min_s1_exposure}")
         if self.n_cap is not None and self.n_cap < 1:

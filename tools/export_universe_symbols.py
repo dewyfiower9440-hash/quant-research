@@ -1,12 +1,15 @@
-"""tradepath2a (2026-12-28): the current members of universe v2, as a file the two collectors read.
+"""tradepath2a (2026-12-28): the current members of the universe (rule v2, or v3), as a file the collectors read.
 
     uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data            # dry run: prints only
     uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data --write    # writes the file
+    uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data --rule v3  # rule v3 (dry run)
 
 D0 never opens the catalog and T0 picks its symbols from a live ranking, so neither knows the universe the
-validator judges on. This tool reads the catalog's `universe_membership` rows of rule v2 (read only, nothing else)
-and writes `<root>/run/universe-symbols.json`: D0's `binance-klines-1m` / `binance-klines-backfill` fetch exactly
-these symbols, T0 adds them to its quote list.
+validator judges on (rule v2). This tool reads the catalog's `universe_membership` rows of one rule (read only,
+nothing else): `--rule v2` (the default) writes `<root>/run/universe-symbols.json`, the file D0's
+`binance-klines-1m` / `binance-klines-backfill` fetch exactly and T0 adds to its quote list; `--rule v3` reads the
+rows of rule v3 and writes `<root>/run/universe-symbols-v3.json`, which no collector reads, so the v2 file is never
+replaced by another rule's members.
 
 Members: the open spans (`to_ns` null) when the rule has any; otherwise the spans that end at the rule's last
 boundary, i.e. the members of the last month the catalog covers. `as_of_month` names that month and `stale` says it
@@ -28,9 +31,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 
 OUT = Path("run") / "universe-symbols.json"
+RULES = {"v2": PIT_RULE_V2, "v3": PIT_RULE_V3}  # `--rule`: the universe membership the tool reads
 STALE_AFTER_NS = 31 * 86_400 * 10**9
 Row = tuple[str, int, int | None]
 
@@ -42,6 +46,11 @@ def rows_of(conn: sqlite3.Connection, rule: str) -> list[Row]:
         (rule,),
     ).fetchall()
     return [(str(s), int(a), None if b is None else int(b)) for s, a, b in got]
+
+
+def out_of(rule: str) -> Path:
+    """The file a rule's members go to: v2 keeps the collectors' file, another rule gets its own (`-v3`)."""
+    return OUT if rule == PIT_RULE_V2 else OUT.with_name(f"{OUT.stem}-{rule.rsplit('.', 1)[-1]}{OUT.suffix}")
 
 
 def current_members(rows: Sequence[Row]) -> tuple[list[str], int]:
@@ -81,12 +90,14 @@ def write_whole(path: Path, text: str) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="export the current universe v2 members for the collectors")
+    parser = argparse.ArgumentParser(description="export the current universe members for the collectors")
     parser.add_argument("--root", type=Path, required=True, help="the data root (qr-data)")
     parser.add_argument("--write", action="store_true", help="write run/universe-symbols.json (default: print only)")
+    parser.add_argument("--rule", choices=sorted(RULES), default="v2", help="the universe rule (default v2)")
     parser.add_argument("--now", default=None, help="ISO time with an offset, for the `stale` flag (default: now)")
     args = parser.parse_args(argv)
     root = cast("Path", args.root)
+    rule = RULES[cast("str", args.rule)]
     db = root / "meta" / "catalog.db"
     if not db.is_file():
         print(json.dumps({"refused": f"no catalog at {db}"}))
@@ -97,16 +108,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 3
     conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)  # as_uri escapes `?` and `#` in the path
     try:
-        rows = rows_of(conn, PIT_RULE_V2)
+        rows = rows_of(conn, rule)
     finally:
         conn.close()
     symbols, as_of_ns = current_members(rows)
     if not symbols:
-        print(json.dumps({"refused": f"the catalog has no member of {PIT_RULE_V2}"}))
+        print(json.dumps({"refused": f"the catalog has no member of {rule}"}))
         return 3
     now_ns = int(now.timestamp()) * 10**9
     result: dict[str, object] = {
-        "rule": PIT_RULE_V2,
+        "rule": rule,
         "as_of_ns": as_of_ns,
         "as_of_month": month_of(as_of_ns),
         "stale": now_ns - as_of_ns > STALE_AFTER_NS,
@@ -116,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     text = json.dumps(result, ensure_ascii=False)
     if args.write:
-        write_whole(root / OUT, text + "\n")
+        write_whole(root / out_of(rule), text + "\n")
     print(text)
     return 0
 

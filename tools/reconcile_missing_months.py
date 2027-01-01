@@ -2,6 +2,7 @@
 
     uv run python tools/reconcile_missing_months.py --root /home/csh/dev/qr-data            # print
     uv run python tools/reconcile_missing_months.py --root /home/csh/dev/qr-data --write    # and save
+    uv run python tools/reconcile_missing_months.py --root /home/csh/dev/qr-data --rule v3  # rule v3's members
 
 For the universe v2 members and the months of w1 / w2 only, per dataset (futures, mark, index and premium 1m klines,
 funding): the (symbol, month) pairs with no lake file (file NAMES only: nothing is opened), and for each symbol
@@ -17,7 +18,8 @@ lake holds files of is a `listing_contradiction`: the run finishes, prints, exit
 
 Read-only on the catalog; it downloads no archive. A listing that fails or is not a listing is refused (exit 3):
 it is never counted as "the source has nothing". `--write` saves `run/missing-months/reconcile-<UTC>.json` and
-never overwrites. Exit 0 done, 3 refused.
+never overwrites. `--rule v3` takes the members of universe v3 instead of v2 and saves under
+`run/missing-months-v3/`. Exit 0 done, 3 refused.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ import httpx
 
 from quant_research.bulk.s3 import listing
 from quant_research.catalog.store import Catalog
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 from quant_research.data.missing_months import (
     Span,
     absent_kind,
@@ -50,6 +52,7 @@ from quant_research.data.missing_months import (
 from quant_research.errors import AppError
 
 OUT_DIR = "missing-months"
+RULES = {"v2": PIT_RULE_V2, "v3": PIT_RULE_V3}  # `--rule`: the universe membership the tool reads
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # as tools/run_campaign.py
 # dataset -> (monthly prefix, daily prefix or None); `{s}` is the contract (tools/bulk_download.py, bulk_extras.py)
 SOURCES: dict[str, tuple[str, str | None]] = {
@@ -86,11 +89,17 @@ def windows_ns() -> list[tuple[int, int]]:
     return [(_ns(*first), _ns(*end)) for first, end in WINDOWS.values()]
 
 
-def membership(conn: sqlite3.Connection) -> dict[str, list[Span]]:
+def out_dir_of(rule: str) -> str:
+    """The folder under `run/` a rule's records go to: v2 keeps the old one, another rule gets its own (`-v3`), so
+    the records of two rules are never mixed."""
+    return OUT_DIR if rule == PIT_RULE_V2 else f"{OUT_DIR}-{rule.rsplit('.', 1)[-1]}"
+
+
+def membership(conn: sqlite3.Connection, rule: str = PIT_RULE_V2) -> dict[str, list[Span]]:
     rows = conn.execute(
         "select i.venue_symbol, m.from_ns, m.to_ns from universe_membership m join instrument i using (instrument_id) "
         "where m.rule_version = ? order by 1, 2",
-        (PIT_RULE_V2,),
+        (rule,),
     ).fetchall()
     out: dict[str, list[Span]] = {}
     for symbol, lo, hi in rows:
@@ -117,17 +126,17 @@ def window_problem(catalog: Catalog) -> str | None:
     return None
 
 
-def run(root: Path, lister: Lister, *, pause: float = 0.2) -> dict[str, object]:
+def run(root: Path, lister: Lister, *, pause: float = 0.2, rule: str = PIT_RULE_V2) -> dict[str, object]:
     catalog = Catalog(sqlite3.connect(f"file:{(root / 'meta' / 'catalog.db').as_posix()}?mode=ro", uri=True))
     try:
         problem = window_problem(catalog)
         if problem is not None:
             raise ValueError(problem)
-        spans = membership(catalog.conn)
+        spans = membership(catalog.conn, rule)
     finally:
         catalog.close()
     if not spans:
-        raise ValueError(f"the catalog has no rows of {PIT_RULE_V2}")
+        raise ValueError(f"the catalog has no rows of {rule}")
     months_of = {symbol: member_months(s, windows_ns()) for symbol, s in spans.items()}
     present: dict[tuple[str, str], set[str]] = {}
     rows: list[dict[str, object]] = []
@@ -215,7 +224,7 @@ def run(root: Path, lister: Lister, *, pause: float = 0.2) -> dict[str, object]:
     return {
         **refused,
         "contract_counts": contract,
-        "universe": PIT_RULE_V2,
+        "universe": rule,
         "windows": {name: list(map(list, span)) for name, span in WINDOWS.items()},
         "members": len(months_of),
         "member_months": sum(len(m) for m in months_of.values()),
@@ -241,14 +250,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, required=True, help="the data root (qr-data)")
     parser.add_argument("--write", action="store_true", help="save the result under run/missing-months/")
     parser.add_argument("--pause", type=float, default=0.2, help="seconds between listing requests")
+    parser.add_argument("--rule", choices=sorted(RULES), default="v2", help="the universe rule (default v2)")
     args = parser.parse_args(argv)
     root = cast("Path", args.root)
+    rule = RULES[cast("str", args.rule)]
     if not (root / "meta" / "catalog.db").is_file():
         print(json.dumps({"refused": f"no catalog at {root / 'meta' / 'catalog.db'}"}))
         return 3
     try:
         with source_lister() as lister:
-            result = run(root, lister, pause=float(args.pause))
+            result = run(root, lister, pause=float(args.pause), rule=rule)
     except (ValueError, AppError, OSError, sqlite3.Error, httpx.HTTPError) as e:
         print(json.dumps({"refused": f"{type(e).__name__}: {e}"}))
         return 3
@@ -257,7 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(text)
         return 3
     if args.write:
-        out_dir = root / "run" / OUT_DIR
+        out_dir = root / "run" / out_dir_of(rule)
         path = out_dir / f"reconcile-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
         try:
             out_dir.mkdir(parents=True, exist_ok=True)

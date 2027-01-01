@@ -15,7 +15,7 @@ import httpx
 
 from quant_research.catalog.bootstrap import bootstrap
 from quant_research.catalog.store import Catalog, Instrument
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 
 REPO = Path(__file__).resolve().parents[2]
 TOOL = runpy.run_path(str(REPO / "tools" / "reconcile_missing_months.py"))
@@ -343,3 +343,57 @@ def test_main_prints_the_result_even_when_it_cannot_be_saved(tmp_path: Path) -> 
     assert code == 3
     printed = json.loads(buffer.getvalue())
     assert printed["counts"][MARK]["monthly_available"] == 1 and "not saved" in printed["refused"]
+
+
+# --- univ3: `--rule v2|v3` ---------------------------------------------------------------------------------------
+
+
+def _root_v3(tmp_path: Path) -> Path:
+    """`_root` plus rule v3: AUSDT a member 2022-04 .. 2022-05 only (v3 cut the month its files end before)."""
+    root = _root(tmp_path)
+    catalog = Catalog.open(root / "meta" / "catalog.db")
+    row = catalog.conn.execute("select instrument_id from instrument where venue_symbol = 'AUSDT'").fetchone()
+    catalog.add_membership(int(row[0]), PIT_RULE_V3, from_ns=_ns(2022, 4), to_ns=_ns(2022, 6))
+    catalog.close()
+    return root
+
+
+def test_rule_v3_takes_the_v3_member_months_and_the_default_stays_v2(tmp_path: Path) -> None:
+    root = _root_v3(tmp_path)
+    run = _fn("run")
+    v2 = cast("dict[str, object]", run(root, _lister([]), pause=0.0))
+    v3 = cast("dict[str, object]", run(root, _lister([]), pause=0.0, rule=PIT_RULE_V3))
+    assert (v2["universe"], v2["members"], v2["member_months"]) == (PIT_RULE_V2, 2, 4)
+    assert (v3["universe"], v3["members"], v3["member_months"]) == (PIT_RULE_V3, 1, 2)
+    months = {(r["dataset"], r["month"]) for r in cast("list[dict[str, object]]", v3["rows"])}
+    assert months == {(MARK, "2022-05")}  # 2022-06 is no member month of v3, so it is not missing there
+    assert (KLINES, "2022-06") in {(r["dataset"], r["month"]) for r in cast("list[dict[str, object]]", v2["rows"])}
+
+
+def test_rule_v3_saves_under_its_own_folder_and_a_rule_without_rows_is_refused_by_its_name(tmp_path: Path) -> None:
+    (tmp_path / "both").mkdir()
+    (tmp_path / "v2").mkdir()
+    root = _root_v3(tmp_path / "both")
+    main = _fn("main")
+    saved = main.__globals__["source_lister"]
+    main.__globals__["source_lister"] = lambda: contextlib.nullcontext(_lister([]))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["--root", str(root), "--write", "--pause", "0"]) == 0  # the default: v2, the old folder
+        old = sorted((root / "run" / "missing-months").iterdir())
+        before = old[0].read_bytes()
+        assert len(old) == 1 and json.loads(before)["universe"] == PIT_RULE_V2
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["--root", str(root), "--write", "--pause", "0", "--rule", "v3"]) == 0
+        own = sorted((root / "run" / "missing-months-v3").iterdir())
+        assert len(own) == 1 and own[0].name.startswith("reconcile-")
+        assert json.loads(own[0].read_text(encoding="utf-8"))["universe"] == PIT_RULE_V3
+        assert sorted((root / "run" / "missing-months").iterdir()) == old and old[0].read_bytes() == before
+        only_v2 = _root(tmp_path / "v2")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--root", str(only_v2), "--write", "--pause", "0", "--rule", "v3"])
+        assert code == 3 and PIT_RULE_V3 in json.loads(buffer.getvalue())["refused"]
+        assert not (only_v2 / "run").exists()
+    finally:
+        main.__globals__["source_lister"] = saved

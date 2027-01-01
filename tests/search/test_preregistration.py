@@ -463,3 +463,12 @@ def test_the_identity_digest_is_the_sorted_json_sha256() -> None:
     identity = CampaignConfig(space_version=5).identity()
     text = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     assert pr.identity_digest(identity) == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_a_registration_may_name_universe_v3() -> None:
+    """univ3: the check reads the universe through `UNIVERSE_RULES`, so a v3 registration parses and its identity
+    differs from the v2 one."""
+    v3 = {**_campaign(), "universe": "v3"}
+    reg = _reg(campaign=v3, identity_sha256=_identity_sha(v3))
+    assert pr.campaign_config(reg.campaign).universe == "v3"
+    assert _identity_sha(v3) != _identity_sha(_campaign())

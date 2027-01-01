@@ -17,7 +17,7 @@ import polars as pl
 import pytest
 
 from quant_research.backtest.panel import Panel, PanelConfig
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 from quant_research.strategy.templates import ALL_FAMILIES
 
 REPO = Path(__file__).resolve().parents[2]
@@ -388,3 +388,61 @@ def test_the_tools_windows_are_the_campaigns_windows() -> None:
     campaign = runpy.run_path(str(REPO / "tools" / "run_campaign.py"))
     audit = runpy.run_path(str(REPO / "tools" / "audit_values.py"))
     assert TOOL["WINDOWS"] == campaign["WINDOWS"] == audit["WINDOWS"]
+
+
+# --- univ3: `--rule v2|v3` ---------------------------------------------------------------------------------------
+
+
+def test_build_panels_reads_the_members_of_the_rule_it_is_given(tmp_path: Path) -> None:
+    from quant_research.catalog.bootstrap import bootstrap
+    from quant_research.catalog.store import Catalog, Instrument
+
+    (tmp_path / "meta").mkdir()
+    catalog = Catalog.open(tmp_path / "meta" / "catalog.db")
+    bootstrap(catalog)
+    for symbol, rules in (("AUSDT", (PIT_RULE_V2, PIT_RULE_V3)), ("BUSDT", (PIT_RULE_V2,))):  # v3 cut BUSDT
+        iid = catalog.add_instrument(Instrument("binance", symbol, symbol[:-4], "USDT", "usdm_perp"))
+        for rule in rules:
+            catalog.add_membership(iid, rule, from_ns=_ns(2020, 1), to_ns=None)
+        for year, month in ((2022, 12), (2026, 6)):
+            _lake_month(tmp_path, symbol, year, month, 3)
+    catalog.close()
+    build = _fn("build_panels")
+    with contextlib.redirect_stdout(io.StringIO()):
+        v2 = cast("dict[str, tuple[Panel, list[str]]]", build(tmp_path))
+        v3 = cast("dict[str, tuple[Panel, list[str]]]", build(tmp_path, rule=PIT_RULE_V3))
+    for name in ("w1", "w2"):
+        assert sorted(v2[name][0].frame["symbol"].unique().to_list()) == ["AUSDT", "BUSDT"]
+        assert v3[name][0].frame["symbol"].unique().to_list() == ["AUSDT"]
+    assert (v2["w1"][0].universe, v3["w1"][0].universe) == (PIT_RULE_V2, PIT_RULE_V3)
+
+
+def test_main_with_rule_v3_loads_marks_and_saves_under_v3_and_the_default_stays_v2(tmp_path: Path) -> None:
+    main = _fn("main")
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta" / "catalog.db").write_bytes(b"")
+    asked: list[str] = []
+
+    def loader(_root: Path, *, rule: str = PIT_RULE_V2) -> dict[str, tuple[Panel, list[str]]]:
+        asked.append(rule)
+        return {"w1": (_hand_panel(), [])}
+
+    def rows_of(folder: str) -> tuple[Path, list[dict[str, object]]]:
+        files = sorted((tmp_path / "run" / folder).iterdir())
+        assert len(files) == 1 and files[0].name.startswith("exposure-")
+        return files[0], cast("list[dict[str, object]]", json.loads(files[0].read_text(encoding="utf-8"))["rows"])
+
+    saved = main.__globals__["build_panels"]
+    main.__globals__["build_panels"] = loader
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["--root", str(tmp_path), "--build", "--write"]) == 0  # the default: v2, the old folder
+            old, v2 = rows_of("dead-exposure")
+            before = old.read_bytes()
+            assert main(["--root", str(tmp_path), "--build", "--write", "--rule", "v3"]) == 0
+    finally:
+        main.__globals__["build_panels"] = saved
+    assert asked == [PIT_RULE_V2, PIT_RULE_V3]
+    own, v3 = rows_of("dead-exposure-v3")
+    assert v2[-1]["universe"] == PIT_RULE_V2 and v3[-1]["universe"] == PIT_RULE_V3
+    assert rows_of("dead-exposure")[0] == old and old.read_bytes() == before and own != old

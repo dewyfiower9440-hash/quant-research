@@ -2,6 +2,7 @@
 
     uv run python tools/source_inventory.py --root /home/csh/dev/qr-data            # print
     uv run python tools/source_inventory.py --root /home/csh/dev/qr-data --write    # and save
+    uv run python tools/source_inventory.py --root /home/csh/dev/qr-data --rule v3  # coverage of rule v3's members
 
 For every dataset the catalog names or the lake has a folder of: the months with files, the symbols they are stored
 under, the count inside the research windows w1 / w2 (months with files, symbols, and how many of the universe v2
@@ -14,6 +15,8 @@ It lists folders and file NAMES and reads the catalog read-only. It opens no lak
 shows nothing about how a dataset relates to returns. A name it cannot place is counted (`unplaced`), never dropped.
 `--write` saves `run/source-inventory/rows-<UTC>.jsonl` (one row per dataset; a new file per run, so the inventory
 can be taken again after a fetch) and never overwrites. The first run (2026-12-29) is `rows.jsonl`.
+`--rule v3` counts the coverage against the member months of universe v3 instead of v2 and saves under
+`run/source-inventory-v3/` (a row does not name its rule: the folder does).
 Exit 0 done, 3 refused.
 """
 
@@ -29,13 +32,14 @@ from pathlib import Path
 from typing import cast
 
 from quant_research.catalog.store import Catalog, CatalogError
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 from quant_research.data.missing_months import Span
 from quant_research.data.source_inventory import bulk_symbol, folder_kind, summary
 from quant_research.errors import AppError
 
 OUT_DIR = "source-inventory"
 OUT_NAME = "rows-{stamp}.jsonl"
+RULES = {"v2": PIT_RULE_V2, "v3": PIT_RULE_V3}  # `--rule`: the universe membership the tool reads
 WINDOWS = {"w1": ((2020, 1), (2023, 1)), "w2": ((2024, 12), (2026, 7))}  # as tools/run_campaign.py
 
 
@@ -52,11 +56,17 @@ def windows_ns() -> dict[str, tuple[int, int]]:
     return {name: (_ns(*first), _ns(*end)) for name, (first, end) in WINDOWS.items()}
 
 
-def membership(conn: sqlite3.Connection) -> dict[str, list[Span]]:
+def out_dir_of(rule: str) -> str:
+    """The folder under `run/` a rule's records go to: v2 keeps the old one, another rule gets its own (`-v3`), so
+    the records of two rules are never mixed."""
+    return OUT_DIR if rule == PIT_RULE_V2 else f"{OUT_DIR}-{rule.rsplit('.', 1)[-1]}"
+
+
+def membership(conn: sqlite3.Connection, rule: str = PIT_RULE_V2) -> dict[str, list[Span]]:
     rows = conn.execute(
         "select i.venue_symbol, m.from_ns, m.to_ns from universe_membership m join instrument i using (instrument_id) "
         "where m.rule_version = ? order by 1, 2",
-        (PIT_RULE_V2,),
+        (rule,),
     ).fetchall()
     out: dict[str, list[Span]] = {}
     for symbol, lo, hi in rows:
@@ -92,14 +102,14 @@ def scan(folder: Path) -> tuple[dict[str, set[str]], list[str], int]:
     return files, days, unplaced
 
 
-def run(root: Path) -> list[dict[str, object]]:
+def run(root: Path, *, rule: str = PIT_RULE_V2) -> list[dict[str, object]]:
     lake = root / "lake"
     if not lake.is_dir():
         raise ValueError(f"no lake folder at {lake}")
     catalog = Catalog(sqlite3.connect(f"file:{(root / 'meta' / 'catalog.db').as_posix()}?mode=ro", uri=True))
     try:
         registered = [str(r[0]) for r in catalog.conn.execute("select dataset_id from dataset order by 1")]
-        members = membership(catalog.conn)
+        members = membership(catalog.conn, rule)
         policies: dict[str, tuple[list[tuple[int, int]] | None, int | None]] = {}
         folders = sorted(f.name for f in lake.iterdir() if f.is_dir())
         for dataset in sorted({*registered, *folders}):
@@ -163,17 +173,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="what the lake holds of every dataset, from file names alone")
     parser.add_argument("--root", type=Path, required=True, help="the data root (qr-data)")
     parser.add_argument("--write", action="store_true", help="save the rows under run/source-inventory/")
+    parser.add_argument("--rule", choices=sorted(RULES), default="v2", help="the universe rule (default v2)")
     args = parser.parse_args(argv)
     root = cast("Path", args.root)
+    rule = RULES[cast("str", args.rule)]
     if not (root / "meta" / "catalog.db").is_file():
         print(json.dumps({"refused": f"no catalog at {root / 'meta' / 'catalog.db'}"}))
         return 3
-    path = root / "run" / OUT_DIR / OUT_NAME.format(stamp=stamp())
+    path = root / "run" / out_dir_of(rule) / OUT_NAME.format(stamp=stamp())
     if args.write and path.exists():
         print(json.dumps({"refused": f"{path} exists: the inventory never overwrites"}))
         return 3
     try:
-        rows = run(root)
+        rows = run(root, rule=rule)
     except (ValueError, AppError, OSError, sqlite3.Error) as e:
         print(json.dumps({"refused": f"{type(e).__name__}: {e}"}))
         return 3

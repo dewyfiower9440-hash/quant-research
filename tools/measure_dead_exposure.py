@@ -4,6 +4,7 @@ without volatility and on stale bars. Read-only and no performance: it calls `pr
 
     uv run python tools/measure_dead_exposure.py --root /home/csh/dev/qr-data            # print the rows
     uv run python tools/measure_dead_exposure.py --root /home/csh/dev/qr-data --write    # and save them
+    uv run python tools/measure_dead_exposure.py --root /home/csh/dev/qr-data --rule v3  # universe v3's panels
 
 The sample is fixed by ADR-087: every family of `ALL_FAMILIES` with a 1d space in `SPACES_V5`, at
 `reference_struct(space, sizing=s)` for each sizing `s` the space registers, the first point of `signal_grid`;
@@ -17,11 +18,15 @@ error stops the run. Exit 0 done, 2 the research lock is held, 3 refused.
 (writes under `cache/panels`, opens the lake files of the research-window months) and refuses a panel whose files
 name a month outside the research windows (value audit F2). Since `STORE_VERSION` 3 the shards built before btfix
 match no key, so without `--build` the tool refuses until they exist.
+
+`--rule v3` measures on the panels of universe v3 (its own shards: the rule is in the shard key) and saves under
+`run/dead-exposure-v3/`; the default is v2 and `run/dead-exposure/`.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import runpy
 import sys
@@ -39,7 +44,7 @@ from quant_research.adapters.jobhost import limit_polars_threads
 from quant_research.backtest.market import prepare
 from quant_research.backtest.panel import DAY_NS, Panel, PanelConfig, select_top_liquidity
 from quant_research.backtest.run import real_panel
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 from quant_research.data.access import months_in_windows
 from quant_research.errors import AppError
 from quant_research.strategy.compile import compile_spec
@@ -49,6 +54,7 @@ from quant_research.strategy.spec import StrategySpec
 from quant_research.strategy.templates import ALL_FAMILIES
 
 OUT_DIR = "dead-exposure"
+RULES = {"v2": PIT_RULE_V2, "v3": PIT_RULE_V3}  # `--rule`: the universe membership the tool reads
 Bools = npt.NDArray[np.bool_]
 Loader = Callable[[Path], dict[str, tuple[Panel, list[str]]]]
 Measure = Callable[[Panel, StrategySpec], dict[str, float | int]]
@@ -56,6 +62,11 @@ Measure = Callable[[Panel, StrategySpec], dict[str, float | int]]
 
 class MissingInput(AppError):
     """A point reads a column the cached panel does not carry (metrics / spot inputs live in other shards)."""
+
+
+def out_dir_of(rule: str) -> str:
+    """The folder under `run/` a rule's rows go to: v2 keeps the old one, another rule gets its own (`-v3`)."""
+    return OUT_DIR if rule == PIT_RULE_V2 else f"{OUT_DIR}-{rule.rsplit('.', 1)[-1]}"
 
 
 def sample() -> list[tuple[str, str, StrategySpec]]:
@@ -191,7 +202,7 @@ def outside_months(files: Sequence[tuple[str, int]], windows: Sequence[tuple[int
     return [m for m in months if m not in inside]
 
 
-def build_panels(root: Path) -> dict[str, tuple[Panel, list[str]]]:
+def build_panels(root: Path, *, rule: str = PIT_RULE_V2) -> dict[str, tuple[Panel, list[str]]]:
     """The two 1d research panels through `load_universe_panel`, which BUILDS the shards the cache lacks (the keys
     and datasets a campaign uses, so those runs reuse them). Read-only catalog, under the research lock. A panel
     whose files name a month outside the research windows is refused before anything is measured."""
@@ -213,7 +224,7 @@ def build_panels(root: Path) -> dict[str, tuple[Panel, list[str]]]:
             store = PanelStore(root / "cache" / "panels")
             for name, (first, end) in WINDOWS.items():
                 loaded = load_universe_panel(
-                    pit, root, store, Window(ns(*first), ns(*end)), PanelConfig(DAY_NS), top_m=None, rule=PIT_RULE_V2
+                    pit, root, store, Window(ns(*first), ns(*end)), PanelConfig(DAY_NS), top_m=None, rule=rule
                 )
                 print(json.dumps({"panel": name, "built": loaded.built, "reused": loaded.reused}), flush=True)
                 # twice: against the catalog's windows (what the loader filtered by) and against this tool's own
@@ -239,14 +250,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, required=True, help="the data root (qr-data)")
     parser.add_argument("--write", action="store_true", help="save the rows under run/dead-exposure/")
     parser.add_argument("--build", action="store_true", help="build the shards the cache lacks (default: cache only)")
+    parser.add_argument("--rule", choices=sorted(RULES), default="v2", help="the universe rule (default v2)")
     args = parser.parse_args(argv)
     root = cast("Path", args.root)
+    rule = RULES[cast("str", args.rule)]
     if not (root / "meta" / "catalog.db").is_file():
         print(json.dumps({"refused": f"no catalog at {root / 'meta' / 'catalog.db'}"}))
         return 3
     audit = runpy.run_path(str(Path(__file__).with_name("audit_values.py")))
     try:
-        rows = run(root, build_panels if args.build else cast("Loader", audit["load_panels"]))
+        loader: Loader = build_panels if args.build else cast("Loader", audit["load_panels"])
+        if rule != PIT_RULE_V2:  # both loaders take the rule by keyword; the default call stays as it was
+            loader = functools.partial(loader, rule=rule)
+        rows = run(root, loader, rule=rule)
     except AlreadyRunningError as e:
         print(json.dumps({"refused": f"another research process holds run/research.lock: {e}"}))
         return 2
@@ -255,7 +271,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 3
     text = json.dumps({"rows": rows}, indent=1, sort_keys=True)
     if args.write:
-        out_dir = root / "run" / OUT_DIR
+        out_dir = root / "run" / out_dir_of(rule)
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         (out_dir / f"exposure-{stamp}.json").write_text(text + "\n", encoding="utf-8")

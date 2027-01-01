@@ -557,3 +557,72 @@ def test_a_resume_with_another_ridge_setting_is_refused() -> None:
         assert resumable(changed, changed, [])
         assert not resumable(plain, changed, []) and not resumable(changed, plain, [])
         assert not resumable(changed, another, [])
+
+
+def test_v3_is_a_universe_of_its_own_and_v1_v2_identities_stay(tmp_path: Path) -> None:
+    """univ3: v3 is named in the identity like v2 (v1 stays left out), so a v2 run never resumes as v3."""
+    from quant_research.search.campaign_runner import CampaignConfig
+
+    v1 = CampaignConfig(space_version=5, selection_sr="residual").identity()
+    v2 = CampaignConfig(space_version=5, selection_sr="residual", universe="v2").identity()
+    v3 = CampaignConfig(space_version=5, selection_sr="residual", universe="v3").identity()
+    assert "universe" not in v1 and v2["universe"] == "v2" and v3 == {**v2, "universe": "v3"}
+    run = {"grid": ["g"], "grid_mode": "priority", "space_version": 5, "n_rule": "cell", "seed": 1}
+    assert not resumable(run | {"config": v2}, run | {"config": v3}, [])
+    with pytest.raises(ValueError, match="'v1', 'v2' or 'v3'"):
+        CampaignConfig(space_version=5, universe=cast(Any, "v4"))
+
+
+def test_a_v3_campaign_needs_the_rows_the_last_load_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """univ3: v3 cannot be recomputed by the campaign tool (its days come from the source), so the catalog's v3
+    rows must be the ones `tools/universe_v3.py load-catalog --apply` recorded, under the pinned exclusion list."""
+    import quant_research.catalog.universe_v3 as u3
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import load_universe_v3, month_start_ns, rule_spans
+
+    problem = cast(Callable[[Path], str | None], TOOL["v3_catalog_problem"])
+    root = tmp_path
+    (root / "meta").mkdir()
+    (root / "run").mkdir()
+    spans: dict[str, list[tuple[int, int | None]]] = {"BTCUSDT": [(month_start_ns("2026-01"), None)]}
+    c = Catalog.open(root / "meta" / "catalog.db")
+    c.close()
+    assert "no readable record" in (problem(root) or "")
+    record = {"exclusions_sha256": "abc", "rows_sha256": u3.rows_sha256(spans)}
+    (root / u3.LOADED_FILE).write_text(json.dumps(record), encoding="utf-8")
+    assert "pinned v3 exclusion list" in (problem(root) or "")  # nothing is pinned yet, or another list
+    monkeypatch.setattr(u3, "EXCLUSIONS_SHA256_V3", "abc")
+    assert "has no binance.um.pit_top100.v3" in (problem(root) or "")
+    c = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        load_universe_v3(c, spans, loaded_until_ns=None)
+        assert rule_spans(c, u3.PIT_RULE_V3) == spans
+    finally:
+        c.close()
+    assert problem(root) is None
+    c = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        with c.transaction():
+            c.conn.execute("update universe_membership set to_ns = ?", (month_start_ns("2026-06"),))
+    finally:
+        c.close()
+    assert "did not write" in (problem(root) or "")
+    (root / u3.LOADED_FILE).write_text("[]", encoding="utf-8")
+    assert "not a load record" in (problem(root) or "")
+
+
+def test_a_v3_campaign_submits_nothing_to_the_validator() -> None:
+    """univ3 review: the validator judges on the v2 members and a request names no universe, so a v3 candidate
+    stays in the campaign's history until the validator reads v3; v1 and v2 submit as before."""
+    hold = cast(Callable[[str], str | None], TOOL["validator_hold"])
+    assert hold("v1") is None and hold("v2") is None
+    assert "not submitted" in (hold("v3") or "") and "v3" in (hold("v3") or "")
+    source = (Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    guarded = [
+        ast.unparse(node.test)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and "submit_campaign_candidates(" in "".join(ast.unparse(s) for s in node.body)
+    ]
+    assert guarded == ["held is None"]  # the one call sits under the hold
+    assert source.count("submit_campaign_candidates(") == 1
