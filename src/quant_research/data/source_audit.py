@@ -106,6 +106,7 @@ class SeriesCounts:
     days_without_rows: int  # minute data: the month's days without a single row
     longest_run: int  # the longest stretch of equal values, in rows
     long_runs: int  # stretches at or over the column's limit
+    run_points: int  # the rows inside those stretches (a stretch is cut at the month's end)
     jumps: int
 
     def problems(self) -> dict[str, int]:
@@ -114,10 +115,18 @@ class SeriesCounts:
 
 
 def _runs(values: pl.Series) -> list[int]:
-    """Lengths of the stretches of equal neighbouring values (nulls end a stretch and form none)."""
+    """Lengths of the stretches of equal neighbouring values (a null, a NaN and an infinity end a stretch and form
+    none: they are counted as missing or non-finite already)."""
     if values.len() == 0:
         return []
-    lengths = values.rle().struct.unnest().filter(pl.col("value").is_not_null())["len"]
+    lengths = (
+        values.to_frame("v")
+        .select(pl.when(pl.col("v").is_finite()).then(pl.col("v")))
+        .to_series()
+        .rle()
+        .struct.unnest()
+        .filter(pl.col("value").is_not_null())["len"]
+    )
     return [int(n) for n in lengths]
 
 
@@ -134,6 +143,7 @@ def series_counts(frame: pl.DataFrame, column: Column, lo_ns: int, hi_ns: int) -
         .sort("event_ns")
     )
     runs = _runs(ordered["v"])
+    long = [n for n in runs if column.run is not None and n >= column.run]
     steps = ordered.filter(pl.col("v").is_finite()).select(
         ((pl.col("v") / pl.col("v").shift(1) - 1.0).abs().alias("step")), pl.col("v").shift(1).alias("before")
     )
@@ -160,7 +170,8 @@ def series_counts(frame: pl.DataFrame, column: Column, lo_ns: int, hi_ns: int) -
         missing_points=0 if minute else (hi_ns - lo_ns) // column.step_ns - on_grid,
         days_without_rows=days - int(with_rows) if minute else 0,
         longest_run=max(runs, default=0),
-        long_runs=sum(1 for n in runs if n >= column.run) if column.run is not None else 0,
+        long_runs=len(long),
+        run_points=sum(long),
         jumps=jumps,
     )
 

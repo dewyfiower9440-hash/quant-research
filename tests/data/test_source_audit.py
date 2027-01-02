@@ -76,6 +76,15 @@ def test_series_counts_count_a_run_of_equal_values_from_the_limit_on(length: int
 
     assert counts.longest_run == length
     assert counts.long_runs == long_runs
+    assert counts.run_points == length * long_runs
+
+
+def test_series_counts_form_no_run_of_missing_or_non_finite_values() -> None:
+    for value in (None, math.nan, math.inf):
+        counts = sa.series_counts(frame(days(10), [value] * 10), LEVEL, LO, HI)
+
+        assert (counts.longest_run, counts.long_runs, counts.run_points) == (0, 0, 0)
+        assert counts.nulls + counts.non_finite == 10
 
 
 def test_series_counts_of_minute_data_count_minutes_and_empty_days() -> None:
