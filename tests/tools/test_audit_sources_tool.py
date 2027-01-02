@@ -428,3 +428,16 @@ def test_a_catalog_that_cannot_be_read_is_refused(tmp_path: Path) -> None:
     code, out, _ = _run(["--root", str(tmp_path), "--run"])
 
     assert code == 3 and "refused" in out
+
+
+def test_the_report_gives_the_longest_run_of_the_window_not_the_sum_of_the_months(root: Path) -> None:
+    write(root, FNG, "MARKET", "2020-01", OLD, daily([5.0, 5.0, 5.0, 6.0]))
+    february = daily([7.0, 7.0]).with_columns(pl.col("event_ns") + 31 * D)
+    write(root, FNG, "MARKET", "2020-02", OLD, february)
+
+    assert _run(["--root", str(root), "--run"])[0] == 0
+    code, report, _ = _run(["--root", str(root), "--report"])
+
+    assert code == 0
+    counts = report["series"][f"{FNG}|MARKET|w1|value"]
+    assert (counts["rows"], counts["longest_run"]) == (6, 3)

@@ -731,7 +731,7 @@ Stack: Python (uv)
   (`VintageError` when that file is gone or the record is unreadable), the newest for a month that is not pinned,
   and `newest=True` is the writer's view. `data/vintage.py` (`plan_pins`, `add_pins`: a pin never moves,
   `campaign_problem`) + `tools/research_vintage.py --root ... [--write]` (exit 3 on a changed pinned file) pin a
-  month once `bulk.external.pin_eligible` reads from the fetch log that it is whole and settled: coinbase /
+  month once `bulk.external.pin_eligible` reads from the fetch log that it is whole and past the pin delay: coinbase /
   deribit-trades / bybit by their whole-month record, any other source by a whole-history fetch noted as
   `<dataset>|<symbol>|all` = min(start, last row) that lies 7 days after the month's end (`SETTLED_AFTER_NS`, a
   first value; noted by `tools/fetch_external.py` `write_all` only when the run had no --start / --end).
@@ -745,6 +745,14 @@ Stack: Python (uv)
   (ADR-097 limits): the month before each window start is outside the start check, a `VintageError` inside a tick
   retires the cell, the validator and `run_search.py` have no such check, the size of the revisions (3b).
   **Before deleting old version files, check them against the record**
+- Value audit of the source columns (srcaudit, 2027-01-02, data plan 3 of 6, part 3b; record
+  `docs/measurements/2027-01-02-source-audit.md`, runbook `docs/operations.md` §54): `data/source_audit.py` (counts
+  fixed before any value was read) + `tools/audit_sources.py --root ... [--run | --report]` (research-window months
+  only, counts only). The four columns the open cards read are clean (on the v3 1d panels at most 0.36 % null);
+  recount matched. DefiLlama revises days older than 30 (372 of 426 distinct days, all within 1e-3): the 7 days of
+  `SETTLED_AFTER_NS` stay and mean "pinned once", not "settled" (ADR-097 addendum 1, the user's decision after the
+  numbers). Open: eight dead COIN-M contracts print zero-volume bars all through w2, so `cm_close` needs a dead-bar
+  rule before a family reads it (plan 4); `deribit.trades_flow_1h` has no w1 file (source or fetch: unverified)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

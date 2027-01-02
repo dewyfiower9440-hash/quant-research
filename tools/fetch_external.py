@@ -21,7 +21,7 @@ Data expansion 2 (docs/plans/2026-12-03-data-expansion-2.md):
 Months already fetched a day after they ended are skipped (bulk/external.py `month_is_complete`; every fetch is
 logged in run/external-fetched.json, an empty one or one with unchanged rows included), so a rerun resumes.
 `--sources` has no default (task `vintage`): name what to fetch. The datasets are registered (2026-12-05) and a
-reader gets a month at the version `run/research-vintage.json` pins once the month is whole and settled
+reader gets a month at the version `run/research-vintage.json` pins once the month is whole and past the pin delay
 (`tools/research_vintage.py`), so a later fetch that writes a revised month (`write_monthly` keeps every version)
 does not change what research reads (ADR-097). A whole-history source notes each fetch that was not cut by
 --start / --end in the fetch log (`<dataset>|<symbol>|all`): that is what lets its months be pinned.

@@ -408,7 +408,10 @@ def report(root: Path, keys: Sequence[Key], rows: Mapping[str, Mapping[str, obje
             for column in series[(dataset, symbol)]:
                 counts = _counts(row, column.column)
                 if counts is not None:
-                    _merge(totals.setdefault(f"{group}|{column.column}", {}), counts)
+                    total_counts = totals.setdefault(f"{group}|{column.column}", {})
+                    longest = max(total_counts.get("longest_run", 0), counts["longest_run"])
+                    _merge(total_counts, counts)
+                    total_counts["longest_run"] = longest  # a length, not a count: the longest month's
                 elif row.get("file"):  # a file without the column, or with a column that is not a number
                     name = f"{group}|{column.column}"
                     no_column[name] = no_column.get(name, 0) + 1

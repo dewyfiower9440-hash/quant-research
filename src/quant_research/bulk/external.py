@@ -306,7 +306,7 @@ def month_is_complete(fetched_ns: int | None, month_end_ms: int) -> bool:
     return fetched_ns is not None and fetched_ns >= month_end_ms * 10**6 + COMPLETE_AFTER_NS
 
 
-SETTLED_AFTER_NS = 7 * 86_400 * 10**9  # a first value (ADR-097): a whole-history source is read as settled then
+SETTLED_AFTER_NS = 7 * 86_400 * 10**9  # ADR-097 addendum 1: when a month is pinned, not when it stops changing
 ALL_KEY = "all"  # the fetch-log "month" of a whole-history fetch of one (dataset, symbol)
 
 
@@ -319,7 +319,8 @@ def month_end_ms(month: str) -> int:
 
 def pin_eligible(fetched: Mapping[str, int], dataset_id: str, symbol: str, month: str) -> bool:
     """Whether the newest version of a month may be pinned for readers (task `vintage`, ADR-097): the fetch log
-    says the month is whole and settled. A source fetched month by month: the month was fetched as a whole a day
+    says the month is whole and past the pin delay (not that its values stopped changing).
+    A source fetched month by month: the month was fetched as a whole a day
     after it ended (`month_is_complete`; Bybit by its day-based key), after which it is never fetched again. Any
     other source is fetched as its whole history: one such fetch of this (dataset, symbol) began, and its answer
     reached, at least `SETTLED_AFTER_NS` after the month ended (`ALL_KEY` = the earlier of the two times, noted
