@@ -698,7 +698,8 @@ Stack: Python (uv)
   `run/universe-symbols-v3.json`, which no collector reads); defaults and
   every v1 / v2 key are unchanged. **The validator and the paper process still read v2** (plan 2b; its first item:
   `tools/submit_candidates.py` does not look at a run's universe). No v3 shard exists yet; no monthly refresh unit
-  (plan 6). v2's open members are 64 (36 of the top 100 are non-crypto, slots are not refilled)
+  (plan 6). The days file lives in `run/universe-v3/`, never under `bulk/` (F-040: the bulk tools take the newest
+  `bulk/universe-*.json` for the universe report). v2's open members are 64 (36 of the top 100 are non-crypto, slots are not refilled)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
