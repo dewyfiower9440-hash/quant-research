@@ -636,3 +636,48 @@ def test_only_a_v3_campaign_submits_to_the_validator() -> None:
     ]
     assert guarded == ["held is None"]  # the one call sits under the hold
     assert source.count("submit_campaign_candidates(") == 1
+
+
+def test_a_v3_campaign_waits_until_the_files_it_reads_are_pinned(tmp_path: Path) -> None:
+    """Task `vintage` (ADR-097): a campaign reads window months of sources that revise old days. It starts only
+    when every such file is pinned and the pinned files are still there; the month still running, which the daily
+    fetch rewrites, is outside the windows and never stops it (names and sizes; the tool compares the bytes)."""
+    from quant_research.backtest.panel import MARKET_DATASETS
+    from quant_research.data.vintage import RECORD_NAME, Entry, render_record
+
+    problem = cast(Callable[[Path], str | None], TOOL["vintage_problem"])
+    months = cast(Callable[[], list[str]], TOOL["window_months"])()
+    assert months[0] == "2020-01" and "2022-12" in months and "2023-01" not in months
+    assert "2024-11" not in months and "2024-12" in months and months[-1] == "2026-06"
+    version, dataset = "20261231T091503391423251", "alternative.fng_1d"
+    assert dataset in MARKET_DATASETS
+    root = tmp_path
+    (root / "run").mkdir()
+    assert problem(root) is None  # no fetch-stamped file to read
+    month = "2021-03"
+    path = root / "lake" / dataset / month / f"MARKET-{month}-{version}.parquet"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"abc")
+    assert "1 file(s) the campaign reads are not pinned yet" in (problem(root) or "")
+    record = root / "run" / RECORD_NAME
+    record.write_text(render_record([Entry(dataset, "MARKET", month, version, 3, "0" * 64)]), encoding="utf-8")
+    assert problem(root) is None
+    running = root / "lake" / dataset / "2027-01"
+    running.mkdir()
+    for stamp in ("20270102T000000000000000", "20270103T000000000000000"):  # the daily fetch of the running month
+        (running / f"MARKET-2027-01-{stamp}.parquet").write_bytes(b"x")
+    path.with_name(f"MARKET-{month}-20270105T000000000000000.parquet").write_bytes(b"revised")
+    assert problem(root) is None  # neither the running month nor a later revision of a pinned one
+    unread = root / "lake" / "defillama.stablecoins_1d" / month
+    unread.mkdir(parents=True)
+    (unread / f"coin-FDUSD-{month}-{version}.parquet").write_bytes(b"x")  # review: a series no panel reads
+    assert problem(root) is None
+    (unread / f"ALL-{month}-{version}.parquet").write_bytes(b"x")  # the series the panels read
+    assert "defillama.stablecoins_1d ALL 2021-03" in (problem(root) or "")
+    (unread / f"ALL-{month}-{version}.parquet").unlink()
+    path.write_bytes(b"abcd")
+    assert "size 3, now 4" in (problem(root) or "")
+    path.unlink()
+    assert "is no longer there" in (problem(root) or "")
+    record.write_text("{", encoding="utf-8")
+    assert "no readable vintage record" in (problem(root) or "")

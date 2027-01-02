@@ -121,7 +121,8 @@ def main() -> int:
     universe = a.universe or max((root / "bulk").glob("universe-*.json"))
     report = json.loads(universe.read_text(encoding="utf-8"))
     if tier.source == "external":
-        cmd = [sys.executable, str(REPO / "tools" / "fetch_external.py")]
+        # the external tier is these three (`bulk/tiers.py`); named here, the fetch tool has no default (`vintage`)
+        cmd = [sys.executable, str(REPO / "tools" / "fetch_external.py"), "--sources", "fng", "coinmetrics", "dvol"]
     else:
         cmd = [sys.executable, str(REPO / "tools" / "bulk_extras.py"), "--universe", str(universe)]
         cmd += ["--kinds", str(tier.bulk_kind)]

@@ -20,7 +20,11 @@ Data expansion 2 (docs/plans/2026-12-03-data-expansion-2.md):
                       is never printed. One call per 3 s (half the documented 40 / minute)
 Months already fetched a day after they ended are skipped (bulk/external.py `month_is_complete`; every fetch is
 logged in run/external-fetched.json, an empty one or one with unchanged rows included), so a rerun resumes.
-None of these datasets is registered in the catalog yet (ADR-063 draft): research does not read them.
+`--sources` has no default (task `vintage`): name what to fetch. The datasets are registered (2026-12-05) and a
+reader gets a month at the version `run/research-vintage.json` pins once the month is whole and settled
+(`tools/research_vintage.py`), so a later fetch that writes a revised month (`write_monthly` keeps every version)
+does not change what research reads (ADR-097). A whole-history source notes each fetch that was not cut by
+--start / --end in the fetch log (`<dataset>|<symbol>|all`): that is what lets its months be pinned.
 
 Idempotent: a month is written again only when its content changed (bulk/external.py `write_monthly`).
 Attribution (Fear & Greed: Alternative.me; Coin Metrics Community data, CC BY-NC 4.0) goes with any shared result.
@@ -57,7 +61,8 @@ TOLERATED = ("announcements",)  # undocumented paths: a failure is recorded, the
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sources", nargs="*", default=list(SOURCES), choices=[*SOURCES, *EXPANSION_SOURCES])
+    # no default (task `vintage`, F-036): the old one asked three whole-history sources whenever a caller forgot
+    ap.add_argument("--sources", nargs="+", required=True, choices=[*SOURCES, *EXPANSION_SOURCES])
     ap.add_argument("--assets", nargs="*", default=["btc", "eth"])
     ap.add_argument("--start", default="2020-01-01")
     ap.add_argument("--end", default=None, help="YYYY-MM-DD (exclusive; default now)")
@@ -96,6 +101,22 @@ def main() -> int:
         )
 
     fetch_log = root / "run" / "external-fetched.json"
+    # a run cut by --start / --end did not ask for the whole history: it must not certify old months (`vintage`)
+    whole_run = a.start == ap.get_default("start") and a.end is None
+
+    def write_all(
+        frame: pl.DataFrame, dataset: str, symbol: str, url: str, began: int, keys: tuple[str, ...] = ("event_ns",)
+    ) -> int:
+        """Write a whole-history fetch and, after the write, note how far it certifies: the time it began, or
+        the time of its last row when the answer ends earlier (a source that lags, stopped or cut a page short
+        must not certify months it did not cover; review). `ex.pin_eligible` pins a month for readers once that
+        time is a week after the month ended. An empty answer certifies nothing. A time, never a value."""
+        written = write(frame, dataset, symbol, url, keys)
+        if whole_run and not frame.is_empty():
+            last = frame.select(pl.col("event_ns").max().cast(pl.Int64)).item()
+            if isinstance(last, int):
+                ex.note_fetched(fetch_log, dataset, symbol, ex.ALL_KEY, min(began, last))
+        return written
 
     def complete(dataset: str, symbol: str, month: str, month_end_ms: int) -> bool:
         """Fetched as a whole a day after the month ended, by the fetch log alone (bulk/external.py `month_done`)."""
@@ -119,18 +140,22 @@ def main() -> int:
     def run_source(source: str, client: httpx.Client) -> dict[str, object]:
         rows = written = 0
         if source == "fng":
+            began = time.time_ns()
             frame = ex.fetch_fng(client)
-            return {"rows": frame.height, "months_written": write(frame, ex.FNG_DATASET, "MARKET", ex.FNG_URL)}
+            months = write_all(frame, ex.FNG_DATASET, "MARKET", ex.FNG_URL, began)
+            return {"rows": frame.height, "months_written": months}
         if source == "coinmetrics":
+            began = time.time_ns()
             frame = ex.fetch_coinmetrics(client, a.assets, start=a.start)
             for (symbol,), part in frame.group_by("symbol"):
-                written += write(part, ex.COINMETRICS_DATASET, str(symbol), ex.COINMETRICS_URL)
+                written += write_all(part, ex.COINMETRICS_DATASET, str(symbol), ex.COINMETRICS_URL, began)
             return {"rows": frame.height, "months_written": written}
         if source == "dvol":
             for asset in a.assets:
+                began = time.time_ns()
                 frame = ex.fetch_dvol(client, asset, start_ms=start_ms, end_ms=end_ms)
                 rows += frame.height
-                written += write(frame, ex.DVOL_DATASET, asset.upper(), ex.DVOL_URL)
+                written += write_all(frame, ex.DVOL_DATASET, asset.upper(), ex.DVOL_URL, began)
         elif source == "coinbase":
             for product in a.coinbase_products:
                 url = ex.COINBASE_URL.format(product=product)
@@ -154,10 +179,12 @@ def main() -> int:
         elif source == "deribit-funding":
             for asset in a.assets:
                 instrument = f"{asset.upper()}-PERPETUAL"
+                began = time.time_ns()
                 funding, index = ex.fetch_deribit_funding(client, instrument, start_ms=start_ms, end_ms=end_ms)
                 rows += funding.height
-                written += write(funding, ex.DERIBIT_FUNDING_DATASET, asset.upper(), ex.DERIBIT_FUNDING_URL)
-                written += write(index, ex.DERIBIT_INDEX_DATASET, asset.upper(), ex.DERIBIT_FUNDING_URL)
+                url = ex.DERIBIT_FUNDING_URL
+                written += write_all(funding, ex.DERIBIT_FUNDING_DATASET, asset.upper(), url, began)
+                written += write_all(index, ex.DERIBIT_INDEX_DATASET, asset.upper(), url, began)
         elif source == "deribit-rv":
             for asset in a.assets:
                 frame = ex.fetch_deribit_realized_vol(client, asset)
@@ -201,18 +228,23 @@ def main() -> int:
                     if whole:
                         ex.note_fetched(fetch_log, ds, symbol, ex.bybit_month_key(month), began)
         elif source == "defillama":
+            began = time.time_ns()
             frame = ex.fetch_stablecoin_chart(client, "all")
             rows += frame.height
-            written += write(frame, ex.DEFILLAMA_DATASET, "ALL", ex.DEFILLAMA_CHART_URL)
+            written += write_all(frame, ex.DEFILLAMA_DATASET, "ALL", ex.DEFILLAMA_CHART_URL, began)
             for chain in a.defillama_chains:
+                began = time.time_ns()
                 frame = ex.fetch_stablecoin_chart(client, chain)
                 rows += frame.height
-                written += write(frame, ex.DEFILLAMA_DATASET, ex.lake_symbol(f"chain-{chain}"), ex.DEFILLAMA_CHART_URL)
+                symbol = ex.lake_symbol(f"chain-{chain}")
+                written += write_all(frame, ex.DEFILLAMA_DATASET, symbol, ex.DEFILLAMA_CHART_URL, began)
                 time.sleep(1.0)
             for coin_id, coin in ex.fetch_stablecoin_list(client, top=a.defillama_top):
+                began = time.time_ns()
                 frame = ex.fetch_stablecoin_chart(client, "all", stablecoin=coin_id)
                 rows += frame.height
-                written += write(frame, ex.DEFILLAMA_DATASET, ex.lake_symbol(f"coin-{coin}"), ex.DEFILLAMA_CHART_URL)
+                symbol = ex.lake_symbol(f"coin-{coin}")
+                written += write_all(frame, ex.DEFILLAMA_DATASET, symbol, ex.DEFILLAMA_CHART_URL, began)
                 time.sleep(1.0)
         elif source == "announcements":
             lists = {
@@ -250,9 +282,11 @@ def main() -> int:
                 base = given.upper()
                 if not base.isascii() or not base.isalnum():  # a request parameter and a lake file name
                     raise ex.ExternalSourceError(f"--coinalyze-bases: {given!r} is not letters and digits")
+                began = time.time_ns()
                 frame = ex.fetch_coinalyze_daily(client, key, base, start_s=lo_s, end_s=hi_s)
                 rows += frame.height
-                written += write(frame, ex.COINALYZE_1D_DATASET, base, ex.COINALYZE_LIQ_URL, ex.COINALYZE_KEYS)
+                liq = ex.COINALYZE_1D_DATASET
+                written += write_all(frame, liq, base, ex.COINALYZE_LIQ_URL, began, ex.COINALYZE_KEYS)
         return {"rows": rows, "months_written": written}
 
     try:

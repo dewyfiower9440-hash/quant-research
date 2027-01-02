@@ -364,6 +364,29 @@ def validator_hold(universe: str) -> str | None:
     return submit_problem(universe)
 
 
+def window_months() -> list[str]:
+    """Every UTC month of the campaign windows (`WINDOWS`; the end month is outside)."""
+    months: list[str] = []
+    for (y0, m0), (y1, m1) in WINDOWS.values():
+        months += [f"{k // 12:04d}-{k % 12 + 1:02d}" for k in range(y0 * 12 + m0 - 1, y1 * 12 + m1 - 1)]
+    return sorted(set(months))
+
+
+def vintage_problem(root: Path) -> str | None:
+    """Why a v3 campaign must not start (task `vintage`, ADR-097): the record that pins the file versions research
+    reads (`tools/research_vintage.py --write`) cannot be read, a pinned file is gone or has another size (the tool
+    compares the bytes), or a fetch-stamped file of a dataset the panels read is not pinned yet inside the campaign
+    windows: its values could still move under the campaign. None = every such file is pinned."""
+    from quant_research.backtest.panel import MARKET_DATASETS, SYMBOL_DATASETS, lake_symbols
+    from quant_research.data.vintage import campaign_problem
+
+    # a market dataset: only the series a panel reads (DefiLlama also holds chains and coins no panel reads, and a
+    # series that is no longer fetched could never be pinned); a per-symbol dataset: every symbol
+    reads: dict[str, list[str] | None] = {dataset: lake_symbols("", dataset) for dataset in MARKET_DATASETS}
+    reads.update(dict.fromkeys(SYMBOL_DATASETS))
+    return campaign_problem(root, reads, window_months())
+
+
 def v3_catalog_problem(root: Path) -> str | None:
     """Why a v3 campaign must not start (univ3): the v3 rows are not the rows the last `tools/universe_v3.py
     load-catalog --apply` recorded under the data root (no record, no rows, rows changed by hand or by a restored
@@ -812,6 +835,8 @@ def main() -> int:
             return 3
     if config.universe in ("v2", "v3"):  # c3reg review: without the rule's rows every cell's panel fails and retires
         why = v2_catalog_problem(root / "meta" / "catalog.db") if config.universe == "v2" else v3_catalog_problem(root)
+        if why is None and config.universe == "v3":  # v1 / v2 campaigns are closed: their identity stays as it was
+            why = vintage_problem(root)
         if why is not None:
             print(json.dumps({"refused": why}))
             return 3

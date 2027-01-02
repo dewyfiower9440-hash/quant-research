@@ -263,3 +263,34 @@ def test_the_data_queue_runs_for_two_hours_at_most_and_the_unit_waits_longer() -
     line = start("qr-data-queue")
     assert "tools/run_data_queue.py --max-hours 2 --log-file %h/dev/qr-data/logs/data-queue.log" in line
     assert value(UNITS / "qr-data-queue.service", "Service", "TimeoutStartSec") == "4h"
+
+
+def test_the_external_fetch_tool_has_no_default_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Task `vintage` (F-036's second path): called without `--sources` the tool fetched fng, coinmetrics and dvol,
+    three sources that ask for their whole history. It now asks for nothing unless it is told what."""
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+    import httpx
+
+    def no_network(**_kwargs: object) -> httpx.Client:  # a regressed guard must fail here, not fetch (review)
+        raise AssertionError("the tool opened a client without --sources")
+
+    monkeypatch.setattr(httpx, "Client", no_network)
+    tool = runpy.run_path(str(REPO / "tools" / "fetch_external.py"), run_name="not_main")
+    monkeypatch.setattr(sys, "argv", ["fetch_external.py"])
+    with pytest.raises(SystemExit) as stop:
+        tool["main"]()
+    assert stop.value.code == 2 and "--sources" in capsys.readouterr().err
+    assert not any(tmp_path.iterdir())  # refused before anything was created under the data root
+
+
+def test_the_data_queue_names_the_sources_of_its_external_tier() -> None:
+    """The queue's external tier is exactly fng / coinmetrics / dvol (`bulk/tiers.py`): the queue says so itself
+    instead of leaning on the fetch tool's default."""
+    queue = (REPO / "tools" / "run_data_queue.py").read_text(encoding="utf-8")
+    assert '"fetch_external.py"), "--sources", "fng", "coinmetrics", "dvol"]' in queue
+    from quant_research.search.campaign import DEFAULT_DATA_TIERS
+
+    external = [t for t in DEFAULT_DATA_TIERS if t.startswith("external")]
+    assert external == ["external (alternative.fng_1d, coinmetrics.asset_1d, deribit.dvol_1h)"]

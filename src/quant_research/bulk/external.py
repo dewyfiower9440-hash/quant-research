@@ -201,7 +201,7 @@ def write_monthly(
     written = 0
     for (month,), part in body.with_columns(_month().alias("_m")).group_by("_m", maintain_order=True):
         rows = part.drop("_m").sort(order)
-        latest = bulk_files(data_root, dataset_id, [symbol], [str(month)])
+        latest = bulk_files(data_root, dataset_id, [symbol], [str(month)], newest=True)  # the writer's view
         if latest:
             previous = read_lake_file(latest[-1]).drop("symbol", strict=False)
             rows = pl.concat([previous, rows], how="diagonal_relaxed").unique(order, keep="last").sort(order)
@@ -304,6 +304,39 @@ def month_is_complete(fetched_ns: int | None, month_end_ms: int) -> bool:
     """A stored month needs no new fetch when its newest version was fetched at least a day after the month
     ended; a month first fetched while it was still running is fetched again (and merged) later."""
     return fetched_ns is not None and fetched_ns >= month_end_ms * 10**6 + COMPLETE_AFTER_NS
+
+
+SETTLED_AFTER_NS = 7 * 86_400 * 10**9  # a first value (ADR-097): a whole-history source is read as settled then
+ALL_KEY = "all"  # the fetch-log "month" of a whole-history fetch of one (dataset, symbol)
+
+
+def month_end_ms(month: str) -> int:
+    """The first millisecond after the UTC month `YYYY-MM`."""
+    start = datetime.strptime(month, "%Y-%m").replace(tzinfo=UTC)
+    nxt = start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1)
+    return int(nxt.timestamp() * 1000)
+
+
+def pin_eligible(fetched: Mapping[str, int], dataset_id: str, symbol: str, month: str) -> bool:
+    """Whether the newest version of a month may be pinned for readers (task `vintage`, ADR-097): the fetch log
+    says the month is whole and settled. A source fetched month by month: the month was fetched as a whole a day
+    after it ended (`month_is_complete`; Bybit by its day-based key), after which it is never fetched again. Any
+    other source is fetched as its whole history: one such fetch of this (dataset, symbol) began, and its answer
+    reached, at least `SETTLED_AFTER_NS` after the month ended (`ALL_KEY` = the earlier of the two times, noted
+    only by a run that was not cut by --start / --end). No record = not eligible: a month is never pinned on a
+    guess. What is pinned is the union `write_monthly` kept up to that fetch, not the source's answer alone."""
+    end_ms = month_end_ms(month)
+    if dataset_id == BYBIT_FLOW_DATASET:
+        return month_is_complete(fetched.get(_fetch_key(dataset_id, symbol, bybit_month_key(month))), end_ms)
+    if dataset_id in (COINBASE_DATASET, DERIBIT_TRADES_DATASET):
+        return month_is_complete(fetched.get(_fetch_key(dataset_id, symbol, month)), end_ms)
+    began = fetched.get(_fetch_key(dataset_id, symbol, ALL_KEY))
+    return began is not None and began >= end_ms * 10**6 + SETTLED_AFTER_NS
+
+
+def read_fetch_log(path: Path) -> dict[str, int]:
+    """The fetch log as a mapping (a missing or malformed file is no record)."""
+    return _read_fetch_log(path)
 
 
 def covers_month(month: str, lo_ms: int, hi_ms: int) -> bool:

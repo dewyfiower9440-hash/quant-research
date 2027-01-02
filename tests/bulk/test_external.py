@@ -923,3 +923,78 @@ def test_a_huge_coinalyze_error_body_is_redacted_in_bounded_time() -> None:
         fetch_coinalyze_daily(client, Secret(FAKE_CA_KEY), "BTC", start_s=JAN1, end_s=JAN1 + DAY_S, sleep=_no_sleep)
     assert time.perf_counter() - started < 5.0
     assert 20 * len(FAKE_CA_KEY) <= COINALYZE_REDACT_CHARS  # the cut at 200 stays far inside the redacted head
+
+
+def test_a_fetch_after_a_pin_leaves_what_readers_get_and_still_merges_over_the_newest(tmp_path: Path) -> None:
+    """Task `vintage` (F-036's root fix): the source revised a month after it was pinned. The new version is
+    written (the history stays whole, each merge goes over the NEWEST version), but a reader keeps the pinned
+    version: the values research reads do not move."""
+    from quant_research.data.lake import VINTAGE_RECORD
+
+    catalog = Catalog.open(tmp_path / "c.db")
+    bootstrap(catalog)
+    data = tmp_path / "data"
+    day_ns = DAY_S * 10**9
+    before = (JAN1 + 400 * DAY_S) * 10**9
+    after, later = before + 2 * day_ns, before + 3 * day_ns
+    try:
+
+        def write(frame: pl.DataFrame, fetched_ns: int) -> int:
+            return write_monthly(
+                frame, data_root=data, catalog=catalog, dataset_id=FNG_DATASET, symbol="MARKET", source_url="u",
+                fetched_ns=fetched_ns,
+            )  # fmt: skip
+
+        assert write(_fng_rows(range(31)), before) == 1
+        (pinned,) = bulk_files(data, FNG_DATASET, ["MARKET"], ["2025-01"])
+        version = pinned.stem.rpartition("-")[2]
+        (data / "run").mkdir()
+        row = [FNG_DATASET, "MARKET", "2025-01", version, pinned.stat().st_size, "0" * 64]
+        (data / "run" / VINTAGE_RECORD).write_text(json.dumps({"format": 2, "entries": [row]}), encoding="utf-8")
+        assert write(_fng_rows(range(0, 10), value=60.0), after) == 1  # a revision of the first ten days
+        assert write(_fng_rows(range(20, 31), value=70.0), later) == 1  # and one of the last eleven
+        assert bulk_files(data, FNG_DATASET, ["MARKET"], ["2025-01"]) == [pinned]
+        assert read_lake_file(pinned)["value"].to_list() == [50.0] * 31
+        (newest,) = bulk_files(data, FNG_DATASET, ["MARKET"], ["2025-01"], newest=True)
+        assert newest != pinned
+        merged = read_lake_file(newest).sort("event_ns")["value"].to_list()
+        assert merged == [60.0] * 10 + [50.0] * 10 + [70.0] * 11  # the second revision was merged over the first
+        assert write(_fng_rows(range(20, 31), value=70.0), later + 1) == 0  # the same content: nothing written
+    finally:
+        catalog.close()
+
+
+def test_a_month_may_be_pinned_only_on_the_fetch_log_s_word() -> None:
+    """Task `vintage` (ADR-097): no record = not eligible. A month-by-month source needs its own whole-month
+    record (Bybit the day-based one), any other source a whole-history fetch a week after the month ended."""
+    from quant_research.bulk.external import (
+        ALL_KEY,
+        BYBIT_FLOW_DATASET,
+        COINBASE_DATASET,
+        DERIBIT_TRADES_DATASET,
+        SETTLED_AFTER_NS,
+        bybit_month_key,
+        month_end_ms,
+        pin_eligible,
+    )
+
+    end_ns = month_end_ms("2026-12") * 10**6
+    assert end_ns == (JAN1 + 2 * 365 * DAY_S) * 10**9  # 2027-01-01
+    assert month_end_ms("2026-11") == month_end_ms("2026-12") - 31 * DAY_S * 1000
+    day = DAY_S * 10**9
+    assert not pin_eligible({}, FNG_DATASET, "MARKET", "2026-12")
+    for began, ok in ((end_ns + SETTLED_AFTER_NS - 1, False), (end_ns + SETTLED_AFTER_NS, True)):
+        assert pin_eligible({f"{FNG_DATASET}|MARKET|{ALL_KEY}": began}, FNG_DATASET, "MARKET", "2026-12") is ok
+    late = {f"{FNG_DATASET}|MARKET|{ALL_KEY}": end_ns + SETTLED_AFTER_NS}
+    assert pin_eligible(late, FNG_DATASET, "MARKET", "2021-03")  # every older month of the same fetch
+    assert not pin_eligible(late, FNG_DATASET, "OTHER", "2021-03") and not pin_eligible(
+        late, "a.b", "MARKET", "2021-03"
+    )
+    for dataset in (COINBASE_DATASET, DERIBIT_TRADES_DATASET):
+        whole = {f"{dataset}|S|2026-12": end_ns + day}
+        assert pin_eligible(whole, dataset, "S", "2026-12") and not pin_eligible(whole, dataset, "S", "2026-11")
+        assert not pin_eligible({f"{dataset}|S|2026-12": end_ns + day - 1}, dataset, "S", "2026-12")
+        assert not pin_eligible({f"{dataset}|S|{ALL_KEY}": end_ns + 100 * day}, dataset, "S", "2026-12")
+    days_key = f"{BYBIT_FLOW_DATASET}|S|{bybit_month_key('2026-12')}"
+    assert pin_eligible({days_key: end_ns + day}, BYBIT_FLOW_DATASET, "S", "2026-12")
+    assert not pin_eligible({f"{BYBIT_FLOW_DATASET}|S|2026-12": end_ns + day}, BYBIT_FLOW_DATASET, "S", "2026-12")

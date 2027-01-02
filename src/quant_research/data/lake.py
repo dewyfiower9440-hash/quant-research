@@ -17,6 +17,7 @@ from typing import cast
 
 import polars as pl
 
+from quant_research.errors import AppError
 from quant_research.normalize.rows import VERSION_KEYS, RawRecord, Row
 
 
@@ -123,25 +124,121 @@ def write_frame(frame: pl.DataFrame, target: Path, *, symbol: str | None = None)
 VERSIONED_FILE_PREFIXES = ("binance.um.bulk.", "binance.spot.bulk.", "alternative.", "coinmetrics.", "deribit.")
 
 
-def _latest_bulk_versions(files: list[Path]) -> list[Path]:
-    """Bulk files are named <symbol>-<YYYY-MM>-<lastmodified>.parquet; older versions stay on disk as
-    history (regenerated upstream files), the reader uses the newest per symbol and month."""
-    latest: dict[str, Path] = {}
+# The vintage readers get (task `vintage`, ADR-097; the root fix of F-036). A source written by
+# `bulk.external.write_monthly` stamps a version with its FETCH time, and such a source revises old days: read
+# newest, a daily fetch silently changed research-window values. The record `<data root>/run/research-vintage.json`
+# pins one version per (dataset, symbol, month), written once a month is known to be whole and settled
+# (`tools/research_vintage.py`, `data/vintage.py`); a reader gets a pinned month at that version for good. A month
+# that is not pinned, a version stamped by the source (Binance bulk) and a data root without a record read the
+# newest version, as before.
+VINTAGE_RECORD = "research-vintage.json"  # under <data root>/run/
+VINTAGE_FORMAT = 2
+_FETCH_STAMP_LENGTH = 24  # YYYYMMDDTHHMMSS + nine nanosecond digits; an upstream LastModified has 19 characters
+
+Pins = dict[tuple[str, str, str], str]  # (dataset, symbol, month) -> the pinned version
+
+
+class VintageError(AppError):
+    """A vintage record that cannot be read, or a pinned file the lake no longer holds."""
+
+
+def is_fetch_stamp(version: str) -> bool:
+    """A version named by `write_monthly`'s fetch time (not by the source's LastModified)."""
+    return len(version) == _FETCH_STAMP_LENGTH and version[8] == "T" and (version[:8] + version[9:]).isdigit()
+
+
+def parse_pins(text: str) -> list[tuple[str, str, str, str, int, str]]:
+    """The rows (dataset, symbol, month, version, size, sha256) of a vintage record's text; a key named twice or
+    anything else than the format is an error (a reader never guesses which version was meant)."""
+    try:
+        raw = cast(object, json.loads(text))
+    except (ValueError, RecursionError) as e:
+        raise VintageError(f"the vintage record is not JSON: {e}") from e
+    if not isinstance(raw, dict):
+        raise VintageError("the vintage record is not an object")
+    doc = cast(dict[str, object], raw)
+    rows = doc.get("entries")
+    if doc.get("format") != VINTAGE_FORMAT or not isinstance(rows, list):
+        raise VintageError(f"the vintage record has no format {VINTAGE_FORMAT} and entries")
+    out: list[tuple[str, str, str, str, int, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in cast(list[object], rows):
+        if not isinstance(row, list) or len(cast(list[object], row)) != 6:
+            raise VintageError("a vintage record entry is not [dataset, symbol, month, version, size, sha256]")
+        dataset, symbol, month, version, size, sha256 = cast(list[object], row)
+        texts = (dataset, symbol, month, version, sha256)
+        if not all(isinstance(t, str) for t in texts) or not isinstance(size, int) or isinstance(size, bool):
+            raise VintageError("a vintage record entry has a field of the wrong type")
+        key = (str(dataset), str(symbol), str(month))
+        if key in seen:
+            raise VintageError(f"the vintage record names {' '.join(key)} twice")
+        seen.add(key)
+        out.append((*key, str(version), size, str(sha256)))
+    return out
+
+
+_pins_cache: dict[Path, tuple[tuple[int, int], Pins]] = {}
+
+
+def pinned_versions(data_root: Path) -> Pins:
+    """The pinned version of each (dataset, symbol, month) the record under `data_root` names; no record file = no
+    pin. Read again only when the file's time or size changed. An unreadable record is an error, never "no pin":
+    a reader would silently move to the newest versions."""
+    path = data_root / "run" / VINTAGE_RECORD
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return {}
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _pins_cache.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise VintageError(f"the vintage record {path} cannot be read: {e}") from e
+    pins: Pins = {(d, s, m): v for d, s, m, v, _, _ in parse_pins(text)}
+    _pins_cache[path] = (stamp, pins)
+    return pins
+
+
+def picked_bulk_versions(files: list[Path], pins: Pins | None = None, dataset_id: str = "") -> list[Path]:
+    """Bulk files are named <symbol>-<YYYY-MM>-<version>.parquet; every version stays on disk as history and a
+    reader gets one per symbol and month: the pinned version of `dataset_id` when `pins` names the month (an
+    error when that file is not among `files`), else the newest."""
+    by_key: dict[str, dict[str, Path]] = {}
     for f in files:
         key, _, version = f.stem.rpartition("-")
-        if key not in latest or version > latest[key].stem.rpartition("-")[2]:
-            latest[key] = f
-    return sorted(latest.values())
+        by_key.setdefault(key, {})[version] = f
+    picked: list[Path] = []
+    for key, versions in by_key.items():
+        pinned = pins.get((dataset_id, key[:-8], key[-7:])) if pins else None
+        if pinned is None:
+            picked.append(versions[max(versions)])
+        elif pinned in versions:
+            picked.append(versions[pinned])
+        else:
+            raise VintageError(f"{dataset_id} {key}: the pinned version {pinned} is not in the lake")
+    return sorted(picked)
 
 
-def bulk_files(data_root: Path, dataset_id: str, symbols: Iterable[str], months: Iterable[str]) -> list[Path]:
-    """Newest version of each requested (symbol, month) bulk lake file that exists; nothing else is read."""
+def bulk_files(
+    data_root: Path, dataset_id: str, symbols: Iterable[str], months: Iterable[str], *, newest: bool = False
+) -> list[Path]:
+    """The one version a reader gets of each requested (symbol, month) bulk lake file that exists; nothing else
+    is read. A pinned month is read at its pinned version, and a pinned month without any file is an error (not
+    "no data"). `newest=True` is the writer's view (`write_monthly` merges over the newest version, so the history
+    stays whole): never a reader's."""
+    pins = None if newest else pinned_versions(data_root)
     wanted: list[Path] = []
     for month in sorted(set(months)):
         folder = data_root / "lake" / dataset_id / month
         for symbol in sorted(set(symbols)):
-            wanted += sorted(folder.glob(f"{symbol}-{month}-*.parquet"))
-    return _latest_bulk_versions(wanted)
+            found = sorted(folder.glob(f"{symbol}-{month}-*.parquet"))
+            if pins and not found and (dataset_id, symbol, month) in pins:
+                raise VintageError(f"{dataset_id} {symbol}-{month}: the pinned file is not in the lake")
+            wanted += found
+    return picked_bulk_versions(wanted, pins, dataset_id)
 
 
 def load_bulk(data_root: Path, dataset_id: str, symbols: Iterable[str], months: Iterable[str]) -> BulkRead:
@@ -211,7 +308,7 @@ def load_dataset(data_root: Path, dataset_id: str) -> pl.DataFrame:
     receipt and keep changed values under the same key as later versions."""
     files = sorted((data_root / "lake" / dataset_id).glob("*/*.parquet"))
     if dataset_id.startswith(VERSIONED_FILE_PREFIXES):
-        files = _latest_bulk_versions(files)
+        files = picked_bulk_versions(files, pinned_versions(data_root), dataset_id)
     if not files:
         return pl.DataFrame()
     frame = pl.concat([pl.read_parquet(f) for f in files], how="diagonal_relaxed")
