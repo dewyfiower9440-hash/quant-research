@@ -119,8 +119,9 @@ def write_frame(frame: pl.DataFrame, target: Path, *, symbol: str | None = None)
     os.replace(tmp, target)
 
 
-# datasets stored as <symbol>-<month>-<version>.parquet (bulk archives and the T7 external sources): readers use
-# the newest version of each (symbol, month), older versions stay on disk as history
+# datasets stored as <symbol>-<month>-<version>.parquet (bulk archives and the T7 external sources): readers get
+# one version of each (symbol, month), the pinned one when the vintage record names the month, else the newest
+# (below); every version stays on disk as history
 VERSIONED_FILE_PREFIXES = ("binance.um.bulk.", "binance.spot.bulk.", "alternative.", "coinmetrics.", "deribit.")
 
 

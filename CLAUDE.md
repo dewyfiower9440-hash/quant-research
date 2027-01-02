@@ -667,7 +667,8 @@ Stack: Python (uv)
   this UTC month's `bulk/universe-<date>.json` exists; a download list only, the catalog's universe is untouched),
   `qr-bulk-download` (daily), `qr-data-queue` (hourly; both behind one flock and the resource gate),
   `qr-external-fetch` (daily; no gate of its own, so the unit has `MemoryMax=5G`, no swap and is the first the
-  kernel kills; it fetches `coinbase`, `deribit-trades` and `bybit`. The bound was met once, 2027-01-01, F-037:
+  kernel kills; it fetches the five whole-history sources, then `coinbase`, `bybit` and `deribit-trades`, and pins
+  after (`ExecStartPost`, the `vintage` item; until 2027-01-02 only those three). The bound was met once, 2027-01-01, F-037:
   each Bybit day's compressed file was held whole and stayed in memory until a full garbage collection, one file
   per day fetched, and a Deribit month was held whole; both are read in parts since then
   (`bulk/flow.py` `bybit_flow_from_stream`, `bulk/external.py` `fetch_bybit_day` / `fetch_deribit_hours`; the
@@ -675,8 +676,8 @@ Stack: Python (uv)
   (F-038: `parse_bybit_chunk` takes 10 or 11 columns and only the two known headers; whether the trade set keeps
   its definition across that day is unverified, plans 3 / 4). `defillama`, `fng`,
   `coinmetrics`, `dvol` and `deribit-funding` ask for their whole history on every run, and the DefiLlama source
-  revises old days, so the daily fetch wrote new versions of research-window months, F-036: never run those five
-  until the version research reads is fixed). They run from the project's `.venv`: a run is skipped
+  revises old days, so the daily fetch wrote new versions of research-window months, F-036: the five were out until
+  2027-01-02 and are fetched again since readers get a pinned version, the `vintage` item). They run from the project's `.venv`: a run is skipped
   while `src`, `tools`, `pyproject.toml` or `uv.lock` have uncommitted changes, and fails when git cannot answer.
   `bulk/s3.py` `listing` and `tools/bulk_universe.py` (`--root`) continue a truncated page by NextMarker / the
   page's last key and raise `httpx.HTTPError` when a marker cannot advance. Stop the external fetch before a
@@ -721,6 +722,29 @@ Stack: Python (uv)
   `tools/export_universe_symbols.py` defaults to v3 and owns `run/universe-symbols.json` (`--rule v2` ->
   `universe-symbols-v2.json`); switched 2027-01-02 (64 -> 54 symbols, +18 / -28, recount matched). **After every v3
   refresh (§51) run the export again; without a refresh paper stops deciding on the 11th of each month**
+- Pinned vintage of the external data (vintage, 2027-01-02, data plan 3 of 6, part 3a; ADR-097, closes F-036's
+  root, runbook `docs/operations.md` §53, record `docs/measurements/2027-01-02-vintage.md`; a first design with one
+  cutoff time was dropped in review): `<data root>/run/research-vintage.json` (format 2) pins one version per
+  (dataset, symbol, month) of the fetch-stamped sources (`write_monthly`'s 24-character versions; Binance bulk is
+  never pinned). `data/lake.py` `pinned_versions` / `bulk_files` (the panels' path, every dataset) / `load_dataset`
+  (only the `VERSIONED_FILE_PREFIXES` datasets, as before) give a reader the pinned version
+  (`VintageError` when that file is gone or the record is unreadable), the newest for a month that is not pinned,
+  and `newest=True` is the writer's view. `data/vintage.py` (`plan_pins`, `add_pins`: a pin never moves,
+  `campaign_problem`) + `tools/research_vintage.py --root ... [--write]` (exit 3 on a changed pinned file) pin a
+  month once `bulk.external.pin_eligible` reads from the fetch log that it is whole and settled: coinbase /
+  deribit-trades / bybit by their whole-month record, any other source by a whole-history fetch noted as
+  `<dataset>|<symbol>|all` = min(start, last row) that lies 7 days after the month's end (`SETTLED_AFTER_NS`, a
+  first value; noted by `tools/fetch_external.py` `write_all` only when the run had no --start / --end).
+  `fetch_external.py --sources` is required; `run_data_queue.py` names fng / coinmetrics / dvol;
+  `run_campaign.py` `vintage_problem` refuses a v3 campaign while a fetch-stamped file its panels read inside
+  `WINDOWS` is not pinned (market datasets: the series of `lake_symbols` only). `qr-external-fetch` fetches the
+  five whole-history sources again and runs the pin tool as `ExecStartPost` (not yet observed in a unit run).
+  Pinned 2027-01-02: 2,672 months, 376 waiting (2026-12 from the unit's run of 2027-01-09: a fetch that starts,
+  and whose last row lies, after 2027-01-08 00:00 UTC; coinalyze never, it is not fetched by the unit), recount
+  matched. The pinned bytes are the union kept up to the pin, not a point-in-time answer. Open
+  (ADR-097 limits): the month before each window start is outside the start check, a `VintageError` inside a tick
+  retires the cell, the validator and `run_search.py` have no such check, the size of the revisions (3b).
+  **Before deleting old version files, check them against the record**
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data

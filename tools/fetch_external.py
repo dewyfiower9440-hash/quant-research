@@ -1,9 +1,9 @@
 """v2.2 B4 tier T7: fetch the key-less external sources into the lake (docs/measurements/b4-t7-sources.md).
 
-    uv run python tools/fetch_external.py [--sources fng coinmetrics dvol] [--assets btc eth] [--start 2020-01-01]
+    uv run python tools/fetch_external.py --sources fng coinmetrics dvol [--assets btc eth] [--start 2020-01-01]
 
-Data expansion 1 (docs/plans/2026-12-03-data-expansion-1.md; only when named in --sources, never by default, so
-the data queue's external tier runs exactly what it ran before):
+Data expansion 1 (docs/plans/2026-12-03-data-expansion-1.md; the data queue's external tier names fng /
+coinmetrics / dvol itself):
 - coinbase            1m candles of --coinbase-products (USD pairs), <= 5 requests / s
 - deribit-trades      every option and future trade of --assets from the history server -> hourly flow
 - deribit-funding     hourly funding of <ASSET>-PERPETUAL, and the hourly index price it carries (deribit.index_1h)
