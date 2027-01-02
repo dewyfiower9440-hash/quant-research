@@ -241,7 +241,7 @@ def universe_file_symbols(path: Path) -> list[str]:
 
 async def binance_universe(f: Fetcher, settings: Settings) -> tuple[set[str], list[str]]:
     """(the symbols whose quotes are kept, the symbols of the 5m metrics). Quotes: the live top `binance_top_n`
-    plus the exported universe members (tradepath2a: the validator judges on universe v2, whose members are not
+    plus the exported universe members (tradepath2a: the validator judges on universe v3, whose members are not
     all in a live top N). Metrics: the first `binance_metrics_top_n` of the ranking, never the file's names."""
     ranked = await binance.top_symbols(f, settings.binance_top_n)
     extra = universe_file_symbols(settings.data_root / UNIVERSE_SYMBOLS_FILE)

@@ -3614,3 +3614,62 @@ ADR-085 결정 3(E7)과 결정 4(씨앗 81~90)를 **등록만 하면 돌릴 수 
   빠졌다(w1 222, w2 318; 바탕 구성원-일 중 0인 날은 w1 122 / w2 328로 값 감사 F1과 같다). 독립 재계산 전부 일치.
 - 남은 것: ②b(validator·모의매매의 v3 전환, `tools/submit_candidates.py`의 유니버스 확인이 첫 항목), v3의 매달
   갱신 유닛(⑥), v2의 열린 구성원이 64종목이라는 사실의 처리(빈자리 규칙은 사용자 결정).
+
+## ADR-096 (2027-01-02, task `univ3b`): validator와 모의매매가 유니버스 v3로 판정·결정한다 (판정 규칙·α·k·R0 식·누적 N·조회 예산·validator.db 스키마는 바꾸지 않는다)
+
+- 배경: ADR-095가 규칙 v3를 만들었지만 판정하는 쪽(`tools/run_validator.py`)과 매매하는 쪽(`paper/`)은 v2를 읽었다.
+  그래서 v3 캠페인은 후보를 제출하지 못했고(`validator_hold`), 수동 도구 `tools/submit_candidates.py`는 그 막음을
+  몰랐다. 이 ADR은 **판정에 쓰는 종목 집합을 바꾼다**. c3·E1 ~ E7·⑤·카드 측정의 결과를 본 **뒤의** 결정이다.
+  조건 완화가 아니다: v3는 v2에서 거래가 끝난 종목의 날만 뺀다(ADR-095). 판정 규칙 해시 `cd87ba40…`, 남은 조회
+  예산(20 중 사용 0, 문서 기준; validator.db는 열지 않았다), validator.db 스키마 sha `9ea914ac…`는 그대로이고
+  테스트가 지킨다. 과거 판정과 누적 N 738은 다시 평가하지 않는다.
+- 결정 1 (유니버스는 전역 하나, 요청은 대조한다): validator는 v3 하나로 판정한다
+  (`validator.process.VALIDATOR_UNIVERSE`). 요청마다 연구 쪽 `experiment.config_json`의 `universe`를 읽는다
+  (`searched_universe`: 키가 없으면 "v1", 행이 없거나 읽을 수 없거나 이름이 16자를 넘으면 모름). v3가 아닌 요청이
+  하나라도 대기 중이면 도구가 **승인 틀과 승인을 읽기 전에** 그런 요청을 전부 이름 대며 종료 코드 3으로 멈추고
+  (`gate_universe_problems`; validator.db를 만들지 않는다), `process_pending`이 자기 읽기에서 한 번 더 대조한다
+  (예산 행·등록·홀드아웃 읽기 전). `process_pending`의 `universe` 인자는 기본값이 없다: 자기 패널로 판정하는
+  호출자만 `universe=None`을 명시한다. 사전 점검 요청(`kind = 'precheck'`)도 같다. "v1 후보를 v2로 판정"하던
+  암묵적 갈아타기(ADR-081 결정 4)는 v3에는 없다.
+- 결정 2 (제출 쪽의 한 함수): `submit_problem(universe)`를 캠페인 틱(`run_campaign.py`의 `validator_hold`)과
+  `tools/submit_candidates.py`가 함께 쓴다. v3 캠페인의 제출이 열리고 v1·v2 캠페인의 제출이 닫힌다(수동 도구는
+  research.db와 잠금을 열기 전에 종료 코드 3).
+- 결정 3 (기록): `validator.universe` 로그와 요약 줄에 `v3`·규칙 이름·제외 목록 sha·과거 행 sha를 적는다.
+  validator.db에는 넣지 않는다(ADR-081 결정 4 유지).
+- 결정 4 (v3 행의 검사, 세 곳이 같은 함수 `catalog.universe_load.v3_load_problem`): (a) 첫 적재의 기준 시각
+  (2027-01-01 00:00 UTC, `V3_PAST_UNTIL_NS`)까지 잘라 낸 행의 sha256이 코드에 고정한 값
+  `V3_PAST_SHA256` = `7e7a4190…06e9`과 같아야 한다(`past_rows_sha256`; 적재기는 그 시각 이전을 바꾸는 갱신을
+  거부하므로 달마다의 갱신에 변하지 않는다); (b) 그 뒤의 꼬리는 마지막 적재의 기록 파일과 같아야 한다; (c) v3
+  행의 종목은 모두 `venue = 'binance'`여야 한다(패널은 그 행만 읽는다: 해시는 이름과 구간만 보므로, 종목의
+  `venue`를 바꿔 패널에서 빼는 길을 보안 감사가 재현했다). validator는 시작할 때와 **홀드아웃 패널을 만들 때마다**
+  검사하고, 실행 중에 행이 바뀌면 그 회차 전체를 멈춘다(`UniverseMoved`, 종료 코드 3). 상수의 값은 실제
+  카탈로그에서 한 번 계산했고 독립 재계산이 일치했다(`docs/measurements/2027-01-02-univ3b.md`).
+- 결정 5 (모의매매와 수집기는 함께): `LakeFeed.members`와 모의매매 패널의 `universe`가 v3다. 종목 내보내기의 기본
+  규칙이 v3이고 v3가 수집기의 파일 `run/universe-symbols.json`을 쓴다(파일 안에 규칙 이름; `--rule v2`는
+  `run/universe-symbols-v2.json`). 모의매매는 그 파일의 규칙이 v3가 아니면 새 결정을 하지 않는다
+  (`universe_symbols_mismatch`).
+- 결정 6 (낡은 유니버스): v3 적재의 기준일이 지난달 말일보다 앞이면(그달 10일까지는 전전달 말일도 허용) 새
+  결정을 하지 않는다(`universe_stale`). 10일은 처음 값이고 ⑥에서 실측으로 다시 정한다. **보유 포지션의 규칙은
+  바뀌지 않는다**: 청산·펀딩은 결정 전에 돌고, `universe_stale` / `universe_symbols_mismatch` 동안에도 손절·죽은
+  봉·유니버스를 떠난 종목의 청산은 그대로 나간다(요약 `universe_held`; 리뷰가 찾은 결함: 처음 구현은 이 경로까지
+  멈췄다). 행 자체가 규칙의 것이 아닐 때(`universe_invalid`: 결정 4의 검사 실패)만 구성원을 읽는 단계 전체를
+  멈춘다(`no_data`와 같다: 믿을 수 없는 구성원으로 "떠났다"를 판단하지 않는다).
+- 결정 7 (통과한 전략): 지금 통과한 전략은 없다(문서 기준). 통과한 요청이 v3에서 찾은 것이 아니면 모의매매가
+  `unsupported`(사유 `universe:`)로 보고하고 매매하지 않는다. 요청은 validator가 판정한 실험
+  (`submission.experiment_key`)의 것을 읽는다(같은 spec의 나중 요청이 대신하지 못한다).
+- 한계와 남는 차이(공개): (i) 요청의 유니버스는 연구 쪽이 쓰는 값이다: 정직한 실수를 막는 검사이지 무결성 경계가
+  아니다(위조해도 얻는 것은 자기 질의 하나를 v3 패널에서 쓰는 것뿐이다). (ii) 고정 해시는 2027-01-01 이전만
+  덮는다: H_hist / H_fwd의 구성원은 모두 그 안이지만, **J 블록 전방 홀드아웃(ADR-065 / ADR-086)은 그 뒤**라서
+  그 판정 경로를 만드는 계획이 고정 지점을 옮겨야 한다. 꼬리와 기록 파일의 `as_of`는 데이터 루트를 믿는다.
+  (iii) `UniverseMoved`로 멈춘 요청은 이미 등록돼 있다(판정 없음, 질의 소비 없음; 첫 패널에서 멈췄으면 홀드아웃을
+  읽지 않았고, 뒤 패널에서 멈췄으면 앞선 홀드아웃 실행이 validator 쪽 trial로 남는다): `retry_registered` 승인으로만
+  다시 판정한다. (iv) v1·v2 대기 요청 하나가 있으면 v3 요청 전체가 막힌다; 그런 요청을 치우는 도구는 없다(있으면
+  사용자 결정). research.db는 열지 않아 지금 대기 요청이 있는지는 모른다. (v) 모의매매의 승격(Validated → Paper)은
+  틱보다 먼저 돌아, 유니버스 보류로 한 번도 결정하지 않은 전략도 Paper가 될 수 있다(`no_data`에서도 같았다;
+  tradepath4). (vi) `--check-universe`는 보정표를 먼저 읽고 `run/validator.lock`을 잡는다(표가 없으면 3, 다른
+  validator가 돌면 2). (vii) v3의 매달 갱신은 아직 손작업이다(⑥): 갱신하지 않으면 매달 11일부터 모의매매가 새
+  결정을 멈춘다(의도한 동작). (viii) 종목 파일의 `stale`(31일) 표시는 내보내기 도구의 옛 기준 그대로다.
+- 결과(2027-01-02, `docs/measurements/2027-01-02-univ3b.md`): 실제 카탈로그에서 `--check-universe` 종료 코드 0
+  (1,466행); 종목 파일을 v3로 바꿨다(64 → 54종목: 12월 구성원으로 18 더해지고 28 빠짐; 옛 파일은
+  `run/universe-symbols-v2.json`).
+- 남은 것: ③ 값 감사, ⑥의 v3 갱신 유닛과 10일 값의 재조정, J 블록 판정 경로의 고정 지점, tradepath4(승격 시점).

@@ -132,7 +132,7 @@ Stack: Python (uv)
   (`simulate` per ingredient, `backtest/composite.py` weighs the daily returns; one trial, costs not netted and
   weight moves not charged, `entries` = the smallest ingredient's) and
   re-run by the validator through the outbox path (`submit_candidate(..., kind="precheck")`, judged on all v2
-  members since c3reg; no tool submits it) (holdout datasets by `search.pipeline.spec_panel_datasets`);
+  members since c3reg, v3 since univ3b; no tool submits it) (holdout datasets by `search.pipeline.spec_panel_datasets`);
   `search/combine.py` (causal weight rules equal / inv_vol / ridge, residual correlation, the composition rule),
   `strategy/space.py` `neighbours`, `search/precheck.py` (list format `PrecheckList`, confirmation splits only,
   eligibility, the gate at a pooled N that includes its own trials, cap 43, report), `tools/precheck_ingredients.py`
@@ -496,7 +496,7 @@ Stack: Python (uv)
 - Data for the paper process (tradepath2a, 2026-12-28, ADR-089, runbook `docs/operations.md` §42, budget table
   `docs/measurements/2026-12-28-tradepath2a-endpoints.md`; the second trading-path plan split into 2a = data and
   2b = the paper process reading it): `tools/export_universe_symbols.py --root ... [--write]` writes the current
-  universe v2 members to `run/universe-symbols.json` (read-only catalog; `stale` when the universe is over 31 days
+  universe v2 members (v3 since univ3b) to `run/universe-symbols.json` (read-only catalog; `stale` when the universe is over 31 days
   old); D0 jobs `binance-klines-1m` (hourly at hh:01:20, the closed 1m bars after each symbol's cursor) and
   `binance-klines-backfill` (every 10 minutes, 150 days before a symbol's first bar, then nothing), sources
   `binance.klines_1m` / `binance.klines_1m_backfill`, **not registered: research and the validator never read
@@ -512,7 +512,7 @@ Stack: Python (uv)
   open of its last minute + 2 min, files read 100,000 bars at a time, `KlineReport` = unreadable files / dropped rows / duplicates),
   `paper/feed.py` (`newest_bar`, `panel_from_klines` = `assemble(..., members=, mark_stale=True)` with universe
   v2, `MarketFeed.klines` / `kline_report` / `members`), `paper/run.py` `tick` (a panel per timeframe 1h / 4h /
-  1d with the research decision time = bar end + 1 min, symbols = the catalog's v2 members of the 140-day
+  1d with the research decision time = bar end + 1 min, symbols = the catalog's v2 (v3 since univ3b) members of the 140-day
   lookback, `apply_top_m` for a strategy whose passed request was a top-30 cell, dead bar = target 0, stale bar =
   no order; decides nothing on `no_data` / `klines_unreadable` / `no_universe`, waits `settle_ns` 10 min for
   today's members only; a held symbol without a price is named in `held_without_price` and NOT closed: closed since tradepath2c when the window holds a close for it). `tests/paper/test_parity.py` holds the newest row's target weights to
@@ -524,7 +524,7 @@ Stack: Python (uv)
   are listed in ADR-090 (panel length vs the validator's warm-up for EMA-like values is NOT measured; past members
   have no D0 bars; REST vs bulk klines unverified because the overlap is holdout). `LakeFeed.liquidity` and
   `select_by_liquidity` were unused (removed by tradepath2c). The catalog's universe is stale (2026-11): the bulk universe port comes before
-  the paper unit is started (ported by bulkport, 2026-12-31, which writes a download list only: the catalog is still stale, its reload is the universe-rule plan's; univ3 (2027-01-01) loaded rule v3 to 2026-12 but the v2 rows paper reads are still those of 2026-11: plan 2b). Next: `tradepath2c` (the item below)
+  the paper unit is started (ported by bulkport, 2026-12-31, which writes a download list only: the catalog is still stale, its reload is the universe-rule plan's; univ3 (2027-01-01) loaded rule v3 to 2026-12 and paper reads those v3 rows since univ3b, 2027-01-02). Next: `tradepath2c` (the item below)
 - The paper process orders by the engines' rules (tradepath2c, 2026-12-29, ADR-091, runbook `docs/operations.md`
   §44; nothing installed or started, no real DB opened, no strategy has passed yet): `paper/rules.py` (pure:
   `on_schedule` = the engines' `rebalance_schedule` at the newest decision, `strategy_equity` = starting capital +
@@ -693,13 +693,34 @@ Stack: Python (uv)
   pinned by `EXCLUSIONS_SHA256_V3`; a changed list is a new rule version). Loaded 2027-01-01 as of 2026-12-31: 1,466
   rows, 590 symbols, 26 symbols cut by 810 member days (w1 222, w2 318; the zero-volume member days are 122 / 328 as
   the value audit counted), recount matched; record `run/universe-v3-loaded.json`, catalog copy in `qr-backup/catalog/`.
-  Readers: `UNIVERSE_RULES["v3"]`, `run_campaign.py --universe v3` (`v3_catalog_problem`; a v3 campaign submits
-  nothing to the validator: `validator_hold`), data tools `--rule v3` (records under `run/<name>-v3/`; the symbol export writes
-  `run/universe-symbols-v3.json`, which no collector reads); defaults and
-  every v1 / v2 key are unchanged. **The validator and the paper process still read v2** (plan 2b; its first item:
-  `tools/submit_candidates.py` does not look at a run's universe). No v3 shard exists yet; no monthly refresh unit
+  Readers: `UNIVERSE_RULES["v3"]`, `run_campaign.py --universe v3` (`v3_catalog_problem`), data tools `--rule v3`
+  (records under `run/<name>-v3/`); defaults and every v1 / v2 key are unchanged. The validator, the paper process
+  and the collectors' symbols file read v3 since univ3b (the item below; until then a v3 campaign submitted nothing
+  and the symbol export wrote `run/universe-symbols-v3.json`). No v3 shard exists yet; no monthly refresh unit
   (plan 6). The days file lives in `run/universe-v3/`, never under `bulk/` (F-040: the bulk tools take the newest
   `bulk/universe-*.json` for the universe report). v2's open members are 64 (36 of the top 100 are non-crypto, slots are not refilled)
+- The validator and the paper process judge and decide on universe v3 (univ3b, 2027-01-02, data plan 2 of 6, part
+  2b; ADR-096, runbook `docs/operations.md` §52, record `docs/measurements/2027-01-02-univ3b.md`; rule hash
+  `cd87ba40…`, the budget and the validator.db schema untouched; decided AFTER the results, past verdicts and N 738
+  stay): `validator/process.py` `VALIDATOR_UNIVERSE` "v3", `submit_problem` (campaign tick and
+  `tools/submit_candidates.py`: only a v3 search submits), `searched_universe` (a request's universe from
+  `experiment.config_json`; no key = v1), `gate_universe_problems` (the tool refuses BEFORE the approval is read and
+  names every request of another universe; one such pending request blocks the v3 ones, no tool removes it),
+  `process_pending(..., universe=)` required by keyword, `UniverseMoved` (the rows changed mid-run: the run stops,
+  exit 3, the request stays registered without a verdict). One check for the campaign, the validator and paper:
+  `catalog/universe_load.py` `v3_load_problem` = the rows before 2027-01-01 against `universe_v3.V3_PAST_SHA256`
+  (`7e7a4190…`; never edit the constant, the J-block forward holdout lies after that point and its plan must move
+  it), the tail against the load record, every member a binance instrument; `read_small_json` (1 MB cap).
+  `tools/run_validator.py --check-universe` (needs the calibration table and the lock). Paper: `paper/feed.py`
+  `LakeFeed.universe_problems` -> tick summary keys `universe_invalid` / `universe_stale` / `universe_symbols_mismatch` (log
+  `paper.universe_hold`) and `universe_held`: no NEW decision while
+  `universe_stale` (the load's as-of day is before last month's end; the month before is enough through the 10th, a
+  first value) or `universe_symbols_mismatch` (the collectors' file names another rule), held positions still
+  stopped / closed; `universe_invalid` (the check fails) stops every step that reads members;
+  `paper/support.py` `request_universe` (a pass searched elsewhere is `unsupported`).
+  `tools/export_universe_symbols.py` defaults to v3 and owns `run/universe-symbols.json` (`--rule v2` ->
+  `universe-symbols-v2.json`); switched 2027-01-02 (64 -> 54 symbols, +18 / -28, recount matched). **After every v3
+  refresh (§51) run the export again; without a refresh paper stops deciding on the 11th of each month**
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
@@ -733,7 +754,7 @@ Stack: Python (uv)
   `docs/universe/pit_top100-v2-exclusions.json` pinned by `EXCLUSIONS_SHA256`, each cut from its onboard date;
   `catalog/universe_load.py` `PIT_RULE_V1` / `PIT_RULE_V2` / `UNIVERSE_RULES` / `load_universe_v2`, tool
   `tools/universe_v2.py exclusions|load-catalog`, dry run by default); `CampaignConfig.universe` (v1 left out of the
-  identity) and `run_campaign.py --universe`; the validator judges on v2 and refuses (exit 3) unless the catalog's v2
+  identity) and `run_campaign.py --universe`; the validator judges on v2 (v3 and `v3_load_problem` since univ3b) and refuses (exit 3) unless the catalog's v2
   rows equal what v1 and the list give, logging `validator.universe`; P14 = B (ADR-081 addendum 1): a top-30 cell's
   candidate is judged on the holdout top 30 (`validator.process.holdout_top_m` reads the top from the own S3's fold
   `<run id>:<cell key>:<pull>` only for `validation_request.kind = 'cell'`, research migration 0005; `submit_candidate`

@@ -6,7 +6,7 @@ spec per epoch). The validator process reads the outbox read-only and, per reque
 1. checks it can be judged at all: the experiment and spec exist, the request's rule is the epoch's rule, a query is
    left (k = rule.k). Otherwise it is recorded `refused` before ANY holdout read and never retried. Before any
    request is processed, every pending request's holdout universe is resolved (`holdout_top_m`, P14 = B: a cell
-   request's top-M from its own S3's fold, a precheck request on all v2 members); a request without a kind, or a cell
+   request's top-M from its own S3's fold, a precheck request on all v3 members); a request without a kind, or a cell
    request whose fold names no cell, raises ValidatorError and stops the whole run (nothing registered, nothing read).
 2. registers it (spec + rule) in validator.db, logs every holdout read (each dataset the panel provider reads) in
    the hash-chained access log, and evaluates the spec on the historical holdout H_hist [2023-01, 2024-12) with the
@@ -99,7 +99,7 @@ class Request:
 
 def holdout_top_m(req: Request) -> int | None:
     """P14 = B (ADR-081 addendum): the holdout universe of a request. A cell request is judged on its cell's top-M,
-    read from its own S3's fold `<run id>:<cell key>:<pull>` only (top 30 -> 30; top 100 -> None, all v2 members,
+    read from its own S3's fold `<run id>:<cell key>:<pull>` only (top 30 -> 30; top 100 -> None, all v3 members,
     which are at most 100); a precheck request on all members. A request without a kind, or a cell request whose fold
     names no cell, raises: the run stops rather than judging it on the whole universe."""
     if req.kind is None:

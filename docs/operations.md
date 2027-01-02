@@ -641,7 +641,7 @@ v2.5 단계 1의 공백 3건은 장비 정지(AC 분리 뒤 대기, 배터리 �
     - `pending request(s) and no approval` / `run/validator-approval.json ...` / `the pending requests changed after the query gate`: 질의 관문이다(아래). 승인 파일을 쓰거나 고친다. 사용자만 한다.
     - `validator.db exists and cannot be read for the query gate`: validator.db가 비었거나 손상됐다. 파일을 확인한다. 지우지 않는다.
     - `research.db has no validation_request.kind`: 마이그레이션 0005가 빠졌다(27.1 2단계, 또는 27.5로 복원한 뒤). 0005를 다시 적용한다.
-    - `catalog has no binance.um.pit_top100.v2 rows` / `holds stale ...` / `exclusion list ... refused`: catalog v2 행이나 고정 목록 문제다. `tools/universe_v2.py load-catalog`(dry run)로 본다.
+    - 유니버스 문구(`... v3 load ...`, `catalog has no / holds ...pit_top100.v3 rows`, `... not the pinned ones`, `request N was searched on ...`, `the v3 rows changed during the run`): §52의 2번. (`univ3b` 전, c3 때의 문구는 `catalog has no binance.um.pit_top100.v2 rows` / `holds stale ...` / `exclusion list ... refused`였고 `tools/universe_v2.py load-catalog`(dry run)로 봤다.)
     - `request N: cell request fold ... names no cell` 또는 `no request kind`: 위의 큐 정지다. 처리는 사용자가 정한다.
     - 보정 비용 표 문구: `--check-calibration`으로 표를 확인한다(ADR-077 보강 2).
     - `epoch 2 budget is pre-registered under rule …`: 예산과 판정 규칙의 결합 문제다(`tools/rebind_validator_rule.py`, §24).
@@ -1079,8 +1079,8 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 - **하지 않는 것.** Claude 세션은 키를 만들지 않고, 유닛을 켜지 않고, 실제 정책·ledger.db·validator.db를 열지 않는다.
 
 ## 42. 모의매매용 자료 수집: D0 1분봉과 호가 범위 (2026-12-28, task `tradepath2a`, ADR-089)
-- **무엇.** 모의매매가 백테스트와 같은 양(체결가 1분봉, 거래대금)으로 신호·순위·죽은 봉을 계산하도록 D0가 유니버스 v2 구성원의 Binance 선물 1분봉을 받고, T0가 그 구성원의 호가를 받는다. 모의매매가 이 자료를 읽는 것은 `tradepath2b`다(§43). 연구와 validator는 읽지 않는다(catalog에 등록하지 않는다).
-- **종목 파일.** `tools/export_universe_symbols.py --root /home/csh/dev/qr-data [--write]`(csh로; catalog.db를 읽기 전용으로, 유니버스 구성원 표만)가 `run/universe-symbols.json`을 쓴다. 구성원 = 규칙 v2의 열린 구간, 없으면 catalog가 덮는 마지막 달의 구성원. 출력의 `as_of_month`가 그 달이고 `stale: true`면 31일 넘게 묵은 것이다(그래도 쓴다: 고치려면 카탈로그의 유니버스를 다시 불러와야 한다. `qr-bulk-universe`는 받기 목록만 쓴다: §50). **유니버스를 다시 불러온 뒤에는 이 도구를 다시 돌린다.** 반드시 csh로 돌린다(root로 돌리면 `run/`의 파일이 root 소유가 된다). `--now <오프셋 있는 ISO 시각>`은 `stale` 판정의 기준 시각이고, catalog가 없거나 구성원이 없으면 exit 3이다. 파일이 손상되면 D0의 두 작업은 실행이 실패하고 T0는 경고(`collector.universe_file_malformed` / `_unreadable`)만 남기고 순위만으로 돈다. D0는 다음 실행부터, T0는 하루 한 번의 갱신(또는 재시작)에서 새 파일을 읽는다.
+- **무엇.** 모의매매가 백테스트와 같은 양(체결가 1분봉, 거래대금)으로 신호·순위·죽은 봉을 계산하도록 D0가 유니버스 구성원(2027-01-02의 `univ3b`부터 규칙 v3, 그 전에는 v2: §52)의 Binance 선물 1분봉을 받고, T0가 그 구성원의 호가를 받는다. 모의매매가 이 자료를 읽는 것은 `tradepath2b`다(§43). 연구와 validator는 읽지 않는다(catalog에 등록하지 않는다).
+- **종목 파일.** `tools/export_universe_symbols.py --root /home/csh/dev/qr-data [--write]`(csh로; catalog.db를 읽기 전용으로, 유니버스 구성원 표만)가 `run/universe-symbols.json`을 쓴다. 구성원 = 규칙 v3(기본; `--rule v2`는 `run/universe-symbols-v2.json`에 쓰고 수집기는 그 파일을 읽지 않는다: §52)의 열린 구간, 없으면 catalog가 덮는 마지막 달의 구성원. 파일에 규칙 이름(`rule`)이 들어간다. 출력의 `as_of_month`가 그 달이고 `stale: true`면 31일 넘게 묵은 것이다(그래도 쓴다: 고치려면 카탈로그의 유니버스를 다시 불러와야 한다. `qr-bulk-universe`는 받기 목록만 쓴다: §50). **유니버스를 다시 불러온 뒤에는 이 도구를 다시 돌린다.** 반드시 csh로 돌린다(root로 돌리면 `run/`의 파일이 root 소유가 된다). `--now <오프셋 있는 ISO 시각>`은 `stale` 판정의 기준 시각이고, catalog가 없거나 구성원이 없으면 exit 3이다. 파일이 손상되면 D0의 두 작업은 실행이 실패하고 T0는 경고(`collector.universe_file_malformed` / `_unreadable`)만 남기고 순위만으로 돈다. D0는 다음 실행부터, T0는 하루 한 번의 갱신(또는 재시작)에서 새 파일을 읽는다.
 - **D0 작업 둘.** `binance-klines-1m`(매시 01:20, 01~04분에 분당 50까지; 종목마다 커서 뒤의 닫힌 봉)과 `binance-klines-backfill`(10분마다 06:40, 16:40, …; 종목의 첫 봉 앞 150일을 뒤로 채우고, 다 채우면 아무것도 묻지 않는다). 파일이 없으면 둘 다 아무것도 하지 않는다(`d0.klines_no_symbols`). 자료는 `d0/binance.klines_1m/`과 `d0/binance.klines_1m_backfill/`, 커서는 `d0/_state/klines-fwd-<종목>.json`과 `klines-back-<종목>.json`. 두 작업은 타이머로만 돈다(`--loop` 일정에 없다). `1h`·`1d`·`binance-contract-ls`가 도는 동안과 그 분의 D0 장부가 100에 닿은 뒤에는 묻지 않고, 재시도를 다 쓴 실패(5xx·전송 오류)가 3번 잇달으면 그 실행을 끝낸다(`d0.klines_giving_up`; 4xx는 그 종목만 건너뛴다). 분당 몫과 예산표는 `docs/d0.md`와 `docs/measurements/2026-12-28-tradepath2a-endpoints.md`.
 - **켜기(한 번).** §35의 D0 재빌드 순서(타이머 정지 → `$B d0 --apply` → `tools/install_systemd_units.sh --apply`) 뒤에 `$U enable --now qr-d0-binance-klines-1m.timer qr-d0-binance-klines-backfill.timer`. 기존 6개는 `$U start`로 다시 시작한다.
 - **T0.** 유닛의 `BINANCE_TOP_N=100`: 호가는 실시간 상위 100 ∪ 종목 파일, 5분 metrics는 상위 50 그대로(`binance_metrics_top_n`; 두 패스가 겹치는 구간의 호출 수 때문이다). 종목 목록은 시작 때와 하루 한 번 다시 계산한다. 유닛 파일을 바꿨으므로 `tools/install_systemd_units.sh --apply` 뒤 `$U restart qr-collector-supervisor.service`(정지는 `run/STOP`을 거친다; 호가 공백 1~2분).
@@ -1090,9 +1090,9 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 
 ## 43. 모의매매가 읽는 자료와 tick 요약 (2026-12-29, task `tradepath2b`, ADR-090, F-035)
 - **지금 상태.** 모의매매 유닛은 여전히 설치·시작하지 않았다(§41). 아래는 켠 뒤에 tick 요약(`paper.tick` 로그)을 읽는 법이다.
-- **무엇을 읽는가.** 결정: D0의 체결 1분봉(§42의 두 소스)을 시간 봉으로, 준비 구간 140일. 종목: catalog의 유니버스 v2 구성원(읽기 전용). 체결과 일별 건강 점검: T0의 호가(전과 같다). `--symbols`는 시험용이고 기본은 구성원이다: **운영 유닛에는 `--symbols`를 주지 않는다**(주면 catalog가 없을 때 그 종목 전부가 구성원으로 취급된다).
+- **무엇을 읽는가.** 결정: D0의 체결 1분봉(§42의 두 소스)을 시간 봉으로, 준비 구간 140일. 종목: catalog의 유니버스 v3 구성원(읽기 전용; `univ3b`부터, §52). 체결과 일별 건강 점검: T0의 호가(전과 같다). `--symbols`는 시험용이고 기본은 구성원이다: **운영 유닛에는 `--symbols`를 주지 않는다**(주면 catalog가 없을 때 그 종목 전부가 구성원으로 취급된다).
 - **결정 시각.** 1h 전략은 매시 hh:01 뒤 D0의 봉이 다 닿은 첫 tick(실측으로 hh:02~03에 닿는다; tick은 시계에 맞춰 돌지 않으므로 봉이 닿은 뒤 tick 간격(10분) 안의 첫 tick이다), 4h / 1d 전략은 자기 봉 끝 + 1분 뒤 첫 tick. 오늘의 구성원 가운데 새 봉이 안 온 종목이 있으면 결정 시각 + 10분까지 기다린다(`waiting_bars`).
-- **요약의 필드(새것과 뜻이 바뀐 것).** 새것: `decisions`(전략별 결정 시각). 뜻이 바뀐 것: `unsupported`(거부된 전략과 이유: 열, 창, 유니버스; 주기와 밴드는 `tradepath2c`부터(§44), 손절은 `tradepath2d`부터(§45) 거부하지 않는다), `stale`(새 봉이 없는 **오늘의 구성원**: 그 종목은 주문 없음). 없어진 것: `no_liquidity`(월 값 순위가 없어졌다; `no_data`가 대신한다). 새것 계속: `held_without_price`(보유 중인데 가격이 없는 종목: 유니버스를 떠나 봉이 끊긴 것. **청산 주문이 나가지 않는다**; 결정까지 간 tick에만 실린다. `tradepath2c`부터 뜻이 바뀌었다: §44), `waiting_bars`, `no_data`(봉이 하나도 없는 오늘의 구성원: **어느 전략도 결정하지 않는다**), `no_universe`(catalog가 없거나 v2 구간이 없다), `klines_unreadable`(읽지 못한 1분봉 파일: **결정하지 않는다**), `klines_dropped`, `klines_duplicates`, `klines_short_hours`(가장 새 시간에 분이 빠진 종목과 그 시간이 **가진** 분 수(60 미만); 결정은 한다), `universe_as_of`(유니버스의 가장 새 변경일).
+- **요약의 필드(새것과 뜻이 바뀐 것).** 새것: `decisions`(전략별 결정 시각). 뜻이 바뀐 것: `unsupported`(거부된 전략과 이유: 열, 창, 유니버스; 주기와 밴드는 `tradepath2c`부터(§44), 손절은 `tradepath2d`부터(§45) 거부하지 않는다), `stale`(새 봉이 없는 **오늘의 구성원**: 그 종목은 주문 없음). 없어진 것: `no_liquidity`(월 값 순위가 없어졌다; `no_data`가 대신한다). 새것 계속: `held_without_price`(보유 중인데 가격이 없는 종목: 유니버스를 떠나 봉이 끊긴 것. **청산 주문이 나가지 않는다**; 결정까지 간 tick에만 실린다. `tradepath2c`부터 뜻이 바뀌었다: §44), `waiting_bars`, `no_data`(봉이 하나도 없는 오늘의 구성원: **어느 전략도 결정하지 않는다**), `no_universe`(catalog가 없거나 v3 구간이 없다), `klines_unreadable`(읽지 못한 1분봉 파일: **결정하지 않는다**), `klines_dropped`, `klines_duplicates`, `klines_short_hours`(가장 새 시간에 분이 빠진 종목과 그 시간이 **가진** 분 수(60 미만); 결정은 한다), `universe_as_of`(유니버스의 가장 새 변경일).
 - **일찍 끝나는 tick.** `klines_unreadable`과 `no_universe`는 주문 계획 전에 tick을 끝낸다: 승인이 끝난 전략의 청산 주문도 그 tick에는 나가지 않는다(`no_data`는 청산을 계속한다). 주문 수량을 정하는 가격은 호가 중간값이 아니라 가장 새 시간 봉의 종가다(체결은 전과 같이 호가). 일별 건강 점검의 준비 구간은 45일 그대로다(`HEALTH_LOOKBACK_DAYS`; 결정의 140일과 별개). `tools/paper_smoke.py`는 여전히 고정 8종목을 `--symbols`처럼 넘긴다.
 - **대응.** `held_without_price`: 그 종목의 포지션은 사용자가 닫는다(`tradepath2c`부터 창 안에 종가가 있는 떠난 종목은 자동으로 닫힌다: §44). `no_data`: 종목 파일(§42)과 catalog가 어긋났다 → 유니버스를 불러온 뒤 `export_universe_symbols.py --write`를 다시 돌리고 D0의 다음 실행과 소급을 기다린다. `klines_unreadable`: 이름이 실린 파일을 본다(잘린 gzip이면 D0의 그 날 부분 파일·일별 파일; 지우지 말고 옮겨 둔다. 그 파일이 창(140일)을 벗어날 때까지 결정이 멈추므로 사용자가 판단한다). `klines_short_hours`가 이어지면 D0의 `_gaps/d0-binance-klines-1m.jsonl`과 로그를 본다. `universe_as_of`가 한 달 넘게 묵었으면 벌크 유니버스 수집이 멈춘 것이다(리눅스 이식은 아직 없다: 유닛을 켜기 전에 필요).
 - **D0의 IP 사용량.** `d0.run_done`의 `ip_used_1m`(그 실행의 마지막 `X-MBX-USED-WEIGHT-1M`)과 `ip_used_1m_max`(그 실행 중 최대)로 서버가 센 분당 가중치를 본다(한도 2,400; T0와 같은 IP라 T0의 몫이 섞인다). 배포 = §35의 D0 재빌드.
@@ -1197,12 +1197,11 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
    `... exclusions`(dry run)의 `added`는 v2 목록(263개)에 없는 항목 수라서 지금 목록 그대로면 18이다: 18보다
    크면(`exclusions`가 281보다 크면) 보고한다. `sha256`은 스냅샷 이름이 목록에 들어가 새 스냅샷에서는 늘 다르므로
    기준이 아니다. `--write`는 내용이 다르면 종료 코드 1로 거부한다.
-7. 읽는 쪽: `tools/run_campaign.py --universe v3`(카탈로그의 v3 행이 적재 기록과 같아야 시작; 후보는 validator에
-   제출되지 않는다), 자료 도구 여섯(`audit_values`, `count_dead_bars`, `reconcile_missing_months`,
-   `source_inventory`, `measure_dead_exposure`, `export_universe_symbols`)의 `--rule v3`(기본 v2; v3의 기록은
-   `run/<이름>-v3/`에 따로, 종목 내보내기만 파일 `run/universe-symbols-v3.json`; §38 / §40 / §42 / §47의 명령에
-   그대로 붙인다). validator와 모의매매는 v2다(②b 전): v3를 올려도 수집기가 읽는 `run/universe-symbols.json`과 그
-   `stale` 표시는 그대로이고, `universe-symbols-v3.json`은 아무 수집기도 읽지 않는다.
+7. 읽는 쪽: `tools/run_campaign.py --universe v3`(카탈로그의 v3 행이 고정한 과거 해시·적재 기록과 같아야 시작; `univ3b`부터 후보가 validator에
+   제출된다), 자료 도구 다섯(`audit_values`, `count_dead_bars`, `reconcile_missing_months`,
+   `source_inventory`, `measure_dead_exposure`)의 `--rule v3`(기본 v2; v3의 기록은 `run/<이름>-v3/`에 따로; §38 / §40 /
+   §47의 명령에 그대로 붙인다). `export_universe_symbols`는 `univ3b`부터 기본이 v3이고 수집기의 파일을 쓴다(§52).
+   validator와 모의매매도 `univ3b`(2027-01-02, ADR-096)부터 v3다: v3 캠페인의 후보만 제출된다.
 8. v3 캠페인을 돌릴 유닛은 없다: Windows의 `tools/register_campaign_task.ps1`은 `-Universe`에 v1 / v2만 받고
    리눅스용 캠페인 유닛은 아직 없다(v6 등록 때의 일).
 9. `--as-of`는 유니버스 파일의 마지막 달 말일을 넘을 수 없다(종료 코드 3 "wait for the next month's universe
@@ -1213,3 +1212,46 @@ CLAUDE.md의 Gotchas가 58줄(한도 40)이 되어, 이미 코드로 고쳐졌�
 11. 열린 구성원의 마지막 봉이 기준일 전날이고 그 뒤로 원천에 파일이 끝내 올라오지 않으면 그 기준일의 `daily`는
    언제 돌려도 "not published"(종료 코드 3)다: 2번대로 미완성 파일을 지우고 더 이른 기준일을 쓴다. 무인 갱신
    (⑥)에서는 이 경우의 규칙을 따로 정해야 한다(새 결정).
+
+## 52. validator와 모의매매의 유니버스 v3 (2027-01-02, task `univ3b`, ADR-096)
+
+기록: `docs/measurements/2027-01-02-univ3b.md`. §27(c3 때의 v2 절차: `v2_catalog_problem`, "catalog has no ...v2 rows")은
+v1 / v2 캠페인에 그대로이고, **validator의 시작 검사는 이제 v3다**. 모든 명령은 csh로, `--root /home/csh/dev/qr-data`.
+
+1. **검사만**: `uv run python tools/run_validator.py --root /home/csh/dev/qr-data --check-universe`. 종료 코드 0이면
+   `{"universe": "v3", "rule", "exclusions_sha256", "past_rows_sha256", "rows"}` 한 줄. validator.db와 research.db는
+   열지 않는다. 보정표를 먼저 읽고(없으면 3) `run/validator.lock`을 잡는다(다른 validator가 돌면 2).
+2. **종료 코드 3의 메시지와 할 일**(validator·`run_campaign.py --universe v3`·모의매매가 같은 검사를 쓴다):
+   - `no readable record of a v3 load` / `... is not a load record` / `... was not written under the pinned v3
+     exclusion list` / `catalog has no ...v3 rows` / `catalog holds ...v3 rows the last load did not write`
+     (모의매매는 `the v3 load record cannot be read again` / `... is no record any more`도): §51의 4번과 같다
+     (적재 기록·목록·행이 서로 어긋남). 꼬리를 다시 올리거나 복사본으로 되돌린다.
+   - `... rows before the first load's horizon are not the pinned ones`: 2027-01-01 이전의 행이 코드의 `V3_PAST_SHA256`과 다르다. 갱신으로는
+     생길 수 없는 상태다(적재기가 과거의 변경을 거부한다): `qr-backup/catalog/`의 복사본으로 카탈로그를 되돌린다.
+     상수를 고치지 않는다(고치는 것은 새 규칙 버전의 결정이다).
+   - `... name an instrument that is not a binance instrument`: v3 종목의 `venue`가 바뀌었다. 같은 복구.
+   - `request <id> was searched on <v>, the validator judges on v3`: 대기 중인 요청이 v3에서 찾은 것이 아니다. 승인 틀을 찍기 전에
+     멈추고 그런 요청을 모두 이름 댄다. **그 요청이 남아 있는 한 v3 요청도 판정되지 않는다**; 치우는 도구는 없다:
+     사용자에게 보고한다(ADR-096 한계 iv).
+   - `the v3 rows changed during the run`: 판정 도중에 행이 바뀌었다. 그 회차는 거기서 멈춘다. 멈춘 요청은 등록만
+     된 상태(판정 없음, 질의 소비 없음)이므로 행을 바로잡은 뒤 `retry_registered`가 든 승인으로 다시 돌린다(§27.4).
+   - `tools/submit_candidates.py`의 `... the validator judges on v3 members only, candidates are not submitted`: v1 / v2 캠페인의 후보는 제출하지 않는다.
+3. **종목 파일**: `tools/export_universe_symbols.py --root ...`(dry run: 종목 수와 `as_of_month`) → `--write`.
+   기본 규칙이 v3이고 수집기의 파일 `run/universe-symbols.json`을 쓴다. `--rule v2`는 `run/universe-symbols-v2.json`
+   (아무 수집기도 읽지 않는다; 2027-01-02에 바꾸기 전의 파일이 그 이름으로 남아 있다). **v3를 갱신한 뒤(§51)에는
+   이 도구를 다시 돌린다**: D0는 다음 회차부터, T0는 하루 한 번의 갱신에서 읽는다. 되돌리기: `universe-symbols-v2.json`을
+   `universe-symbols.json`으로 복사(그러면 모의매매는 `universe_symbols_mismatch`로 새 결정을 멈춘다).
+4. **모의매매 tick 요약의 새 필드**: 보류 이유가 요약의 키로 직접 실린다(아래 셋, 값은 문장; 같은 내용이 로그
+   `paper.universe_hold`에 error로 남는다)와 `universe_held`(새 결정을 하지 않은 전략). 승인된 전략도 보유도 없는
+   tick은 이 검사 전에 끝나므로 키가 없다고 유니버스가 정상이라는 뜻은 아니다. 보류 중인 tick에는 `capital_each`가
+   실리지 않는다.
+   - `universe_stale`: v3 적재의 기준일이 지난달 말일보다 앞이다(매달 10일까지는 전전달 말일도 허용). §51대로 v3를
+     갱신하고 3번을 돌린다. 갱신하지 않으면 **매달 11일부터 새 결정이 멈춘다**.
+   - `universe_symbols_mismatch`: 종목 파일이 v3의 것이 아니다(없음·읽을 수 없음·다른 규칙). 3번.
+   - `universe_invalid`: 2번의 검사 실패. 이때만 손절·죽은 봉·이탈 종목의 청산까지 멈춘다(구성원을 믿을 수 없다).
+     청산(강제 청산가)과 펀딩 기록은 계속 돈다.
+   - 앞의 둘 동안에는 보유 포지션의 손절·죽은 봉·유니버스를 떠난 종목의 청산이 그대로 나간다.
+   - `unsupported`의 `universe:` 사유: 통과한 요청이 v3에서 찾은 것이 아니다. 매매하지 않는다.
+5. 종목 파일을 바꾼 뒤에는 D0의 다음 회차를 본다: `journalctl --user -u 'qr-d0@binance-klines-*'`의 `d0.run_done`에서
+   `ip_used_1m_max`(한도 120)와 실패 유닛 0(`systemctl --user --failed`). 새로 들어온 종목의 150일 채우기는 10분
+   작업이 제 몫 안에서 한다.
