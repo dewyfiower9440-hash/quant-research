@@ -164,7 +164,7 @@ DATA_COLUMNS: dict[str, tuple[str, str]] = {
     # P4b-2 (ADR-084 decision 3): a market-level column, the same value on every member row of a decision
     "stablecoin_supply": ("stable_usd", STABLECOINS),
     # srcloop1b step 8: every other column of the panel's market-level and per-symbol registries is a need of its
-    # own name (no family names one yet; `missing_inputs(..., also=)` checks it like any input, at the same 0.8)
+    # own name (the card families name theirs; `missing_inputs(..., also=)` checks it like any input, at the same 0.8)
     # A panel carries such a column only when its dataset is asked for: `spec_panel_datasets` goes by the family's
     # `REQUIRED_DATA`, so a family that reads one must name the need there (srcloop2; a spec of an existing family
     # that reads a new column would get a panel without it)

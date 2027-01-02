@@ -22,7 +22,6 @@ from quant_research.data.lake import write_frame
 from quant_research.strategy.ops import (
     COINMETRICS,
     DERIBIT_FUNDING,
-    DERIBIT_TRADES,
     DVOL,
     FNG,
     KLINES,
@@ -54,10 +53,6 @@ EXPECTED: dict[str, tuple[str, str, str, int]] = {
     "dvol_eth": (DVOL, "ETH", "close", 2 * H),
     "deribit_funding_btc": (DERIBIT_FUNDING, "BTC", "interest_8h", 2 * H),
     "deribit_funding_eth": (DERIBIT_FUNDING, "ETH", "interest_8h", 2 * H),
-    "deribit_opt_call_btc": (DERIBIT_TRADES, "BTC-OPTION", "call_notional_usd", 2 * H),
-    "deribit_opt_put_btc": (DERIBIT_TRADES, "BTC-OPTION", "put_notional_usd", 2 * H),
-    "deribit_opt_call_eth": (DERIBIT_TRADES, "ETH-OPTION", "call_notional_usd", 2 * H),
-    "deribit_opt_put_eth": (DERIBIT_TRADES, "ETH-OPTION", "put_notional_usd", 2 * H),
 }
 
 
@@ -71,16 +66,20 @@ def test_the_registry_is_the_fixed_list() -> None:
     assert got == EXPECTED
 
 
+def test_the_option_flow_the_source_no_longer_holds_for_w1_is_not_a_panel_source() -> None:
+    """srcaudit step 5: Deribit keeps two years of public trades since 2026-12, so w1 can never be fetched."""
+    assert external.DERIBIT_TRADES_DATASET not in MARKET_DATASETS
+
+
 def test_the_dataset_ids_are_the_ones_the_fetch_code_writes() -> None:
     assert (FNG, COINMETRICS, DVOL) == (external.FNG_DATASET, external.COINMETRICS_DATASET, external.DVOL_DATASET)
-    assert (DERIBIT_FUNDING, DERIBIT_TRADES) == (external.DERIBIT_FUNDING_DATASET, external.DERIBIT_TRADES_DATASET)
+    assert DERIBIT_FUNDING == external.DERIBIT_FUNDING_DATASET
     assert set(external.COINMETRICS_METRICS) >= {"CapMVRVCur", "AdrActCnt", "TxCnt"}
 
 
 def test_lake_symbols_names_every_series_of_a_market_dataset_and_the_contract_otherwise() -> None:
     assert lake_symbols("AUSDT", COINMETRICS) == ["BTC", "ETH"]
     assert lake_symbols("AUSDT", STABLECOINS) == ["ALL"]
-    assert lake_symbols("AUSDT", DERIBIT_TRADES) == ["BTC-OPTION", "ETH-OPTION"]
     assert lake_symbols("AUSDT", KLINES) == ["AUSDT"]
 
 

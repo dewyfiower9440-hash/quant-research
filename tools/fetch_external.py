@@ -5,7 +5,9 @@
 Data expansion 1 (docs/plans/2026-12-03-data-expansion-1.md; the data queue's external tier names fng /
 coinmetrics / dvol itself):
 - coinbase            1m candles of --coinbase-products (USD pairs), <= 5 requests / s
-- deribit-trades      every option and future trade of --assets from the history server -> hourly flow
+- deribit-trades      option and future trades of --assets from the history server -> hourly flow (since 2026-12-10
+                      the server keeps the last two years only; an older month comes back empty and is still
+                      logged as fetched, F-041)
 - deribit-funding     hourly funding of <ASSET>-PERPETUAL, and the hourly index price it carries (deribit.index_1h)
 - deribit-rv          realized volatility, the last ~16 days the source keeps (fetch regularly to build history)
 - bybit               Bybit public trade files of --bybit-symbols -> 1-minute flow (raw files are not kept)

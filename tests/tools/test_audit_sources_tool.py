@@ -41,7 +41,6 @@ SEALED = (
     "defillama.stablecoins_1d",
     "deribit.dvol_1h",
     "deribit.funding_1h",
-    "deribit.trades_flow_1h",
 )
 
 
@@ -149,8 +148,8 @@ def test_the_dry_run_names_the_keys_and_writes_nothing(root: Path) -> None:
 
     code, out, _ = _run(["--root", str(root)])
 
-    # ten market series and one Bybit symbol in 55 months, one month with two fetch-stamped versions
-    assert (code, out) == (0, {"keys": 607, "by_kind": {"series": 605, "revision": 1, "rpi": 1}, "done": 0})
+    # eight market series and one Bybit symbol in 55 months, one month with two fetch-stamped versions
+    assert (code, out) == (0, {"keys": 497, "by_kind": {"series": 495, "revision": 1, "rpi": 1}, "done": 0})
     assert not (root / "run").exists()
 
 
@@ -158,12 +157,12 @@ def test_a_run_resumes_and_the_report_waits_for_every_key(root: Path) -> None:
     write(root, FNG, "MARKET", "2020-01", OLD, daily([50.0, None, 150.0]))
 
     code, out, _ = _run(["--root", str(root), "--run", "--limit", "100"])
-    assert (code, out) == (0, {"written": 100, "done": 100, "keys": 550})
+    assert (code, out) == (0, {"written": 100, "done": 100, "keys": 440})
     code, report, _ = _run(["--root", str(root), "--report"])
-    assert code == 3 and report["incomplete"] == 450
+    assert code == 3 and report["incomplete"] == 340
 
     code, out, _ = _run(["--root", str(root), "--run"])
-    assert (code, out["written"], out["done"]) == (0, 450, 550)
+    assert (code, out["written"], out["done"]) == (0, 340, 440)
     code, out, _ = _run(["--root", str(root), "--run"])
     assert (code, out["written"]) == (0, 0)
 
@@ -275,7 +274,7 @@ def test_a_refusal_comes_before_any_file_is_opened(tmp_path: Path) -> None:
     assert code == 3 and "research periods" in out["refused"]
 
 
-@pytest.mark.parametrize("dataset", [KLINES, FLOW, BYBIT, "deribit.trades_flow_1h"])
+@pytest.mark.parametrize("dataset", [KLINES, FLOW, BYBIT, "deribit.funding_1h"])
 def test_every_dataset_the_run_can_open_is_checked(tmp_path: Path, dataset: str) -> None:
     root = make_root(tmp_path / "data")
     conn = sqlite3.connect(root / "meta" / "catalog.db")  # this dataset alone: research only up to the holdout

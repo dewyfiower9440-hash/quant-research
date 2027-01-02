@@ -48,22 +48,17 @@ def _pair(
     dataset: str,
     column: str,
     step_ns: int,
-    suffix: str = "",
     *,
     nonneg: bool = False,
     jump: float | None = None,
     run: int | None = None,
 ) -> tuple[Column, Column]:
     """The BTC and the ETH series of one dataset column."""
-    btc, eth = (
-        Column(dataset, f"{asset}{suffix}", column, step_ns, nonneg=nonneg, jump=jump, run=run)
-        for asset in ("BTC", "ETH")
-    )
+    btc, eth = (Column(dataset, asset, column, step_ns, nonneg=nonneg, jump=jump, run=run) for asset in ("BTC", "ETH"))
     return btc, eth
 
 
 _CM = "coinmetrics.asset_1d"
-_TRADES = "deribit.trades_flow_1h"
 # supply, address and transaction counts and prices: a step over 0.5; a volatility index: over 1.0
 MARKET_COLUMNS: tuple[Column, ...] = (
     Column("defillama.stablecoins_1d", "ALL", "pegged_usd", DAY_NS, nonneg=True, jump=0.5, run=DAILY_RUN),
@@ -73,8 +68,6 @@ MARKET_COLUMNS: tuple[Column, ...] = (
     *_pair(_CM, "TxCnt", DAY_NS, nonneg=True, jump=0.5, run=DAILY_RUN),
     *_pair("deribit.dvol_1h", "close", HOUR_NS, nonneg=True, jump=1.0, run=HOURLY_RUN),
     *_pair("deribit.funding_1h", "interest_8h", HOUR_NS, run=HOURLY_RUN),
-    *_pair(_TRADES, "call_notional_usd", HOUR_NS, "-OPTION", nonneg=True),
-    *_pair(_TRADES, "put_notional_usd", HOUR_NS, "-OPTION", nonneg=True),
 )
 _FLOW = "binance.um.bulk.agg_flow_1m"
 _BYBIT = "bybit.trading_flow_1m"

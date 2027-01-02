@@ -32,7 +32,6 @@ from quant_research.strategy.ops import (
     COINBASE,
     COINMETRICS,
     DERIBIT_FUNDING,
-    DERIBIT_TRADES,
     DVOL,
     FNG,
     FUNDING,
@@ -70,14 +69,15 @@ class MarketSource:
 HOUR_NS = 60 * MINUTE_NS
 
 
-def _per_asset(columns: tuple[tuple[str, str], ...], max_age_ns: int, suffix: str = "") -> MarketSource:
-    """One series per asset, BTC then ETH: lake symbol `<ASSET><suffix>`, panel column `<name>_<asset>`."""
+def _per_asset(columns: tuple[tuple[str, str], ...], max_age_ns: int) -> MarketSource:
+    """One series per asset, BTC then ETH: lake symbol `<ASSET>`, panel column `<name>_<asset>`."""
     btc, eth = (tuple((lake, f"{panel}_{asset}") for lake, panel in columns) for asset in ("btc", "eth"))
-    return MarketSource(f"BTC{suffix}", btc, max_age_ns, ((f"ETH{suffix}", eth),))
+    return MarketSource("BTC", btc, max_age_ns, (("ETH", eth),))
 
 
 # The list is fixed in docs/measurements/2026-12-30-source-columns.md (table 1). A daily series may be a day old, an
-# hourly one two hours; older is a gap (null)
+# hourly one two hours; older is a gap (null). Deribit's option flow is not in it (srcaudit, 2027-01-02): since
+# 2026-12 the source keeps two years of public trades, so the window of 2020 to 2022 can never be fetched
 MARKET_DATASETS: dict[str, MarketSource] = {
     # DefiLlama's all-chain total (`tools/fetch_external.py` writes it as `ALL`); the USD-pegged supply only
     STABLECOINS: MarketSource("ALL", (("pegged_usd", "stable_usd"),), DAY_NS),
@@ -85,9 +85,6 @@ MARKET_DATASETS: dict[str, MarketSource] = {
     COINMETRICS: _per_asset((("CapMVRVCur", "cm_mvrv"), ("AdrActCnt", "cm_addr"), ("TxCnt", "cm_tx")), DAY_NS),
     DVOL: _per_asset((("close", "dvol"),), 2 * HOUR_NS),
     DERIBIT_FUNDING: _per_asset((("interest_8h", "deribit_funding"),), 2 * HOUR_NS),
-    DERIBIT_TRADES: _per_asset(
-        (("call_notional_usd", "deribit_opt_call"), ("put_notional_usd", "deribit_opt_put")), 2 * HOUR_NS, "-OPTION"
-    ),
 }
 
 Gather = Literal["close", "sum"]

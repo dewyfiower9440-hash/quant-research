@@ -44,7 +44,16 @@ NEW = {column: dataset for column, dataset in REGISTRY.items() if dataset != STA
 
 
 def test_the_registries_hold_the_columns_this_step_opens() -> None:
-    assert len(REGISTRY) == 24 and len(NEW) == 23  # table 1 (16, the stablecoin column among them) and table 2 (8)
+    # table 1 (16, the stablecoin column among them, less the four option flow columns srcaudit took out) and
+    # table 2 (8)
+    assert len(REGISTRY) == 20 and len(NEW) == 19
+
+
+def test_the_option_flow_columns_are_gone_from_every_registry() -> None:
+    """srcaudit step 5: no family read them, so no spec hash moves (the pins below)."""
+    for names in (REGISTRY, OPS, DATA_COLUMNS):
+        assert not [name for name in names if name.startswith("deribit_opt")]
+    assert "deribit.trades_flow_1h" not in {d for op in OPS.values() for d in op.datasets}
 
 
 @pytest.mark.parametrize("column", sorted(NEW))

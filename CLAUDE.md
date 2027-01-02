@@ -603,18 +603,18 @@ Stack: Python (uv)
   `docs/measurements/2026-12-30-source-inventory.md`). Fetched with `tools/fetch_external.py` (User-Agent
   `external-fetch`): fng, coinmetrics, dvol, deribit funding / index (both windows; record
   `docs/measurements/2026-12-30-source-fetch.md`); coinbase, bybit flow and deribit trades were still being fetched
-  by the csh unit `qr-srcloop-fetch` on 2026-12-30 (their seven columns are unconfirmed until the inventory is taken
-  again). The fixed column list is `docs/measurements/2026-12-30-source-columns.md`: `backtest/panel.py`
-  `MARKET_DATASETS` (6 datasets, 16 columns; `MarketSource.series`, `lake_symbols` used by the loader and the shard
+  by the csh unit `qr-srcloop-fetch` on 2026-12-30 (of their seven columns the three of coinbase / bybit are in both
+  windows, srcaudit; the four of deribit trades are out of the panel, F-041). The fixed column list is `docs/measurements/2026-12-30-source-columns.md`: `backtest/panel.py`
+  `MARKET_DATASETS` (5 datasets, 12 columns; 6 and 16 before srcaudit; `MarketSource.series`, `lake_symbols` used by the loader and the shard
   key; backward as-of by decision time, a daily value at most a day old, an hourly one two hours) and
   `SYMBOL_DATASETS` (4 datasets, 8 columns; `_join_symbol_sources` gathers 1m rows into the decision's OWN bar, a
   close or a sum, null without minutes or when not yet known, never carried, never 0; `bulk_source` maps a contract
   to `{base}USD_PERP` / `{base}-USD` with the price multiplier); every column is a data operator of its own name
-  (`strategy/ops.py`) and a data need of its own name (`search/pipeline.DATA_COLUMNS`); no family reads one
-  (`REQUIRED_DATA` unchanged; existing spec hashes and dataset lists are held by
+  (`strategy/ops.py`) and a data need of its own name (`search/pipeline.DATA_COLUMNS`); only the card families
+  `fng_beta` / `dfund_beta` / `onchain_beta` read one (srcloop2; existing spec hashes and dataset lists are held by
   `tests/strategy/test_source_columns.py`), and the paper process reports such a strategy as `unsupported`. Any edit
-  of `panel.py` / `panel_store.py` / `data/access.py` / `data/lake.py` changes every shard key (`_source_hash`): all
-  shards built before `aefb88e` are rebuilt on demand. Open: per-symbol sources cover few symbols (flow 5, Bybit 2,
+  of `panel.py` / `panel_store.py` / `data/access.py` / `data/lake.py` changes every shard key (`_source_hash`): every
+  shard built before the latest such commit is rebuilt on demand (last: srcaudit, 2027-01-02). Open: per-symbol sources cover few symbols (flow 5, Bybit 2,
   Coinbase 10, COIN-M 50; the 0.8 input rule is not relaxed), a 4h / 1d panel gets only the newest HOUR of an hourly
   market value, no freshness condition for a sparse close (Coinbase), name matching by base-asset letters only.
   Next: `srcloop2` (source cards, family frames, harness shapes), `srcloop3` (the loop driver, v6)
@@ -673,8 +673,8 @@ Stack: Python (uv)
   per day fetched, and a Deribit month was held whole; both are read in parts since then
   (`bulk/flow.py` `bybit_flow_from_stream`, `bulk/external.py` `fetch_bybit_day` / `fetch_deribit_hours`; the
   same day fetched 40 times stays near 180 MB). Bybit files carry an eleventh column `RPI` from 2025-04-16
-  (F-038: `parse_bybit_chunk` takes 10 or 11 columns and only the two known headers; whether the trade set keeps
-  its definition across that day is unverified, plans 3 / 4). `defillama`, `fng`,
+  (F-038: `parse_bybit_chunk` takes 10 or 11 columns and only the two known headers; srcaudit found no shift
+  over its factor-2 limit in the 30 days on each side, a smaller one cannot be told). `defillama`, `fng`,
   `coinmetrics`, `dvol` and `deribit-funding` ask for their whole history on every run, and the DefiLlama source
   revises old days, so the daily fetch wrote new versions of research-window months, F-036: the five were out until
   2027-01-02 and are fetched again since readers get a pinned version, the `vintage` item). They run from the project's `.venv`: a run is skipped
@@ -743,7 +743,8 @@ Stack: Python (uv)
   and whose last row lies, after 2027-01-08 00:00 UTC; coinalyze never, it is not fetched by the unit), recount
   matched. The pinned bytes are the union kept up to the pin, not a point-in-time answer. Open
   (ADR-097 limits): the month before each window start is outside the start check, a `VintageError` inside a tick
-  retires the cell, the validator and `run_search.py` have no such check, the size of the revisions (3b).
+  retires the cell, the validator and `run_search.py` have no such check; the size of the revisions
+  is known for 14 DefiLlama months only (at most 1e-3, addendum 1).
   **Before deleting old version files, check them against the record**
 - Value audit of the source columns (srcaudit, 2027-01-02, data plan 3 of 6, part 3b; record
   `docs/measurements/2027-01-02-source-audit.md`, runbook `docs/operations.md` §54): `data/source_audit.py` (counts
@@ -752,7 +753,9 @@ Stack: Python (uv)
   recount matched. DefiLlama revises days older than 30 (372 of 426 distinct days, all within 1e-3): the 7 days of
   `SETTLED_AFTER_NS` stay and mean "pinned once", not "settled" (ADR-097 addendum 1, the user's decision after the
   numbers). Open: eight dead COIN-M contracts print zero-volume bars all through w2, so `cm_close` needs a dead-bar
-  rule before a family reads it (plan 4); `deribit.trades_flow_1h` has no w1 file (source or fetch: unverified)
+  rule before a family reads it (plan 4). Deribit keeps only two years of public trades since 2026-12-10 (and will
+  end them), so `deribit.trades_flow_1h` can never cover w1: its four `deribit_opt_*` columns are out of the panel,
+  the operators and `DATA_COLUMNS` (F-041; 20 source columns remain, 12 market level and 8 per symbol)
 - c3 preparation (c3prep, 2026-12-10; "c3 준비 보강" at the end of `docs/decisions.md`): `tools/run_campaign.py`
   `--space-version 5`, `--selection-sr` (default residual; c1 / c2 resume with `raw`), `--stage1-rule`,
   `--selection-rule` (f1b: v5 + `--selection-sr raw`), one `campaign_config`, ledger entries with per-area data
