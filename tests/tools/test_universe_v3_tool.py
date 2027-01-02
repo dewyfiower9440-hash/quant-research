@@ -199,11 +199,11 @@ def test_daily_is_a_dry_run_without_its_flag_and_writes_dates_only_with_it(
     seen: list[str] = []
     code, out = run(env, "daily", "--as-of", "2026-12-20", capsys=capsys, transport=source(seen))
     assert code == 0 and out[-1]["todo"] == 4 and out[-1]["write"] is False
-    assert seen == [] and not list((env / "bulk").glob("universe-v3-days-*"))
+    assert seen == [] and not list(env.rglob("universe-v3-days-*"))
 
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=source(seen))
     assert code == 0 and out[-1]["complete"] is True
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert (
         doc["complete"] is True
         and doc["as_of"] == "2026-12-20"
@@ -239,7 +239,7 @@ def test_a_source_that_refuses_ends_the_run_and_leaves_the_file_incomplete(
     transport = source(seen, refuse="BBBUSDT-1d-2026-01.zip")
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=transport)
     assert code == 4 and "refused_by_source" in out[-1]
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert doc["complete"] is False
     code, out = run(env, "spans", capsys=capsys)
     assert code == 3 and "not complete" in str(out[-1]["check_failed"])
@@ -318,7 +318,7 @@ def test_a_later_report_extends_the_tail_and_never_reads_the_loaded_months_again
     fetched = [url for url in seen if url.endswith(".zip")]
     assert fetched and all("-2026-12-" in url or "-2027-01-" in url for url in fetched)  # only days after the last file
     assert not any(f"-2026-12-{d:02d}.zip" in url for url in fetched for d in range(1, 21))
-    doc = json.loads((env / "bulk" / "universe-v3-days-20270120.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20270120.json").read_text(encoding="utf-8"))
     assert doc["symbols"]["DEADUSDT"]["zero"][0] == "2026-02-10"  # kept from the earlier file
     assert doc["symbols"]["BBBUSDT"]["missing"][0] == "2026-02-01"
 
@@ -443,7 +443,7 @@ def test_a_refresh_fetches_the_eve_of_a_span_the_new_report_adds(
     code, _ = run(env, "daily", "--as-of", "2027-01-20", "--write", capsys=capsys, transport=transport)
     assert code == 0 and any("BBBUSDT-1d-2026-12-31.zip" in url for url in seen)
     assert not any("BBBUSDT-1d-2026-12-30.zip" in url for url in seen)  # only the day that is needed
-    doc = json.loads((env / "bulk" / "universe-v3-days-20270120.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20270120.json").read_text(encoding="utf-8"))
     assert doc["symbols"]["BBBUSDT"]["zero"][0] == "2026-12-31"
     code, out = run(env, "load-catalog", "--apply", "--backup", str(env / "backups" / "b.db"), capsys=capsys)
     assert code == 0 and out[-1] == {"applied": True, "inserted": 0, "deleted": 0, "instruments": 0}
@@ -458,7 +458,7 @@ def test_a_refused_daily_listing_is_exit_4_and_keeps_what_was_fetched(
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=transport)
     assert any("daily%2Fklines%2FNEWUSDT" in url for url in seen)
     assert code == 4 and "refused_by_source" in out[-1]
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert doc["complete"] is False and sorted(doc["symbols"]) == ["AAAUSDT", "BBBUSDT", "DEADUSDT"]
     before = len(seen)
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=source(seen))
@@ -472,11 +472,11 @@ def test_an_as_of_day_the_source_has_not_published_yet_is_not_written_as_missing
     transport = source([], last_daily="2026-12-19")
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=transport)
     assert code == 3 and "not published" in str(out[-1]["check_failed"])
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert doc["complete"] is False and sorted(doc["symbols"]) == ["BBBUSDT"]  # the others wait for the day
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=source([]))
     assert code == 0 and out[-1]["todo"] == 3
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert doc["complete"] is True and doc["symbols"]["AAAUSDT"]["missing"] == []
 
 
@@ -490,10 +490,23 @@ def test_a_refresh_one_day_later_still_sees_that_the_day_is_not_published(
     assert code == 0
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=early)
     assert code == 3 and "not published" in str(out[-1]["check_failed"])
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert doc["complete"] is False
     assert all("2026-12-20" not in entry["missing"] for entry in doc["symbols"].values())
     code, out = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=source([]))
     assert code == 0 and out[-1]["complete"] is True
-    doc = json.loads((env / "bulk" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
+    doc = json.loads((env / "run" / "universe-v3" / "universe-v3-days-20261220.json").read_text(encoding="utf-8"))
     assert doc["symbols"]["DEADUSDT"]["zero"][-1] == "2026-12-20" and doc["symbols"]["AAAUSDT"]["missing"] == []
+
+
+def test_the_days_file_never_looks_like_a_universe_report_to_the_bulk_tools(
+    env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-040: `qr-bulk-download` and `tools/run_data_queue.py` take the newest `bulk/universe-*.json` for the
+    universe report. The days file sat there once, sorted last, and the download failed on it."""
+    code, _ = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=source([]))
+    assert code == 0 and (env / "run" / "universe-v3" / "universe-v3-days-20261220.json").exists()
+    newest = max((env / "bulk").glob("universe-*.json"))
+    assert newest.name == "universe-20261231.json" and "months" in json.loads(newest.read_text(encoding="utf-8"))
+    run(env, "spans", "--write", capsys=capsys)
+    assert sorted(p.name for p in (env / "bulk").iterdir()) == ["universe-20261231.json"]

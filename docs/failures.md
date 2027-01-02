@@ -477,3 +477,21 @@
 - 원인(파일의 이름·달만 읽음): 원천에서 ANTUSDT와 NUUSDT의 이력이 사라졌다. NUUSDT는 옛 파일에서 벌크 1일 봉으로 되살린 다섯 종목 중 하나였고 새 파일에서는 그 목록에 없다. ANTUSDT는 새 파일의 구간에 전혀 없다(REST가 무엇을 돌려줬는지는 미확인). 두 종목이 빠진 달의 100위 자리에 101위였던 종목이 들어왔다(AKRO 2022-06, TOMO 2021-12, BAT·FLOW·MKR의 끊긴 구간이 이어짐, IOST·LINA·WOO·ZIL의 구간 끝이 한 달 이동).
 - 뜻: 구성원 이력은 원천을 다시 물어 재현할 수 없다. "같은 규칙으로 다시 계산"은 과거를 바꾼다(미래 정보는 아니지만 등록된 유니버스가 조용히 달라진다). 카탈로그의 v1·v2가 넣기만 하고 고치지 않는 것은 이 점에서 옳았다.
 - 처리: v3의 바탕을 "유니버스 파일에서 다시 계산"이 아니라 "카탈로그에 얼어 있는 v2 행 + 그 뒤 달만 새 파일에서"로 바꾼다(계획 `univ3` 개정, 사용자 승인 필요). ANT·NU는 ADR-081이 크립토 시절의 구성원 자격을 남기기로 한 종목이다: 얼어 있는 행이 그것을 지킨다.
+
+## F-040 (2027-01-02, task `univ3`; 고침) v3의 날짜 파일이 `bulk/`에서 유니버스 파일로 집혔다
+
+- 증상: 2027-01-02 05:10 KST의 `qr-bulk-download` 회차가 `KeyError: 'months'`(`tools/bulk_download.py:88`)로 실패했다
+  (종료 코드 1, 유닛 failed). 08:52에 `systemctl --user --failed`로 발견.
+- 원인: `tools/universe_v3.py daily`가 날짜 파일을 `bulk/universe-v3-days-<date>.json`에 썼다(계획의 데이터 변경
+  범위에 내가 그렇게 적었다). `qr-bulk-download`의 셸과 `tools/run_data_queue.py:121`은 "가장 새
+  `bulk/universe-*.json`"을 유니버스 파일로 고르고, `universe-v3-…`는 `universe-2026…`보다 뒤에 정렬된다. 내 도구의
+  `newest_report`는 `universe-2*.json`으로 그것을 피했지만 다른 읽는 쪽을 확인하지 않았다.
+- 영향: 벌크 받기 한 회차(2027-01-02 05:10)가 돌지 않았다. 받은 자료의 손상은 없다(도구가 파일을 읽자마자 죽었다).
+  데이터 큐(`qr-data-queue`)는 그 사이 "ALL TIERS FINISHED"로 끝나 그 파일을 쓰는 데까지 가지 않았다(로그에서 확인;
+  갔다면 같은 오류였을 것이다).
+- 수정: 날짜 파일은 `run/universe-v3/universe-v3-days-<date>.json`에 쓴다(`tools/universe_v3.py` `DAYS_DIR`). 실제
+  파일은 같은 이름으로 옮겼다(`mv -n`, csh). 테스트
+  `test_the_days_file_never_looks_like_a_universe_report_to_the_bulk_tools`: `daily` / `spans` 뒤에도 `bulk/`의 가장
+  새 `universe-*.json`은 유니버스 파일이다.
+- 교훈: `bulk/`에 `universe-`로 시작하는 새 파일을 두지 않는다. 새 파일의 위치를 정할 때는 그 폴더를 glob으로 읽는
+  쪽(도구, 유닛의 셸)을 먼저 찾는다.

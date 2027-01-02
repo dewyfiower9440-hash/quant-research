@@ -86,6 +86,8 @@ MONTHLY = "data/futures/um/monthly/klines/{symbol}/1d/"
 DAILY = "data/futures/um/daily/klines/{symbol}/1d/"
 WINDOWS = {"w1": ("2020-01-01", "2022-12-31"), "w2": ("2024-12-01", "2026-06-30")}  # research windows, inclusive
 LOADED = LOADED_FILE
+# never under bulk/: the bulk tools take the newest `bulk/universe-*.json` for the universe report (F-040)
+DAYS_DIR = "run/universe-v3"
 Spans = dict[str, list[Span]]
 
 
@@ -202,7 +204,7 @@ def default_as_of(base: Base, now_ns: int) -> int:
 
 
 def newest_days(root: Path) -> Path | None:
-    files = sorted((root / "bulk").glob("universe-v3-days-*.json"))
+    files = sorted((root / DAYS_DIR).glob("universe-v3-days-*.json"))
     return files[-1] if files else None
 
 
@@ -307,7 +309,7 @@ def cmd_daily(a: argparse.Namespace, client: httpx.Client | None, sleep: Callabl
     finally:
         catalog.close()
     as_of_day = day_from_key(a.as_of) if a.as_of else default_as_of(base, time.time_ns())
-    out = root / "bulk" / f"universe-v3-days-{day_key(as_of_day).replace('-', '')}.json"
+    out = root / DAYS_DIR / f"universe-v3-days-{day_key(as_of_day).replace('-', '')}.json"
     previous = newest_days(root)
     doc: dict[str, object]
     if out.exists():
@@ -481,7 +483,7 @@ def cmd_spans(a: argparse.Namespace) -> int:
             for s in sorted(base)
             if base[s] != result.spans.get(s, [])
         ]
-        out = a.root / "run" / "universe-v3" / f"spans-{day_key(result.as_of_day).replace('-', '')}.json"
+        out = a.root / DAYS_DIR / f"spans-{day_key(result.as_of_day).replace('-', '')}.json"
         _write(out, _json({"summary": result.summary, "changed": cut}))
         print(json.dumps({"written": out.name, "changed_symbols": len(cut)}))
     return 0
