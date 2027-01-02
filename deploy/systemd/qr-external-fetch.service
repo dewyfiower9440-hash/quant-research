@@ -10,11 +10,13 @@
 # Apart from that a Deribit month of trades was held whole (2.96 GB in the run after the killed one). Both are read
 # in parts since then: the same Bybit day fetched 40 times stays near 180 MB. The bound stays as the safety net.
 # deribit-trades is last: it takes about an hour a month (days for the history), bybit a few hours in all.
-# defillama, fng, coinmetrics, dvol and deribit-funding are NOT fetched here: each run asks for their whole history
-# and write_monthly writes a new version of any month whose content changed. The DefiLlama source revises old days:
-# two runs on 2026-12-31 wrote new versions of months inside the research windows (the reader takes the newest
-# version). The other four take the same code path. They come back only with a rule that keeps research-window
-# months fixed (docs/operations.md section 50). The three left skip months recorded in external-fetched.json.
+# defillama, fng, coinmetrics, dvol and deribit-funding ask for their whole history on every run, and
+# write_monthly writes a new version of any month whose content changed (the DefiLlama source revises old days:
+# F-036). They were out from 2026-12-31 and are back since readers get a PINNED version of a month
+# (<data root>/run/research-vintage.json, ADR-097): a new version no longer changes what research reads. They run
+# first (minutes); each notes how far its answer certifies, and ExecStartPost pins the months that are whole and
+# settled by then (tools/research_vintage.py --write: exit 3, a failed unit, when a pinned file changed). A run
+# that fails pins nothing that day; the next one catches up. docs/operations.md section 53.
 [Unit]
 Description=quant-research external public sources
 
@@ -28,7 +30,8 @@ OOMScoreAdjust=500
 MemoryMax=5G
 MemorySwapMax=0
 ExecCondition=/bin/sh -c '/usr/bin/git -C %h/dev/auto/code diff --quiet HEAD -- src tools pyproject.toml uv.lock; c=$$?; [ $$c -le 1 ] && exit $$c; exit 255'
-ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources coinbase bybit deribit-trades
+ExecStart=%h/dev/auto/code/.venv/bin/python tools/fetch_external.py --sources fng coinmetrics dvol deribit-funding defillama coinbase bybit deribit-trades
+ExecStartPost=%h/dev/auto/code/.venv/bin/python tools/research_vintage.py --root %h/dev/qr-data --write
 StandardOutput=append:%h/dev/qr-data/logs/external-fetch.log
 StandardError=append:%h/dev/qr-data/logs/external-fetch.log
 TimeoutStartSec=20h

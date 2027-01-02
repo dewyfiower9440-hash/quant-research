@@ -237,14 +237,19 @@ def test_the_external_fetch_asks_only_keyless_sources_the_tool_knows() -> None:
     tool = runpy.run_path(str(REPO / "tools" / "fetch_external.py"), run_name="not_main")
     known = {*tool["SOURCES"], *tool["EXPANSION_SOURCES"]}
     asked = start("qr-external-fetch").split("--sources ", 1)[1].split()
-    # bybit was out for a day (2027-01-01, F-037: each day's file held whole met MemoryMax) and is back since the
-    # fetch reads a day as it arrives. deribit-trades is last: the slow one (about an hour a month).
-    assert asked == ["coinbase", "bybit", "deribit-trades"]
+    # The first five ask for their whole history on every run and write a new version of a revised month (F-036).
+    # They were out from 2026-12-31 and are back since a reader gets the version the vintage record pins (task
+    # `vintage`, ADR-097). bybit was out for a day (2027-01-01, F-037) and is back since the fetch reads a day as it
+    # arrives. deribit-trades is last: the slow one (about an hour a month).
+    whole_history = ["fng", "coinmetrics", "dvol", "deribit-funding", "defillama"]
+    assert asked == [*whole_history, "coinbase", "bybit", "deribit-trades"]
     assert set(asked) <= known
     assert "coinalyze" not in asked  # needs a key file: never from this unit
-    # These fetch their whole history on every run and write_monthly keeps no closed month fixed: defillama wrote
-    # new versions of research-window months on 2026-12-31 (F-036), the other four take the same path.
-    assert not {"defillama", "fng", "coinmetrics", "dvol", "deribit-funding"} & set(asked)
+    # after the fetch, the months that are whole and settled are pinned; a changed pinned file fails the unit
+    post = value(UNITS / "qr-external-fetch.service", "Service", "ExecStartPost")
+    assert post == f"{PYTHON} tools/research_vintage.py --root %h/dev/qr-data --write"
+    pin = runpy.run_path(str(REPO / "tools" / "research_vintage.py"), run_name="not_main")
+    assert "--write" in str(pin["__doc__"]) and "Exit 0 = nothing wrong, 3 = a problem" in str(pin["__doc__"])
     log = "append:%h/dev/qr-data/logs/external-fetch.log"
     unit = UNITS / "qr-external-fetch.service"
     assert value(unit, "Service", "StandardOutput") == log and value(unit, "Service", "StandardError") == log
