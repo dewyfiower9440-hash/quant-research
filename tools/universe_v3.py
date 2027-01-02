@@ -203,6 +203,19 @@ def default_as_of(base: Base, now_ns: int) -> int:
     return min(day_of(now_ns) - 2, day_of(month_after(base.last_ns) - 1))
 
 
+def as_of_problem(base: Base, as_of_day: int) -> str | None:
+    """A load fixes membership up to its as-of day. Past the base's last month that would fix the last month's
+    members for days the next report decides, and every later refresh would be refused as a change of the past."""
+
+    last_day = day_of(month_after(base.last_ns) - 1)
+    if as_of_day > last_day:
+        return (
+            f"the as-of day {day_key(as_of_day)} is after {day_key(last_day)}, the end of the report's last month "
+            f"{month_key(base.last_ns)}: wait for the next month's universe report"
+        )
+    return None
+
+
 def newest_days(root: Path) -> Path | None:
     files = sorted((root / DAYS_DIR).glob("universe-v3-days-*.json"))
     return files[-1] if files else None
@@ -309,6 +322,8 @@ def cmd_daily(a: argparse.Namespace, client: httpx.Client | None, sleep: Callabl
     finally:
         catalog.close()
     as_of_day = day_from_key(a.as_of) if a.as_of else default_as_of(base, time.time_ns())
+    if (late := as_of_problem(base, as_of_day)) is not None:
+        raise CheckFailed(late)
     out = root / DAYS_DIR / f"universe-v3-days-{day_key(as_of_day).replace('-', '')}.json"
     previous = newest_days(root)
     doc: dict[str, object]
@@ -409,6 +424,8 @@ def compute(root: Path, catalog: Catalog, report: Path | None, days: Path | None
     if not doc.get("complete"):
         raise CheckFailed(f"{path.name} is not complete")
     as_of_day = day_from_key(str(doc["as_of"]))
+    if (late := as_of_problem(base, as_of_day)) is not None:
+        raise CheckFailed(f"{path.name}: {late}")
     entries = cast(dict[str, dict[str, Sequence[str]]], doc["symbols"])
     absent = sorted(set(base.spans) - set(entries))
     if absent:

@@ -510,3 +510,26 @@ def test_the_days_file_never_looks_like_a_universe_report_to_the_bulk_tools(
     assert newest.name == "universe-20261231.json" and "months" in json.loads(newest.read_text(encoding="utf-8"))
     run(env, "spans", "--write", capsys=capsys)
     assert sorted(p.name for p in (env / "bulk").iterdir()) == ["universe-20261231.json"]
+
+
+def test_an_as_of_day_after_the_report_s_last_month_is_refused(env: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A load as of such a day would fix December's members for January days the next report decides, and every
+    later refresh would be refused as a change of the past (review of the whole change, 2027-01-02)."""
+    seen: list[str] = []
+    code, _ = run(env, "daily", "--as-of", "2027-01-01", "--write", capsys=capsys, transport=source(seen))
+    assert code == 3 and seen == [] and not list(env.rglob("universe-v3-days-*"))
+    code, _ = run(env, "daily", "--as-of", "2026-12-31", capsys=capsys, transport=source(seen))
+    assert code == 0  # the last day of the last month is still allowed
+
+    # a days file that claims a later as-of day is not computed from either
+    code, _ = run(env, "daily", "--as-of", "2026-12-20", "--write", capsys=capsys, transport=source([]))
+    assert code == 0
+    path = env / "run" / "universe-v3" / "universe-v3-days-20261220.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["as_of"] = "2027-01-05"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    for entry in doc["symbols"].values():
+        entry["until"] = "2027-01-05"  # a file that agrees with itself: only the as-of check can refuse it
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    code, out = run(env, "spans", capsys=capsys)
+    assert code == 3 and "end of the report's last month" in json.dumps(out)
