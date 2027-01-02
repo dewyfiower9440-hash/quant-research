@@ -14,15 +14,18 @@ Idempotent: instruments are found by (venue, symbol, market type); memberships b
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
 
 from quant_research.catalog.store import Catalog, CatalogError, Instrument, MarketType
 from quant_research.catalog.universe_v2 import Exclusion, v2_spans
-from quant_research.catalog.universe_v3 import PIT_RULE_V3
+from quant_research.catalog.universe_v3 import PIT_RULE_V3, past_rows_sha256
 
 PERPETUAL_DELIVERY_MS = 4_000_000_000_000  # perpetuals carry a far-future deliveryDate (year 2100)
 _PREFIX = re.compile(r"^(1000000|100000|10000|1000|1M)([A-Z].*)$")
@@ -202,6 +205,37 @@ def rule_spans(catalog: Catalog, rule: str) -> dict[str, list[tuple[int, int | N
     return out
 
 
+def v3_pinned_problem(catalog: Catalog) -> str | None:
+    """`v3_past_problem` against the digest pinned in `catalog/universe_v3.py` (read when called). Whoever judges
+    or trades on v3 checks this first: no file under the data root can vouch for changed rows."""
+    from quant_research.catalog import universe_v3
+
+    return v3_past_problem(catalog, until_ns=universe_v3.V3_PAST_UNTIL_NS, sha256=universe_v3.V3_PAST_SHA256)
+
+
+def v3_past_problem(catalog: Catalog, *, until_ns: int, sha256: str | None) -> str | None:
+    """Why the catalog's v3 rows before `until_ns` are not the ones `sha256` names, or None."""
+    if sha256 is None:
+        return f"the past of {PIT_RULE_V3} is not pinned in the code"
+    spans = rule_spans(catalog, PIT_RULE_V3)
+    if not spans:
+        return f"the catalog has no v3 rows ({PIT_RULE_V3}): run tools/universe_v3.py load-catalog"
+    # security audit (univ3b, M1): the panels read `venue = 'binance'` rows only (`backtest.panel.membership_spans`,
+    # the paper feed), the digest hashes names and spans: a member moved to another venue would leave every panel
+    # with the digest intact. The rule is Binance's, so any other venue under it is refused
+    foreign = catalog.conn.execute(
+        "select count(*) from universe_membership m join instrument i using (instrument_id) "
+        "where m.rule_version = ? and i.venue != 'binance'",
+        (PIT_RULE_V3,),
+    ).fetchone()
+    if foreign is not None and int(foreign[0]) > 0:
+        return f"{int(foreign[0])} row(s) of {PIT_RULE_V3} name an instrument that is not a binance instrument"
+    got = past_rows_sha256(spans, until_ns)
+    if got != sha256:
+        return f"the catalog's {PIT_RULE_V3} rows before the first load's horizon are not the pinned ones ({got[:12]})"
+    return None
+
+
 def load_universe_v3(
     catalog: Catalog, spans: Mapping[str, Sequence[tuple[int, int | None]]], *, loaded_until_ns: int | None
 ) -> V3Load:
@@ -253,3 +287,47 @@ def load_universe_v3(
                 added += 1
             catalog.add_membership(ids[symbol], PIT_RULE_V3, from_ns=start, to_ns=end)
     return V3Load(len(want - have), len(have - want), added)
+
+
+SMALL_JSON_MAX_BYTES = 1_000_000  # the load record and the symbols file are a few KB; the data root is not trusted
+
+
+def read_small_json(path: Path) -> object:
+    """A small JSON file under the data root. ValueError when it is larger than any real one (never read whole);
+    OSError, ValueError or RecursionError (a document nested too deep) when it cannot be read: callers treat all
+    three as "no readable file"."""
+    if path.stat().st_size > SMALL_JSON_MAX_BYTES:
+        raise ValueError(f"{path.name} is larger than {SMALL_JSON_MAX_BYTES} bytes")
+    return cast(object, json.loads(path.read_text(encoding="utf-8")))
+
+
+def v3_load_problem(catalog: Catalog, root: Path) -> str | None:
+    """Why the catalog's v3 rows must not be used, or None: what a v3 campaign, the validator and the paper
+    process check before they read a member (univ3, univ3b). The rule's past is held to the digest pinned in the
+    code; the tail after it to the record the last `tools/universe_v3.py load-catalog --apply` left under the data
+    root, written under the pinned exclusion list. v3 cannot be recomputed here like v2: its days come from the
+    source."""
+    from quant_research.catalog import universe_v3
+
+    record_file = universe_v3.LOADED_FILE
+    try:
+        record = read_small_json(root / record_file)
+    except (OSError, ValueError, RecursionError) as e:
+        return f"no readable record of a v3 load ({record_file}): {type(e).__name__}: run tools/universe_v3.py"
+    if not isinstance(record, dict):
+        return f"{record_file} is not a load record"
+    loaded = cast(dict[str, object], record)
+    pinned_list = universe_v3.EXCLUSIONS_SHA256_V3
+    if pinned_list is None or loaded.get("exclusions_sha256") != pinned_list:
+        return f"{record_file} was not written under the pinned v3 exclusion list"
+    try:
+        have = rule_spans(catalog, PIT_RULE_V3)
+    except CatalogError as e:
+        return f"catalog {PIT_RULE_V3} rows refused: {e}"
+    if not have:
+        return f"catalog has no {PIT_RULE_V3} rows: run tools/universe_v3.py load-catalog"
+    if (past := v3_pinned_problem(catalog)) is not None:
+        return past
+    if universe_v3.rows_sha256(have) != loaded.get("rows_sha256"):
+        return f"catalog holds {PIT_RULE_V3} rows the last load did not write: run tools/universe_v3.py load-catalog"
+    return None

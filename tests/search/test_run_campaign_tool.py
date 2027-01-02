@@ -599,6 +599,9 @@ def test_a_v3_campaign_needs_the_rows_the_last_load_recorded(tmp_path: Path, mon
         assert rule_spans(c, u3.PIT_RULE_V3) == spans
     finally:
         c.close()
+    # univ3b: rows a record vouches for are not enough, the rule's past is pinned in the code
+    assert "not the pinned ones" in (problem(root) or "")
+    monkeypatch.setattr(u3, "V3_PAST_SHA256", u3.past_rows_sha256(spans, u3.V3_PAST_UNTIL_NS))
     assert problem(root) is None
     c = Catalog.open(root / "meta" / "catalog.db")
     try:
@@ -606,17 +609,24 @@ def test_a_v3_campaign_needs_the_rows_the_last_load_recorded(tmp_path: Path, mon
             c.conn.execute("update universe_membership set to_ns = ?", (month_start_ns("2026-06"),))
     finally:
         c.close()
+    assert "not the pinned ones" in (problem(root) or "")  # a changed past is caught before the record is read
+    monkeypatch.setattr(
+        u3,
+        "V3_PAST_SHA256",
+        u3.past_rows_sha256({"BTCUSDT": [(month_start_ns("2026-01"), month_start_ns("2026-06"))]}, u3.V3_PAST_UNTIL_NS),
+    )
     assert "did not write" in (problem(root) or "")
     (root / u3.LOADED_FILE).write_text("[]", encoding="utf-8")
     assert "not a load record" in (problem(root) or "")
 
 
-def test_a_v3_campaign_submits_nothing_to_the_validator() -> None:
-    """univ3 review: the validator judges on the v2 members and a request names no universe, so a v3 candidate
-    stays in the campaign's history until the validator reads v3; v1 and v2 submit as before."""
+def test_only_a_v3_campaign_submits_to_the_validator() -> None:
+    """univ3 review, univ3b (ADR-096): the validator judges on ONE universe, v3, and a request names none, so a
+    v1 or v2 candidate stays in the campaign's history (it would be judged on members it was not found on)."""
     hold = cast(Callable[[str], str | None], TOOL["validator_hold"])
-    assert hold("v1") is None and hold("v2") is None
-    assert "not submitted" in (hold("v3") or "") and "v3" in (hold("v3") or "")
+    assert hold("v3") is None
+    for other in ("v1", "v2"):
+        assert "not submitted" in (hold(other) or "") and other in (hold(other) or "")
     source = (Path(__file__).resolve().parents[2] / "tools" / "run_campaign.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     guarded = [

@@ -257,3 +257,23 @@ def rows_sha256(spans: Mapping[str, Sequence[Span]]) -> str:
     """The digest of a rule's rows that the load record keeps: the catalog's v3 rows must give it back."""
     doc = {symbol: [[start, end] for start, end in rows] for symbol, rows in sorted(spans.items())}
     return hashlib.sha256((json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()).hexdigest()
+
+
+# univ3b: the rows before the first load's horizon (as of 2026-12-31). A refresh can only change what comes after
+# it (`load_universe_v3` refuses the rest), so this digest of the catalog's v3 rows never moves: the validator, the
+# paper process and a v3 campaign check it instead of trusting a record file. Every holdout day lies before it.
+V3_PAST_UNTIL_NS = int(datetime(2027, 1, 1, tzinfo=UTC).timestamp()) * 1_000_000_000
+V3_PAST_SHA256: str | None = "7e7a4190476340e5f61785abc7cf39b593875815421d96827c918f71377106e9"
+
+
+def past_rows_sha256(spans: Mapping[str, Sequence[Span]], until_ns: int) -> str:
+    """The digest of who was a member before `until_ns`: spans that start before it, each cut at it (an open span
+    and one that ends later read the same). The same clipping the loader compares two loads by."""
+    past: dict[str, list[Span]] = {}
+    for symbol, rows in spans.items():
+        cut: list[Span] = [
+            (start, until_ns if end is None or end > until_ns else end) for start, end in rows if start < until_ns
+        ]
+        if cut:
+            past[symbol] = sorted(cut, key=lambda row: row[0])
+    return rows_sha256(past)

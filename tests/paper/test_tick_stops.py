@@ -576,3 +576,56 @@ def test_a_held_symbol_whose_bar_is_late_is_named_and_its_stop_fires_once_the_ba
     assert back["stops"] == {h: {late: "time"}} and "stop_unevaluated" not in back
     assert paper.ledger.stop_states(h)[late].evaluated_ns == T0 + 100 * H + M
     paper.ledger.close()
+
+
+# --- univ3b (ADR-096 decision 6): a held universe stops new decisions, never the rules of what is held ---
+
+
+@pytest.mark.parametrize("key", ["universe_stale", "universe_symbols_mismatch"])
+def test_a_stop_still_closes_its_position_while_the_universe_is_too_old_to_decide_on(tmp_path: Path, key: str) -> None:
+    """Review of univ3b: with the hold the tick decided nothing AND skipped `stop_step` and the closes that must
+    happen, so a stale universe (until the user refreshes it) kept positions the backtest would have closed."""
+    enter = T0 + 98 * H + 30 * M
+    paper = _paper(tmp_path, lambda s: _spec(s, time_stop=1), enter)
+    h = paper.strategy.spec_hash
+    held = _positions(paper)
+    paper.feed.universe_hold = {key: "why"}
+
+    out = paper.run(T0 + 99 * H + 3 * M)  # a rebalance bar, but nothing new may be decided
+    assert out[key] == "why" and out["universe_held"] == [h]
+    assert "capital_each" not in out and "equity" not in out and "off_schedule" not in out
+    assert out["stops"] == {h: {s: "time" for s in sorted(held)}}
+    orders = _open(paper)
+    assert set(orders) == set(held)  # the closes of the stop, and nothing else
+    for s, (side, qty, reduce_only) in orders.items():
+        assert side == ("sell" if held[s] > 0 else "buy") and reduce_only
+        assert qty == pytest.approx(abs(held[s]), abs=1e-6)
+    paper.run(T0 + 99 * H + 23 * M)
+    assert _positions(paper) == {}
+    later = paper.run(T0 + 100 * H + 3 * M)  # flat and still held: no entry while the universe is not usable
+    assert later[key] == "why" and later["submitted"] == 0 and _open(paper) == {} and _positions(paper) == {}
+    paper.ledger.close()
+
+
+def test_a_position_is_left_exactly_as_it_is_while_the_universe_is_held_and_no_rule_closes_it(tmp_path: Path) -> None:
+    enter = T0 + 98 * H + 30 * M
+    paper = _paper(tmp_path, lambda s: _spec(s), enter)
+    held = _positions(paper)
+    paper.feed.universe_hold = {"universe_stale": "why"}
+    out = paper.run(T0 + 99 * H + 3 * M)
+    assert out["universe_held"] == [paper.strategy.spec_hash] and out["submitted"] == 0
+    assert _open(paper) == {} and _positions(paper) == held
+    paper.ledger.close()
+
+
+def test_rows_that_are_not_the_rules_stop_every_step_that_reads_them(tmp_path: Path) -> None:
+    """`universe_invalid`: membership itself cannot be trusted, so neither "left the universe" nor a panel built on
+    it is acted on (as with `no_data`); liquidation and funding, which read no membership, ran before."""
+    enter = T0 + 98 * H + 30 * M
+    paper = _paper(tmp_path, lambda s: _spec(s, time_stop=1), enter)
+    held = _positions(paper)
+    paper.feed.universe_hold = {"universe_invalid": "why"}
+    out = paper.run(T0 + 99 * H + 3 * M)
+    assert out["universe_invalid"] == "why" and "decisions" not in out and "stops" not in out
+    assert "universe_held" not in out and out["submitted"] == 0 and _positions(paper) == held
+    paper.ledger.close()

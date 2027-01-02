@@ -6,8 +6,9 @@ Reads research.db read-only (the outbox), writes only validator.db (submissions,
 acks) and validator-trials.db (its own trial ledger of the holdout runs). Holdout panels are built through the
 panel store in the VALIDATOR role: H_hist [2023-01, 2024-12) and H_fwd [2026-07, 2026-11), each with the same
 feature warm-up research gives (up to 1,200 bars of earlier rows, from 2020-01 at the earliest), the universe = the
-point-in-time members of rule v2 (a top-30 cell's request: their top 30 by the previous month's quote volume, P14 = B;
-exit 3 when a request names no universe), the spec's timeframe, and the stressed latencies the rule needs. The
+point-in-time members of rule v3 (ADR-096; a top-30 cell's request: their top 30 by the previous month's quote volume,
+P14 = B; exit 3 when a request names no universe or was searched on another universe than v3), the spec's
+timeframe, and the stressed latencies the rule needs. `--check-universe` checks the catalog's v3 rows only. The
 query budget is the rule's k. Holds run/validator.lock (one validator at a time). Prints one line per request with
 its ack bit (null when there is no verdict) - exactly what research can read; refusal reasons stay in validator.db.
 
@@ -53,6 +54,11 @@ def main() -> int:
         help="load the pinned cost table only, print its id and size, open no database (ADR-077 decision 6)",
     )
     ap.add_argument(
+        "--check-universe",
+        action="store_true",
+        help="check the catalog's v3 rows only (the pinned past, the last load's record), print them, judge nothing",
+    )
+    ap.add_argument(
         "--approval-template",
         action="store_true",
         help="print the approval frame of the pending requests (ids, rule hash); write nothing, judge nothing",
@@ -69,9 +75,9 @@ def main() -> int:
     from quant_research.backtest.panel_store import PanelStore, Window, load_universe_panel
     from quant_research.capture.lock import AlreadyRunningError, InstanceLock
     from quant_research.capture.run import git_sha, repo_root
+    from quant_research.catalog import universe_v3
     from quant_research.catalog.store import Catalog
-    from quant_research.catalog.universe_load import PIT_RULE_V2, rule_rows, v2_membership
-    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+    from quant_research.catalog.universe_load import PIT_RULE_V3, rule_rows, v3_load_problem
     from quant_research.config import load_settings
     from quant_research.data.access import PointInTime
     from quant_research.log import configure_logging
@@ -86,13 +92,16 @@ def main() -> int:
         H_FWD,
         H_HIST,
         VALIDATOR_CALIBRATION,
+        VALIDATOR_UNIVERSE,
         ApprovalFile,
         ApprovalMismatch,
         HoldoutRole,
+        UniverseMoved,
         approval_problem,
         approval_template,
         approved_pairs,
         gate_requests,
+        gate_universe_problems,
         has_request_kind,
         load_validator_calibration,
         process_pending,
@@ -132,23 +141,30 @@ def main() -> int:
         return 2
     catalog = Catalog.open(root / "meta" / "catalog.db")
 
-    # c3reg: the holdout universe is rule v2 (no non-crypto products). The run stops unless the catalog's v2 rows are
-    # exactly what today's v1 rows and the frozen list give (no fall-back to v1, no stale v2 after a v1 reload), so
-    # the logged sha names the rows used. Not stored in validator.db: no schema change, the rule hash is unchanged
+    # univ3b (ADR-096): the holdout universe is rule v3 (v2 without the time after a contract stopped trading). The
+    # run stops unless the catalog's v3 rows are the rule's: their past (every holdout day) is held to the digest
+    # pinned in the code, the tail to the last load's record (no fall-back to v2 or v1), so the logged sha names the
+    # rows used. Not stored in validator.db: no schema change, the rule hash is unchanged
     def refuse(why: str) -> int:  # before validator.db is created or written: nothing registered or read
         catalog.close()
         lock.__exit__(None, None, None)
         print(json.dumps({"refused": why}))
         return 3
 
-    have = sorted((iid, a, b) for iid, _, a, b in rule_rows(catalog, PIT_RULE_V2))
-    try:  # user item 6 (c3reg): a missing or changed list is a refusal, not a traceback
-        frozen = load_exclusions((repo_root() / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
-    except (OSError, ValueError) as e:
-        return refuse(f"exclusion list {EXCLUSIONS_FILE} refused: {e}")
-    if not have or have != v2_membership(catalog, frozen):
-        why = "has no" if not have else "holds stale"
-        return refuse(f"catalog {why} {PIT_RULE_V2} rows: run tools/universe_v2.py load-catalog")
+    if (stale := v3_load_problem(catalog, root)) is not None:
+        return refuse(stale)
+    have = rule_rows(catalog, PIT_RULE_V3)
+    universe = {
+        "universe": VALIDATOR_UNIVERSE,
+        "rule": PIT_RULE_V3,
+        "exclusions_sha256": universe_v3.EXCLUSIONS_SHA256_V3,
+        "past_rows_sha256": universe_v3.V3_PAST_SHA256,
+    }
+    if a.check_universe:  # the check alone: no research.db, no validator.db
+        catalog.close()
+        lock.__exit__(None, None, None)
+        print(json.dumps(universe | {"rows": len(have)}))
+        return 0
     research_ro = open_readonly(root / "meta" / "research.db")
     if not has_request_kind(research_ro):  # P14 = B: without the kind no request can name its holdout universe
         research_ro.close()
@@ -190,19 +206,24 @@ def main() -> int:
         )
     try:
         pending = gate_requests(research_ro, validator_ro)
+        # univ3b (ADR-096): a request searched on other members than v3's is refused here, before the approval
+        # frame and the approval: every such request is named, validator.db is not created
+        elsewhere = gate_universe_problems(research_ro, pending, VALIDATOR_UNIVERSE)
     except sqlite3.Error as e:
         research_ro.close()
         return refuse(f"the pending requests cannot be read for the query gate: {type(e).__name__}: {e}")
     finally:
         if validator_ro is not None:
             validator_ro.close()
+    if elsewhere:
+        research_ro.close()
+        return refuse("; ".join(elsewhere))
     if a.approval_template:  # what an approval of the pending requests must name; nothing is written
         research_ro.close()
         catalog.close()
         lock.__exit__(None, None, None)
         print(json.dumps(approval_template(pending, rule.hash())))
         return 0
-    universe = {"universe": "v2", "rule": PIT_RULE_V2, "exclusions_sha256": EXCLUSIONS_SHA256}
     log.info("validator.universe", **universe, rows=len(have))
     if not pending:  # nothing to judge: validator.db is not created and not opened for writing
         research_ro.close()
@@ -251,8 +272,8 @@ def main() -> int:
 
     def holdout(spec: StrategySpec, role: HoldoutRole, latency_ns: int, top_m: int | None) -> Panel:
         # v2.3: metrics / spot for the families that read them; ADR-073: for a combination, of every ingredient.
-        # P14 = B: a top-30 cell's holdout is the v2 top 30 by the previous month's quote volume (research's
-        # top_m_by_month through load_universe_panel); None = every v2 member
+        # P14 = B: a top-30 cell's holdout is the v3 top 30 by the previous month's quote volume (research's
+        # top_m_by_month through load_universe_panel); None = every v3 member
         datasets = spec_panel_datasets(spec)
         key = (spec.timeframe, role, latency_ns, datasets, top_m)
         if key not in cache:
@@ -261,20 +282,24 @@ def main() -> int:
             tf = TIMEFRAME_NS[spec.timeframe]
             start = max(EARLIEST_NS, month_floor(target.first_ns - MAX_WARMUP_BARS * tf))  # research's warm-up
             window = Window(start, target.end_ns)
-            universe = load_universe_panel(
+            # security audit (univ3b, M2): the start check ran once, the rows are read again here, possibly hours
+            # later: rows that moved since build no panel and stop the whole run (`UniverseMoved`, exit 3)
+            if (moved := v3_load_problem(catalog, root)) is not None:
+                raise UniverseMoved(f"the v3 rows changed during the run: {moved}")
+            members = load_universe_panel(
                 pit,
                 root,
                 panels,
                 window,
                 PanelConfig(tf, latency_ns=latency_ns),
                 top_m=top_m,
-                rule=PIT_RULE_V2,
+                rule=PIT_RULE_V3,
                 datasets=datasets,
             )
-            if universe.missing:  # holdout-side information: the validator's log, not stdout (ack bits only)
-                log.warning("validator.members_without_klines", holdout=role, members=len(universe.missing))
+            if members.missing:  # holdout-side information: the validator's log, not stdout (ack bits only)
+                log.warning("validator.members_without_klines", holdout=role, members=len(members.missing))
             cache[key] = slice_panel(
-                universe.panel, target.first_ns, target.end_ns - tf, warmup_ns=target.first_ns - window.first_ns
+                members.panel, target.first_ns, target.end_ns - tf, warmup_ns=target.first_ns - window.first_ns
             )
         return cache[key]
 
@@ -290,6 +315,7 @@ def main() -> int:
                 rule=rule,
                 approved=approved,
                 calibration=calibration,
+                universe=VALIDATOR_UNIVERSE,
             )
         except ApprovalMismatch as e:  # the run stops at a request; what it judged before is in validator.db
             for o in e.outcomes:
@@ -303,7 +329,7 @@ def main() -> int:
             )
             print(json.dumps({"refused": str(e) + earlier}))
             return 3
-        except ValidatorError as e:  # P14 = B: a request that names no holdout universe stops the run (no full panel)
+        except ValidatorError as e:  # a request that names no holdout universe, or was searched on another one
             print(json.dumps({"refused": str(e)}))
             return 3
         k, used = store.budget(EPOCH)

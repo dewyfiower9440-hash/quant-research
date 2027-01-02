@@ -21,15 +21,17 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 import polars as pl
 
 from quant_research.backtest.panel import MINUTE_NS, Panel, PanelConfig, assemble, decision_grid, settlements
 from quant_research.capture.compress import hour_end_ns
-from quant_research.catalog.universe_load import PIT_RULE_V2
+from quant_research.catalog.store import Catalog
+from quant_research.catalog.universe_load import PIT_RULE_V3, read_small_json, v3_load_problem
+from quant_research.catalog.universe_v3 import LOADED_FILE
 from quant_research.data.lake import read_lake_file, read_lake_rows, segment_stem
 from quant_research.paper.engine import Quote
 from quant_research.paper.klines import KlineReport, KlineStore, MinuteStore
@@ -159,7 +161,7 @@ def panel_from_klines(
     reads targets only, which do not depend on them."""
     decisions = decision_grid(first_bar_ns, last_bar_ns, config)
     frame = assemble(decisions, symbols, hours, config, members=members, mark_stale=True)
-    return Panel(frame, settlements(None, None), [("paper-klines", hours.height)], config, universe=PIT_RULE_V2)
+    return Panel(frame, settlements(None, None), [("paper-klines", hours.height)], config, universe=PIT_RULE_V3)
 
 
 def quotes_after(quotes: pl.DataFrame, symbol: str, since_ns: int, *, until_ns: int | None = None) -> list[Quote]:
@@ -188,6 +190,46 @@ def bar_mid(bars: pl.DataFrame, symbol: str, at_ns: int) -> float | None:
     return float(f.tail(1).row(0, named=True)["close"])
 
 
+SYMBOLS_FILE = "run/universe-symbols.json"  # what the collectors read (`tools/export_universe_symbols.py`)
+STALE_GRACE_DAY = 10  # ADR-096 decision 6: an initial prior, re-tuned by the unattended-refresh plan
+
+
+def _month_start(year: int, month: int) -> datetime:
+    return datetime(year + (month - 1) // 12, (month - 1) % 12 + 1, 1, tzinfo=UTC)
+
+
+def universe_stale_problem(as_of: str, now_ns: int) -> str | None:
+    """Why a v3 load whose as-of day is `as_of` (YYYY-MM-DD) is too old to decide on at `now_ns`, or None
+    (univ3b, ADR-096 decision 6). The load must reach the last day of the month before this one: then this
+    month's members are in. Through the 10th (`STALE_GRACE_DAY`) the end of the month before that is enough,
+    because the source's universe report of a new month only appears from the 3rd."""
+    now = datetime.fromtimestamp(now_ns // 10**9, UTC)
+    months = now.year * 12 + now.month - 1  # months since year 0, this month
+    need = _month_start(0, months + 1 - (1 if now.day <= STALE_GRACE_DAY else 0)) - timedelta(days=1)
+    try:
+        have = datetime.strptime(as_of, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError:
+        return f"the v3 load's as-of day {as_of!r} is not a day"
+    if have < need:
+        return f"the v3 members are as of {as_of}, before {need:%Y-%m-%d}: refresh with tools/universe_v3.py"
+    return None
+
+
+def symbols_rule_problem(path: Path) -> str | None:
+    """Why the collectors are not known to receive the v3 members, or None: the symbols file they read must say
+    it was exported from rule v3 (ADR-096 decision 5). A file of another rule means D0 and T0 collect other
+    symbols than the ones the tick would decide on."""
+    try:
+        doc = read_small_json(path)
+    except (OSError, ValueError, RecursionError) as e:
+        return f"{SYMBOLS_FILE} cannot be read ({type(e).__name__})"
+    rule = cast(dict[str, object], doc).get("rule") if isinstance(doc, dict) else None
+    if rule != PIT_RULE_V3:
+        named = repr(str(rule)[:64])  # a value from the data root: never echoed at its own length
+        return f"{SYMBOLS_FILE} was exported from {named}, not {PIT_RULE_V3}: run tools/export_universe_symbols.py"
+    return None
+
+
 class MarketFeed(Protocol):
     def bars(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
         """1m bars of the quote mid (the daily health check's closes; decisions read `klines`)."""
@@ -203,7 +245,11 @@ class MarketFeed(Protocol):
         ...
 
     def members(self) -> pl.DataFrame | None:
-        """The member spans of universe v2 (symbol, from_ns, to_ns); None when there is no catalog."""
+        """The member spans of universe v3 (symbol, from_ns, to_ns); None when there is no catalog."""
+        ...
+
+    def universe_problems(self, now_ns: int) -> dict[str, str]:
+        """Why no strategy may be decided on those members, by summary key; empty = they may (univ3b)."""
         ...
 
     def mark_minutes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
@@ -258,7 +304,7 @@ class LakeFeed:
         return self.minute_store().settlements(symbols, window.first_ns, window.last_ns, now_ns=window.last_ns)
 
     def members(self) -> pl.DataFrame | None:
-        """Universe v2's member spans from the catalog (read-only), as `backtest.panel.membership_spans` reads
+        """Universe v3's member spans from the catalog (read-only), as `backtest.panel.membership_spans` reads
         them. None without a catalog: then the caller's symbols are all members."""
         path = self.data_root / "meta" / "catalog.db"
         if not path.exists():
@@ -268,7 +314,7 @@ class LakeFeed:
             rows = conn.execute(
                 "select i.venue_symbol, m.from_ns, m.to_ns from universe_membership m join instrument i "
                 "using (instrument_id) where m.rule_version = ? and i.venue = 'binance'",
-                (PIT_RULE_V2,),
+                (PIT_RULE_V3,),
             ).fetchall()
         finally:
             conn.close()
@@ -276,6 +322,39 @@ class LakeFeed:
             {"symbol": [r[0] for r in rows], "from_ns": [r[1] for r in rows], "to_ns": [r[2] for r in rows]},
             schema={"symbol": pl.String, "from_ns": pl.Int64, "to_ns": pl.Int64},
         )
+
+    def universe_problems(self, now_ns: int) -> dict[str, str]:
+        """Why no strategy may be decided on the catalog's v3 members (univ3b, ADR-096 decisions 4 to 6), by
+        summary key: `universe_invalid` (the rows are not the rule's: the pinned past, the last load's record),
+        `universe_stale` (the load is too old), `universe_symbols_mismatch` (the collectors read another rule's
+        symbols). Empty without a catalog: the tick then says `no_universe`."""
+        path = self.data_root / "meta" / "catalog.db"
+        if not path.exists():
+            return {}
+        out: dict[str, str] = {}
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            invalid = v3_load_problem(Catalog(conn), self.data_root)
+        finally:
+            conn.close()
+        if invalid is not None:
+            out["universe_invalid"] = invalid
+        else:  # the record is readable and the rows' own: its as-of day says how old the members are
+            try:  # a second read of a file the data root can replace: never a crash out of the tick
+                record = read_small_json(self.data_root / LOADED_FILE)
+            except (OSError, ValueError, RecursionError) as e:
+                record = None
+                out["universe_invalid"] = f"the v3 load record cannot be read again ({type(e).__name__})"
+            else:
+                if not isinstance(record, dict):
+                    out["universe_invalid"] = "the v3 load record is no record any more"
+                else:
+                    as_of = str(cast(dict[str, object], record).get("as_of"))[:20]
+                    if (stale := universe_stale_problem(as_of, now_ns)) is not None:
+                        out["universe_stale"] = stale
+        if (mismatch := symbols_rule_problem(self.data_root / SYMBOLS_FILE)) is not None:
+            out["universe_symbols_mismatch"] = mismatch
+        return out
 
     def _file_bars(self, path: Path, symbols: tuple[str, ...]) -> pl.DataFrame:
         key = (str(path), path.stat().st_size, symbols)

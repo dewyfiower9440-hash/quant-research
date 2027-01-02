@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from quant_research.backtest.cost_calibration import CostCalibration, to_json
+from quant_research.catalog import universe_v3
+from quant_research.catalog.universe_load import month_start_ns
 from quant_research.validator import process
 from quant_research.validator.store import ValidatorStore
 from quant_research.validator.verdict import DecisionRule
@@ -89,7 +91,7 @@ def test_a_judging_run_hands_the_pinned_table_to_process_pending(
         seen.append(calibration)
         return []
 
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
     _approve(root, _submit(root, 1))  # the judging is entered only for an approved pending request (P1a)
     monkeypatch.setattr(process, "process_pending", fake_pending)
     code, out = _run(monkeypatch, capsys, [])
@@ -97,19 +99,47 @@ def test_a_judging_run_hands_the_pinned_table_to_process_pending(
     assert len(seen) == 1 and seen[0] is not None and seen[0].version_id == table.version_id
 
 
-def _add_v2_row(root: Path) -> None:
-    """A v1 universe and the v2 rows the frozen exclusion list derives from it (BTC: not excluded)."""
-    from quant_research.catalog.store import Catalog
-    from quant_research.catalog.universe_load import load_universe, load_universe_v2
-    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+V3_RULE = "binance.um.pit_top100.v3"
+V3_SPANS: dict[str, list[tuple[int, int | None]]] = {"BTCUSDT": [(month_start_ns("2023-01"), None)]}
 
-    frozen = load_exclusions((TOOL.parents[1] / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
+
+def _write_v3_record(root: Path, spans: dict[str, list[tuple[int, int | None]]], **changes: object) -> Path:
+    """The record `tools/universe_v3.py load-catalog --apply` leaves: the pinned exclusion list and the rows' digest."""
+    record: dict[str, object] = {
+        "exclusions_sha256": universe_v3.EXCLUSIONS_SHA256_V3,
+        "rows_sha256": universe_v3.rows_sha256(spans),
+    }
+    path = root / universe_v3.LOADED_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record | changes), encoding="utf-8")
+    return path
+
+
+def _load_v3(root: Path, spans: dict[str, list[tuple[int, int | None]]], *, loaded_until_ns: int | None) -> None:
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import load_universe_v3
+
     c = Catalog.open(root / "meta" / "catalog.db")
     try:
-        load_universe(c, [], {"BTCUSDT": [["2023-01", None]]}, [], [])
-        load_universe_v2(c, frozen)
+        load_universe_v3(c, spans, loaded_until_ns=loaded_until_ns)
     finally:
         c.close()
+
+
+def _pin_v3_past(monkeypatch: pytest.MonkeyPatch, spans: dict[str, list[tuple[int, int | None]]]) -> str:
+    """The code's pinned digest names the real catalog's past: a test pins the past of its own rows."""
+    sha = universe_v3.past_rows_sha256(spans, universe_v3.V3_PAST_UNTIL_NS)
+    monkeypatch.setattr(universe_v3, "V3_PAST_SHA256", sha)
+    return sha
+
+
+def _add_v3_rows(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The catalog's v3 rows (BTC, open), the record of the load that wrote them and their past pinned as the
+    code pins the real one. Returns the pinned past digest."""
+    assert universe_v3.EXCLUSIONS_SHA256_V3 is not None  # the real pinned list: the record is written under it
+    _load_v3(root, V3_SPANS, loaded_until_ns=None)
+    _write_v3_record(root, V3_SPANS)
+    return _pin_v3_past(monkeypatch, V3_SPANS)
 
 
 def _ready(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,59 +160,267 @@ def _ready(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(process, "process_pending", no_pending)
 
 
-def test_validator_refuses_without_v2_rows(
+def test_validator_refuses_without_v3_rows(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """c3reg: the holdout universe is rule v2; without its rows the validator does not fall back to v1."""
+    """univ3b: the holdout universe is rule v3; without its rows the validator does not fall back to v2 or v1,
+    even when a load record and v2 rows are there."""
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import PIT_RULE_V2, load_universe, load_universe_v2, rule_rows
+    from quant_research.catalog.universe_v2 import EXCLUSIONS_FILE, EXCLUSIONS_SHA256, load_exclusions
+
     _ready(root, monkeypatch)
+    frozen = load_exclusions((TOOL.parents[1] / EXCLUSIONS_FILE).read_bytes(), sha256=EXCLUSIONS_SHA256)
+    c = Catalog.open(root / "meta" / "catalog.db")
+    try:
+        load_universe(c, [], {"BTCUSDT": [["2023-01", None]]}, [], [])
+        load_universe_v2(c, frozen)
+        assert rule_rows(c, PIT_RULE_V2)  # what the validator judged on before: not enough now
+    finally:
+        c.close()
+    _write_v3_record(root, V3_SPANS)
+    _pin_v3_past(monkeypatch, V3_SPANS)
     code, out = _run(monkeypatch, capsys, [])
     assert code == 3
-    assert "has no binance.um.pit_top100.v2" in json.loads(out.splitlines()[-1])["refused"]
+    assert f"has no {V3_RULE} rows" in _refusal(out)
     assert not (root / "meta" / "validator.db").exists()  # refused before the validator's own database
-    _add_v2_row(root)
+    _load_v3(root, V3_SPANS, loaded_until_ns=None)
     code, _ = _run(monkeypatch, capsys, [])
     assert code == 0  # the refusal released run/validator.lock
 
 
-def test_validator_refuses_stale_v2_rows_after_a_v1_reload(
+def test_validator_refuses_v3_rows_whose_past_is_not_the_pinned_one(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A v1 reload (a new member) without reloading v2 leaves v2 behind: the validator stops instead of judging on
-    the smaller universe."""
+    """univ3b: a membership that changed before the first load's horizon (every holdout day lies there) stops the
+    run, also when a record written afterwards vouches for the changed rows: no file under the data root can."""
     from quant_research.catalog.store import Catalog
-    from quant_research.catalog.universe_load import load_universe
 
     _ready(root, monkeypatch)
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
+    ended = month_start_ns("2026-06")
     c = Catalog.open(root / "meta" / "catalog.db")
     try:
-        load_universe(c, [], {"ETHUSDT": [["2024-01", None]]}, [], [])
+        with c.transaction():
+            c.conn.execute("update universe_membership set to_ns = ? where rule_version = ?", (ended, V3_RULE))
     finally:
         c.close()
+    _write_v3_record(root, {"BTCUSDT": [(month_start_ns("2023-01"), ended)]})  # the record follows the changed rows
     code, out = _run(monkeypatch, capsys, [])
-    assert code == 3 and "holds stale" in json.loads(out.splitlines()[-1])["refused"]
+    assert code == 3 and "are not the pinned ones" in _refusal(out) and V3_RULE in _refusal(out)
+    assert not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
 
 
-def test_validator_logs_universe_and_exclusion_sha(
+def test_validator_refuses_when_the_past_of_v3_is_not_pinned_in_the_code(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """User addition 1 (c3reg): every run names its universe and the frozen exclusion list, in the run summary and
-    as the structlog event `validator.universe` (stderr); the rule hash and validator.db are unchanged."""
-    from quant_research.catalog.universe_v2 import EXCLUSIONS_SHA256
-
     _ready(root, monkeypatch)
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
+    monkeypatch.setattr(universe_v3, "V3_PAST_SHA256", None)
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "is not pinned in the code" in _refusal(out)
+    assert not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
+
+
+def test_validator_refuses_v3_rows_the_last_load_did_not_write(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The tail after the pinned horizon is held to the load record: a member added there without a new record
+    leaves the pinned past as it was and is still refused; the record of that load lets the run through."""
+    _ready(root, monkeypatch)
+    _add_v3_rows(root, monkeypatch)
+    horizon = universe_v3.V3_PAST_UNTIL_NS
+    later: dict[str, list[tuple[int, int | None]]] = {**V3_SPANS, "ETHUSDT": [(month_start_ns("2027-02"), None)]}
+    _load_v3(root, later, loaded_until_ns=horizon)
+    assert universe_v3.past_rows_sha256(later, horizon) == universe_v3.V3_PAST_SHA256  # the past did not move
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "rows the last load did not write" in _refusal(out)
+    assert not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
+    _write_v3_record(root, later)
+    code, _ = _run(monkeypatch, capsys, [])
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    ("damage", "why"),
+    [
+        ("missing", "no readable record of a v3 load (run/universe-v3-loaded.json)"),
+        ("no json", "no readable record of a v3 load (run/universe-v3-loaded.json)"),
+        ("a list", "run/universe-v3-loaded.json is not a load record"),
+        ("another list", "was not written under the pinned v3 exclusion list"),
+        ("no list", "was not written under the pinned v3 exclusion list"),
+    ],
+)
+def test_validator_refuses_a_missing_or_foreign_v3_load_record(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str, why: str
+) -> None:
+    """univ3b: the load record missing, unreadable or written under another exclusion list is a refusal (exit 3),
+    not a traceback; the lock is released and validator.db is not created."""
+    _ready(root, monkeypatch)
+    _add_v3_rows(root, monkeypatch)
+    record = root / universe_v3.LOADED_FILE
+    if damage == "missing":
+        record.unlink()
+    elif damage == "no json":
+        record.write_text("{not json", encoding="utf-8")
+    elif damage == "a list":
+        record.write_text("[]", encoding="utf-8")
+    elif damage == "another list":
+        _write_v3_record(root, V3_SPANS, exclusions_sha256="0" * 64)
+    else:
+        record.write_text(json.dumps({"rows_sha256": universe_v3.rows_sha256(V3_SPANS)}), encoding="utf-8")
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and why in _refusal(out)
+    assert not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
+
+
+def test_validator_logs_universe_exclusion_sha_and_pinned_past(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """User addition 1 (c3reg), univ3b: every run names its universe, the frozen exclusion list and the pinned
+    digest of the rows' past, in the run summary and as the structlog event `validator.universe` (stderr); the
+    rule hash and validator.db are unchanged."""
+    _ready(root, monkeypatch)
+    past = _add_v3_rows(root, monkeypatch)
+    named = {
+        "universe": "v3",
+        "rule": V3_RULE,
+        "exclusions_sha256": "9adea4c27f739a4fc5bde3b6b1f9439cf5ac271aaf852840ff077b2acac81b27",
+        "past_rows_sha256": past,
+    }
+    assert named["exclusions_sha256"] == universe_v3.EXCLUSIONS_SHA256_V3
     monkeypatch.setattr("sys.argv", [str(TOOL)])
     with pytest.raises(SystemExit) as done:
         runpy.run_path(str(TOOL), run_name="__main__")
     captured = capsys.readouterr()
     summary = json.loads(captured.out.splitlines()[-1])
-    assert int(done.value.code or 0) == 0 and summary["universe"] == "v2"
-    assert summary["rule"] == "binance.um.pit_top100.v2" and summary["exclusions_sha256"] == EXCLUSIONS_SHA256
+    assert int(done.value.code or 0) == 0
+    assert {k: summary[k] for k in named} == named
     events = [json.loads(line) for line in captured.err.splitlines() if line.startswith("{")]
     logged = [e for e in events if e.get("event") == "validator.universe"]
-    assert logged and logged[0]["universe"] == "v2" and logged[0]["rule"] == "binance.um.pit_top100.v2"
-    assert logged[0]["exclusions_sha256"] == EXCLUSIONS_SHA256
+    assert len(logged) == 1 and {k: logged[0][k] for k in named} == named and logged[0]["rows"] == 1
+
+
+def test_check_universe_prints_the_checked_rows_and_opens_no_research_or_validator_db(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """univ3b: `--check-universe` runs the startup check alone. No research.db exists here (a judging run would
+    fail to open it), none is created, validator.db neither, and no approval is needed."""
+    _pin(root, monkeypatch)
+    past = _add_v3_rows(root, monkeypatch)
+    code, out = _run(monkeypatch, capsys, ["--check-universe"])
+    assert code == 0
+    assert json.loads(out.splitlines()[-1]) == {
+        "universe": "v3",
+        "rule": V3_RULE,
+        "exclusions_sha256": universe_v3.EXCLUSIONS_SHA256_V3,
+        "past_rows_sha256": past,
+        "rows": 1,
+    }
+    assert sorted(p.name for p in (root / "meta").iterdir() if not p.name.startswith("catalog.db")) == []
+    assert _lock_is_free(root)
+
+
+def test_check_universe_with_pending_requests_judges_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = _gate(root, monkeypatch, 2)  # pending and unapproved: a judging run would be refused at the gate
+    code, out = _run(monkeypatch, capsys, ["--check-universe"])
+    assert code == 0 and json.loads(out.splitlines()[-1])["rows"] == 1
+    assert runs == [] and _validator_files(root) == [] and _lock_is_free(root)
+
+
+@pytest.mark.parametrize("damage", ["past", "no rows", "no record"])
+def test_check_universe_refuses_rows_that_are_not_the_pinned_ones(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    from quant_research.catalog.store import Catalog
+
+    _pin(root, monkeypatch)
+    if damage == "no rows":
+        Catalog.open(root / "meta" / "catalog.db").close()
+        _write_v3_record(root, V3_SPANS)
+        _pin_v3_past(monkeypatch, V3_SPANS)
+        why = f"has no {V3_RULE} rows"
+    else:
+        _add_v3_rows(root, monkeypatch)
+        if damage == "past":
+            monkeypatch.setattr(universe_v3, "V3_PAST_SHA256", "0" * 64)
+            why = "are not the pinned ones"
+        else:
+            (root / universe_v3.LOADED_FILE).unlink()
+            why = "no readable record of a v3 load"
+    code, out = _run(monkeypatch, capsys, ["--check-universe"])
+    assert code == 3 and why in _refusal(out)
+    assert sorted(p.name for p in (root / "meta").iterdir() if not p.name.startswith("catalog.db")) == []
+    assert _lock_is_free(root)
+
+
+def test_a_judging_run_tells_process_pending_the_universe_it_judges_on(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """univ3b (ADR-096): the tool builds its holdout panels on v3 and says so to `process_pending`, which refuses a
+    request searched on another universe (tests/validator/test_request_universe.py)."""
+    _ready(root, monkeypatch)
+    _add_v3_rows(root, monkeypatch)
+    _approve(root, _submit(root, 1))
+    seen: list[object] = []
+
+    def fake_pending(
+        *_a: object, store: ValidatorStore, rule: DecisionRule, universe: str | None = None, **_k: object
+    ) -> list[process.Outcome]:
+        store.ensure_budget(process.EPOCH, rule.k, rule_hash=rule.hash())
+        seen.append(universe)
+        return []
+
+    monkeypatch.setattr(process, "process_pending", fake_pending)
+    code, _out = _run(monkeypatch, capsys, [])
+    assert code == 0 and seen == ["v3"] and process.VALIDATOR_UNIVERSE == "v3"
+
+
+def test_the_real_judging_refuses_a_request_searched_on_another_universe(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """univ3b, through the REAL `process_pending` (the second line: the tool's own gate is switched off here): an
+    approved request whose experiment names no universe (a v1 search) ends the run with exit 3 before the budget
+    row, any submission and any holdout access."""
+    _ready(root, monkeypatch)
+    _add_v3_rows(root, monkeypatch)
+    _submit(root, 1, config="{}")
+    monkeypatch.setattr(process, "process_pending", REAL_PROCESS_PENDING)
+
+    def gate_off(*_a: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(process, "gate_universe_problems", gate_off)
+    _approve(root, [1])
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3
+    assert "request 1 (trial 1) was searched on universe v1, the validator judges on v3" in _refusal(out)
+    assert _counts(root) == {"submission": 0, "holdout_access_log": 0, "query_budget": 0, "verdict": 0}
+    assert _lock_is_free(root)
+
+
+@pytest.mark.parametrize("argv", [[], ["--approval-template"]])
+def test_requests_searched_on_other_members_are_all_named_before_any_approval_is_asked(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    """univ3b: the tool's gate. No approval file exists and none is asked for; the frame is not printed either;
+    validator.db is not created and the judging is never entered."""
+    _ready(root, monkeypatch)
+    _add_v3_rows(root, monkeypatch)
+    runs = _judging(monkeypatch)
+    _submit(root, 1)
+    _submit(root, 1, first=2, config="{}")
+    _submit(root, 1, first=3, config='{"universe": "v2"}')
+    _submit(root, 1, first=4, config="{not json")
+    code, out = _run(monkeypatch, capsys, argv)
+    said = _refusal(out)
+    assert code == 3 and "request 1 " not in said
+    assert "request 2 was searched on universe v1, the validator judges on v3" in said
+    assert "request 3 was searched on universe v2" in said
+    assert "request 4 was searched on an unreadable experiment config" in said
+    assert runs == [] and not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
 
 
 def test_validator_refuses_an_outbox_without_the_request_kind(
@@ -192,7 +430,7 @@ def test_validator_refuses_an_outbox_without_the_request_kind(
     import sqlite3
 
     _ready(root, monkeypatch)
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
     conn = sqlite3.connect(root / "meta" / "research.db")
     try:
         conn.execute("alter table validation_request drop column kind")
@@ -219,7 +457,7 @@ def test_validator_refuses_when_a_request_names_no_holdout_universe(
     from quant_research.validator.store import ValidatorError
 
     _ready(root, monkeypatch)
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
     _approve(root, _submit(root, 1))  # the judging is entered only for an approved pending request (P1a)
 
     def refusing(*_a: object, **_k: object) -> list[process.Outcome]:
@@ -234,7 +472,7 @@ def test_validator_refuses_when_a_request_names_no_holdout_universe(
 def test_the_holdout_panel_is_built_on_the_request_s_top_m(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """P14 = B: the tool's holdout provider loads the v2 panel with the cell's top_m (research's top_m_by_month path)
+    """P14 = B: the tool's holdout provider loads the v3 panel with the cell's top_m (research's top_m_by_month path)
     and keeps panels of different top_m apart."""
     from types import SimpleNamespace
 
@@ -244,7 +482,7 @@ def test_the_holdout_panel_is_built_on_the_request_s_top_m(
     from quant_research.strategy.templates import build
 
     _ready(root, monkeypatch)
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
     _approve(root, _submit(root, 1))  # the judging is entered only for an approved pending request (P1a)
     loads: list[tuple[int | None, str]] = []
 
@@ -274,25 +512,67 @@ def test_the_holdout_panel_is_built_on_the_request_s_top_m(
     monkeypatch.setattr(process, "process_pending", pending)
     code, _out = _run(monkeypatch, capsys, [])
     assert code == 0
-    assert loads == [(30, "binance.um.pit_top100.v2"), (None, "binance.um.pit_top100.v2")]
+    assert loads == [(30, V3_RULE), (None, V3_RULE)] and V3_RULE == "binance.um.pit_top100.v3"
 
 
-@pytest.mark.parametrize("damage", ["missing", "sha"])
-def test_validator_refuses_a_missing_or_changed_exclusion_list(
-    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str
+def test_rows_changed_after_the_start_check_build_no_holdout_panel(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """User item 6 (c3reg): the frozen list missing or not matching its pinned sha is a refusal (exit 3), not a
-    traceback; the lock is released."""
-    from quant_research.catalog import universe_v2
+    """Security audit of univ3b (M2): the start check ran once and the rows were read again for every panel, hours
+    later. Each panel build checks the pinned past again; rows that moved build nothing."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    from quant_research.backtest import panel as panel_module
+    from quant_research.backtest import panel_store
+    from quant_research.strategy.spec import StrategySpec
+    from quant_research.strategy.templates import build
 
     _ready(root, monkeypatch)
-    _add_v2_row(root)
-    if damage == "missing":
-        monkeypatch.setattr(universe_v2, "EXCLUSIONS_FILE", "docs/universe/no-such-file.json")
-    else:
-        monkeypatch.setattr(universe_v2, "EXCLUSIONS_SHA256", "0" * 64)
+    _add_v3_rows(root, monkeypatch)
+    _approve(root, _submit(root, 1))
+    loads: list[int | None] = []
+
+    def fake_load(*_a: object, top_m: int | None, **_k: object) -> SimpleNamespace:
+        loads.append(top_m)
+        return SimpleNamespace(panel=object(), missing=())
+
+    def fake_slice(panel: object, *_a: object, **_k: object) -> object:
+        return panel
+
+    monkeypatch.setattr(panel_store, "load_universe_panel", fake_load)
+    monkeypatch.setattr(panel_module, "slice_panel", fake_slice)
+    spec = StrategySpec.model_validate(
+        build("momentum", {"lookback": 24, "quantile": 0.6}, n=2).model_dump(mode="json")
+    )
+
+    def pending(
+        *_a: object, store: ValidatorStore, rule: DecisionRule, holdout: process.HoldoutProvider, **_k: object
+    ) -> list[process.Outcome]:
+        store.ensure_budget(process.EPOCH, rule.k, rule_hash=rule.hash())
+        holdout(spec, "hist", 0, 30)
+        with sqlite3.connect(root / "meta" / "catalog.db") as conn:  # the research side moves a member away
+            conn.execute("update instrument set venue = 'upbit' where venue_symbol = 'BTCUSDT'")
+        holdout(spec, "hist", 0, None)
+        return []
+
+    monkeypatch.setattr(process, "process_pending", pending)
     code, out = _run(monkeypatch, capsys, [])
-    assert code == 3 and "exclusion" in json.loads(out.splitlines()[-1])["refused"]
+    assert code == 3 and "not a binance instrument" in _refusal(out)
+    assert loads == [30]  # the second panel was never built
+
+
+@pytest.mark.parametrize("pinned", ["0" * 64, None])
+def test_validator_refuses_rows_loaded_under_another_exclusion_list_than_the_code_pins(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], pinned: str | None
+) -> None:
+    """User item 6 (c3reg), univ3b: the code pinning another v3 exclusion list than the load was made under (a
+    new rule version), or none, is a refusal (exit 3), not a traceback; the lock is released."""
+    _ready(root, monkeypatch)
+    _add_v3_rows(root, monkeypatch)
+    monkeypatch.setattr(universe_v3, "EXCLUSIONS_SHA256_V3", pinned)
+    code, out = _run(monkeypatch, capsys, [])
+    assert code == 3 and "was not written under the pinned v3 exclusion list" in _refusal(out)
     assert not (root / "meta" / "validator.db").exists() and _lock_is_free(root)
 
 
@@ -305,11 +585,12 @@ def test_validator_rule_hash_unchanged() -> None:
 # gate comes before validator.db is created or written, and the judging compares the outbox with the approval again.
 
 REAL_PROCESS_PENDING = process.process_pending  # taken at import, before any test replaces it
+V3_CONFIG = '{"universe": "v3"}'  # what `backtest/run.py` writes for a v3 search; "{}" names none and reads as v1
 APPROVED_AT = "2026-12-01T00:00:00+00:00"  # after the test requests were submitted, before any test runs
 
 
-def _submit(root: Path, count: int, *, first: int = 1) -> list[int]:
-    """`count` pending requests in the outbox (rows only: the gate reads ids, specs and times)."""
+def _submit(root: Path, count: int, *, first: int = 1, config: str = V3_CONFIG) -> list[int]:
+    """`count` pending requests in the outbox (rows only: the gate reads ids, specs, times and the universe)."""
     import sqlite3
 
     ids = list(range(first, first + count))
@@ -319,7 +600,7 @@ def _submit(root: Path, count: int, *, first: int = 1) -> list[int]:
             conn.execute(
                 "insert into experiment(experiment_key, spec_hash, spec_json, config_json, created_ns) "
                 "values (?,?,?,?,?)",
-                (f"key-{i}", f"spec-{i}", "{}", "{}", i),
+                (f"key-{i}", f"spec-{i}", "{}", config, i),
             )
             conn.execute(
                 "insert into trial(trial_id, experiment_key, spec_hash, stage, fold, status, metrics_json, env_id, "
@@ -372,7 +653,7 @@ def _judging(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
 
 def _gate(root: Path, monkeypatch: pytest.MonkeyPatch, pending: int) -> list[list[int]]:
     _ready(root, monkeypatch)
-    _add_v2_row(root)
+    _add_v3_rows(root, monkeypatch)
     runs = _judging(monkeypatch)
     _submit(root, pending)
     return runs
@@ -524,7 +805,7 @@ def test_an_empty_outbox_needs_no_approval(
     code, out = _run(monkeypatch, capsys, [])
     summary = json.loads(out.splitlines()[-1])
     assert code == 0 and summary["processed"] == 0 and summary["k"] == DecisionRule().k and summary["used"] == 0
-    assert summary["universe"] == "v2" and "approval_sha256" not in summary
+    assert summary["universe"] == "v3" and "approval_sha256" not in summary
     assert runs == [] and _validator_files(root) == [] and _lock_is_free(root)
     assert not (root / "run" / "validator-approval.json").exists()
 

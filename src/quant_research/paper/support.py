@@ -12,6 +12,9 @@ band are reproduced since tradepath2c, the time stop, the ATR stop and the re-en
 
 from __future__ import annotations
 
+import json
+from typing import cast
+
 from quant_research.backtest.market import portfolio_warmup_bars
 from quant_research.strategy.ops import OPS
 from quant_research.strategy.s0 import warmup_bars
@@ -52,6 +55,36 @@ def request_top_m(kind: str | None, fold: str | None) -> int | None:
     if not top.isdigit() or int(top) not in TOP_MS:
         raise ValueError(f"fold {fold!r}: {parts[1]!r} is no cell's top-M {TOP_MS}")
     return None if int(top) == max(TOP_MS) else int(top)
+
+
+PAPER_UNIVERSE = "v3"  # the members the tick decides on (`validator.process.VALIDATOR_UNIVERSE`; a test holds them)
+
+
+def request_universe(config_json: str | None) -> str | None:
+    """The universe a request's trial searched on, by the validator's reading (`validator.process.
+    searched_universe`, kept here like `request_top_m` and held to it by a test): the experiment config's
+    `universe`, "v1" when the key is absent, None when the config is missing, unreadable or names no string."""
+    if config_json is None:
+        return None
+    try:
+        config = json.loads(config_json)
+    except (ValueError, RecursionError):  # nested too deep is unreadable too (security audit, univ3b)
+        return None
+    if not isinstance(config, dict):
+        return None
+    named = cast(dict[str, object], config).get("universe", "v1")
+    # a rule's name is a few letters: anything longer is not a name, and is never echoed into a message
+    return named if isinstance(named, str) and len(named) <= 16 else None
+
+
+def request_universe_problem(config_json: str | None) -> str | None:
+    """Why a passed request is not traded on the paper members, or None (univ3b, ADR-096 decision 7): a strategy
+    found and judged on other members than v3's is reported, never traded on members it did not pass on."""
+    found = request_universe(config_json)
+    if found == PAPER_UNIVERSE:
+        return None
+    what = "an unreadable experiment config" if found is None else f"universe {found}"
+    return f"the request was searched on {what}, the paper members are {PAPER_UNIVERSE}"
 
 
 def data_columns(spec: StrategySpec) -> frozenset[str]:

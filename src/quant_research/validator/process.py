@@ -94,6 +94,7 @@ class Request:
     llm_origin: bool
     kind: RequestKind | None  # None: a row written before research migration 0005 (refused, never guessed)
     fold: str | None  # the submitted trial's fold
+    universe: str | None = None  # the universe its trial searched on (`searched_universe`); None = unknown
 
 
 def holdout_top_m(req: Request) -> int | None:
@@ -129,6 +130,20 @@ class Outcome:
     request_id: int
     status: Literal["judged", "refused", "error"]  # error: not judged; if registered, it stays so
     passed: bool | None  # None unless judged
+
+
+VALIDATOR_UNIVERSE = "v3"  # univ3b (ADR-096): the one universe `tools/run_validator.py` builds its holdout panels on
+
+
+def submit_problem(universe: str) -> str | None:
+    """Why the candidates of a search on `universe` are not sent to the outbox, or None. The validator judges on
+    one universe and a request does not name its own: a candidate found on other members would be judged on members
+    it was not found on and spend a query. The campaign tick and `tools/submit_candidates.py` both ask this."""
+    if universe == VALIDATOR_UNIVERSE:
+        return None
+    return (
+        f"universe {universe}: the validator judges on {VALIDATOR_UNIVERSE} members only, candidates are not submitted"
+    )
 
 
 def submit_candidate(
@@ -195,7 +210,8 @@ def pending_requests(research_ro: sqlite3.Connection, store: ValidatorStore) -> 
     }
     rows = research_ro.execute(
         "select v.request_id, v.trial_id, v.spec_hash, v.experiment_key, v.in_sample_sr, v.rule_hash, t.model_id, "
-        "v.kind, t.fold from validation_request v join trial t on t.trial_id = v.trial_id order by v.request_id"
+        "v.kind, t.fold, e.config_json from validation_request v join trial t on t.trial_id = v.trial_id "
+        "left join experiment e on e.experiment_key = v.experiment_key order by v.request_id"
     ).fetchall()
     return [
         Request(
@@ -208,10 +224,39 @@ def pending_requests(research_ro: sqlite3.Connection, store: ValidatorStore) -> 
             r[6] is not None,
             next((k for k in REQUEST_KINDS if k == r[7]), None),
             None if r[8] is None else str(r[8]),
+            searched_universe(None if r[9] is None else str(r[9])),
         )
         for r in rows
         if int(r[0]) not in done
     ]
+
+
+def searched_universe(config_json: str | None) -> str | None:
+    """The universe a request's trial ran on, read from its experiment's config (`backtest/run.py` writes
+    `universe` for every rule but v1, whose key it must not move). None = the config is missing or unreadable, or
+    names something that is no string: never guessed."""
+    if config_json is None:
+        return None
+    try:
+        config = json.loads(config_json)
+    except (ValueError, RecursionError):  # nested too deep is unreadable too (security audit, univ3b)
+        return None
+    if not isinstance(config, dict):
+        return None
+    named = cast(dict[str, object], config).get("universe", "v1")
+    # a rule's name is a few letters: anything longer is not a name, and is never echoed into a message
+    return named if isinstance(named, str) and len(named) <= 16 else None
+
+
+def request_universe_problem(req: Request, universe: str) -> str | None:
+    """Why a request is not judged on `universe`, or None (univ3b, ADR-096): the validator builds its holdout panel
+    on one universe, and a strategy found on other members would be judged on members it was not found on."""
+    if req.universe == universe:
+        return None
+    found = "an unreadable experiment config" if req.universe is None else f"universe {req.universe}"
+    return (
+        f"request {req.request_id} (trial {req.trial_id}) was searched on {found}, the validator judges on {universe}"
+    )
 
 
 # ADR-084 code bundle A (P1a): the query gate. The user's approval file (`<data root>/run/validator-approval.json`;
@@ -252,6 +297,26 @@ def gate_requests(research_ro: sqlite3.Connection, validator_ro: sqlite3.Connect
         for r in rows
         if status.get(int(r[0])) not in ("judged", "refused")
     ]
+
+
+def gate_universe_problems(
+    research_ro: sqlite3.Connection, pending: Sequence[PendingRequest], universe: str
+) -> list[str]:
+    """Every pending request that was not searched on `universe`, named (univ3b, ADR-096): the tool refuses with
+    all of them before it asks for an approval, so the user never approves a request the run would stop at.
+    `process_pending` compares again on its own read (`request_universe_problem`)."""
+    out: list[str] = []
+    for p in pending:
+        row = research_ro.execute(
+            "select e.config_json from validation_request v left join experiment e "
+            "on e.experiment_key = v.experiment_key where v.request_id = ?",
+            (p.request_id,),
+        ).fetchone()
+        found = searched_universe(None if row is None or row[0] is None else str(row[0]))
+        if found != universe:
+            what = "an unreadable experiment config" if found is None else f"universe {found}"
+            out.append(f"request {p.request_id} was searched on {what}, the validator judges on {universe}")
+    return out
 
 
 def approved_pairs(pending: Sequence[PendingRequest]) -> list[ApprovedRequest]:
@@ -482,6 +547,14 @@ class ApprovalMismatch(ValidatorError):
         self.outcomes: tuple[Outcome, ...] = tuple(outcomes)
 
 
+class UniverseMoved(ApprovalMismatch):
+    """The holdout universe's rows are no longer the ones the run checked at its start (univ3b, security audit
+    M2): raised by the tool's holdout provider before a panel is built. Like its parent it stops the whole run and
+    is never one request's error; unlike it, the request it stops at IS registered already (with its access-log
+    line, although nothing of the holdout was read): no verdict, no query spent, judged again only under an
+    approval that names it in `retry_registered`."""
+
+
 def spec_mismatch(req: Request, approved_spec: str, spec: StrategySpec | None) -> str | None:
     """Why the spec that would be judged for `req` is not the approved one (None: it is). The approval binds
     trial.spec_hash; the judged body comes from `experiment.spec_json` through the request's experiment_key, and
@@ -628,6 +701,7 @@ def process_pending(
     approved: Sequence[ApprovedRequest],
     datasets_read: Sequence[str] = DEFAULT_DATASETS,
     calibration: CostCalibration | None = None,
+    universe: str | None,
 ) -> list[Outcome]:
     """Every pending request, in order, under the epoch-2 budget k = rule.k (bound to the rule once). One request's
     failure is logged and leaves it registered (judged again only under a new approval that names it in
@@ -648,6 +722,13 @@ def process_pending(
     pending = pending_requests(research_ro, store)
     if [r.request_id for r in pending] != [rid for rid, _ in wanted]:  # a second read: the list judged is the gate's
         raise ValidatorError("the pending requests changed after the query gate: the outbox moved between two reads")
+    # univ3b (ADR-096): `universe` is the one the holdout provider builds its panels on (the tool passes
+    # VALIDATOR_UNIVERSE; None = a caller with its own panels, nothing to compare). One request searched on another
+    # universe stops the run before the budget row, any registration and any holdout read.
+    if universe is not None:
+        for r in pending:
+            if (why := request_universe_problem(r, universe)) is not None:
+                raise ValidatorError(why)
     # N-1: every approved request's stored body must hash to its approved spec before anything is written;
     # process_request compares again on the body it loads just before judging (a long run leaves hours between)
     spec_of = dict(wanted)
@@ -680,7 +761,7 @@ def process_pending(
                     calibration=calibration,
                 )
             )
-        except ApprovalMismatch as stop:  # not a request's failure: the run stops, the request is not registered
+        except ApprovalMismatch as stop:  # not a request's failure: the run stops, the request is not judged
             stop.outcomes = tuple(out)  # what was judged before it stays reported
             raise
         except Exception:  # job boundary: one request must not stall the queue; it stays registered (no auto retry)

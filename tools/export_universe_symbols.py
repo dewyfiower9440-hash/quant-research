@@ -1,15 +1,17 @@
-"""tradepath2a (2026-12-28): the current members of the universe (rule v2, or v3), as a file the collectors read.
+"""tradepath2a (2026-12-28): the current members of the universe (rule v3 since univ3b), as a file the collectors
+read.
 
     uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data            # dry run: prints only
     uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data --write    # writes the file
-    uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data --rule v3  # rule v3 (dry run)
+    uv run python tools/export_universe_symbols.py --root /home/csh/dev/qr-data --rule v2  # rule v2 (dry run)
 
 D0 never opens the catalog and T0 picks its symbols from a live ranking, so neither knows the universe the
-validator judges on (rule v2). This tool reads the catalog's `universe_membership` rows of one rule (read only,
-nothing else): `--rule v2` (the default) writes `<root>/run/universe-symbols.json`, the file D0's
-`binance-klines-1m` / `binance-klines-backfill` fetch exactly and T0 adds to its quote list; `--rule v3` reads the
-rows of rule v3 and writes `<root>/run/universe-symbols-v3.json`, which no collector reads, so the v2 file is never
-replaced by another rule's members.
+validator judges on and the paper process decides on (rule v3 since univ3b, ADR-096). This tool reads the catalog's
+`universe_membership` rows of one rule (read only, nothing else): `--rule v3` (the default) writes
+`<root>/run/universe-symbols.json`, the file D0's kline / mark / funding jobs fetch exactly and T0 adds to its
+quote list; `--rule v2` reads the rows of rule v2 and writes `<root>/run/universe-symbols-v2.json`, which no
+collector reads, so the collectors' file is never replaced by another rule's members. The file names its rule:
+the paper process decides nothing while the collectors' file is not rule v3's (`universe_symbols_mismatch`).
 
 Members: the open spans (`to_ns` null) when the rule has any; otherwise the spans that end at the rule's last
 boundary, i.e. the members of the last month the catalog covers. `as_of_month` names that month and `stale` says it
@@ -35,6 +37,7 @@ from quant_research.catalog.universe_load import PIT_RULE_V2, PIT_RULE_V3
 
 OUT = Path("run") / "universe-symbols.json"
 RULES = {"v2": PIT_RULE_V2, "v3": PIT_RULE_V3}  # `--rule`: the universe membership the tool reads
+COLLECTOR_RULE = PIT_RULE_V3  # the rule whose members the collectors receive (the paper process's rule)
 STALE_AFTER_NS = 31 * 86_400 * 10**9
 Row = tuple[str, int, int | None]
 
@@ -49,8 +52,8 @@ def rows_of(conn: sqlite3.Connection, rule: str) -> list[Row]:
 
 
 def out_of(rule: str) -> Path:
-    """The file a rule's members go to: v2 keeps the collectors' file, another rule gets its own (`-v3`)."""
-    return OUT if rule == PIT_RULE_V2 else OUT.with_name(f"{OUT.stem}-{rule.rsplit('.', 1)[-1]}{OUT.suffix}")
+    """The file a rule's members go to: v3 has the collectors' file (univ3b), another rule its own (`-v2`)."""
+    return OUT if rule == COLLECTOR_RULE else OUT.with_name(f"{OUT.stem}-{rule.rsplit('.', 1)[-1]}{OUT.suffix}")
 
 
 def current_members(rows: Sequence[Row]) -> tuple[list[str], int]:
@@ -93,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="export the current universe members for the collectors")
     parser.add_argument("--root", type=Path, required=True, help="the data root (qr-data)")
     parser.add_argument("--write", action="store_true", help="write run/universe-symbols.json (default: print only)")
-    parser.add_argument("--rule", choices=sorted(RULES), default="v2", help="the universe rule (default v2)")
+    parser.add_argument("--rule", choices=sorted(RULES), default="v3", help="the universe rule (default v3)")
     parser.add_argument("--now", default=None, help="ISO time with an offset, for the `stale` flag (default: now)")
     args = parser.parse_args(argv)
     root = cast("Path", args.root)

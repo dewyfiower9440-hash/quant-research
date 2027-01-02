@@ -1,7 +1,8 @@
 """P14 = B (c3reg, 2026-12-12): the validator judges a top-30 cell's candidate on the top 30 of the holdout, chosen as
-research chooses them (`top_m_by_month`: the previous month's quote volume among the v2 members); a top-100 cell and
-a request that is not a cell run on all v2 members. The kind of a request is stated at submission (research migration
-0005), never guessed from the fold; a cell request whose fold does not name a cell stops the run."""
+research chooses them (`top_m_by_month`: the previous month's quote volume among the v3 members); a top-100 cell and
+a request that is not a cell run on all v3 members (v2 until univ3b, ADR-096). The kind of a request is stated at
+submission (research migration 0005), never guessed from the fold; a cell request whose fold does not name a cell
+stops the run."""
 
 from __future__ import annotations
 

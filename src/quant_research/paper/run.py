@@ -7,8 +7,8 @@ heartbeat, a STOP file, dependence on the collector heartbeat; one tick every `-
   2. decide: for every strategy in lifecycle state Validated / Paper (validator.db, read-only) whose
      holdout verdict passed and that the paper path can reproduce (`paper.support`; the others are reported in
      the summary's `unsupported` and neither decided nor promoted), build the backtest's panel of the
-     strategy's timeframe from D0's traded klines (tradepath2b: universe v2 members, the judged top-M, stale and
-     dead bars), compile the spec, take the newest decision's target weights and, on the strategy's
+     strategy's timeframe from D0's traded klines (tradepath2b: universe v3 members since univ3b, the judged
+     top-M, stale and dead bars), compile the spec, take the newest decision's target weights and, on the strategy's
      rebalance bars, size them on its own compounding equity outside the no-trade band (`paper.rules`),
      check the risk policy (`risk.limits`, signed policy or refuse everything), submit idempotent orders;
   3. reconcile positions; write the heartbeat; record divergence inputs for the measurement report.
@@ -83,7 +83,7 @@ from quant_research.paper.rules import (
     time_stop_due,
     unblock,
 )
-from quant_research.paper.support import request_top_m, unsupported_reasons
+from quant_research.paper.support import request_top_m, request_universe_problem, unsupported_reasons
 from quant_research.risk.limits import Exposure, approve_in_order
 from quant_research.risk.policy import (
     FakeVerifier,
@@ -173,7 +173,7 @@ def approved_strategies(validator_db: Path, research_db: Path) -> list[Strategy]
             if row is None:
                 continue
             spec = StrategySpec.model_validate_json(str(row[0]))
-            top_m, problem = _judged_universe(r, h)
+            top_m, problem = _judged_universe(r, h, passed[h])
             out.append(Strategy(h, spec, state, _expected(r, passed[h]), top_m, problem))
         return out
     finally:
@@ -181,7 +181,9 @@ def approved_strategies(validator_db: Path, research_db: Path) -> list[Strategy]
         r.close()
 
 
-def _judged_universe(research: sqlite3.Connection, spec_hash: str) -> tuple[int | None, str | None]:
+def _judged_universe(
+    research: sqlite3.Connection, spec_hash: str, experiment_key: str
+) -> tuple[int | None, str | None]:
     """(top-M, None) of the request the strategy passed on, or (None, why it is not known): the validator judged
     a cell's candidate on its cell's top-M (ADR-081 addendum 1), so paper trades it there too."""
     # a research.db from before the outbox or migration 0005 (`validator.process.has_request_kind`); any other
@@ -189,12 +191,16 @@ def _judged_universe(research: sqlite3.Connection, spec_hash: str) -> tuple[int 
     if not any(str(r[1]) == "kind" for r in research.execute("pragma table_info(validation_request)")):
         return None, "research.db has no request kind (no validation_request.kind column)"
     row = research.execute(
-        "select v.kind, t.fold from validation_request v join trial t on t.trial_id = v.trial_id "
-        "where v.spec_hash = ? order by v.request_id desc limit 1",
-        (spec_hash,),
+        "select v.kind, t.fold, e.config_json from validation_request v join trial t on t.trial_id = v.trial_id "
+        "left join experiment e on e.experiment_key = v.experiment_key "
+        "where v.spec_hash = ? and v.experiment_key = ? order by v.request_id desc limit 1",
+        (spec_hash, experiment_key),
     ).fetchone()
     if row is None:
-        return None, "no validation request of this spec in research.db"
+        return None, "no validation request of this spec and the judged experiment in research.db"
+    # univ3b (ADR-096 decision 7): judged on other members than the ones the tick decides on -> not traded
+    if (why := request_universe_problem(None if row[2] is None else str(row[2]))) is not None:
+        return None, why
     try:
         return request_top_m(None if row[0] is None else str(row[0]), None if row[1] is None else str(row[1])), None
     except ValueError as e:
@@ -649,7 +655,7 @@ def tick(
 
     Raw quotes are read only for the fill window of open orders (earliest arrival - 5 min .. now); the
     decision panels come from D0's traded klines as hourly bars (`paper.klines`, tradepath2b). `symbols` None =
-    the universe v2 members of the lookback (the catalog's spans); a list is for tests and trials."""
+    the universe v3 members of the lookback (the catalog's spans); a list is for tests and trials."""
     feed = feed if feed is not None else LakeFeed(settings.data_root)
     open_orders = ledger.open_orders()
     summary: dict[str, object] = {"quotes": 0, "settled": 0, "canceled": 0, "submitted": 0, "refused": 0}
@@ -757,13 +763,20 @@ def tick(
     if not kept and not held:
         summary["bars"] = 0
         return summary
-    # tradepath2b: the bars are D0's TRADED klines (hourly), the symbols the universe v2 members of the lookback
+    # tradepath2b: the bars are D0's TRADED klines (hourly), the symbols the universe v3 members of the lookback
     spans = feed.members()
     first_ns = now_ns - cfg.lookback_days * DAY_NS
     names = list(symbols) if symbols is not None else universe_symbols(spans, first_ns, now_ns)
     if (as_of := universe_as_of(spans)) is not None:
         summary["universe_as_of"] = as_of
-    if not names:  # no catalog, or no v2 span in it: said, never a tick that does nothing without a word
+    # univ3b (ADR-096): rows that are not rule v3's, a load too old for this month, or collectors reading
+    # another rule's symbols: no strategy gets a NEW decision. Liquidation and funding ran above; what the stops
+    # and the must-close rules still do is decided where the strategies are walked (`hold_only`)
+    universe_hold = feed.universe_problems(now_ns)
+    if universe_hold:
+        summary.update(universe_hold)
+        log.error("paper.universe_hold", **universe_hold)
+    if not names:  # no catalog, or no v3 span in it: said, never a tick that does nothing without a word
         summary["no_universe"] = True
         log.warning("paper.no_universe", catalog=spans is not None)
         return summary
@@ -844,7 +857,9 @@ def tick(
     # tradepath2c (ADR-091): weights are fractions of the strategy's OWN compounding equity, as in the engines:
     # its starting capital (equal per approved strategy) + the cash flow of its fills + its positions at `marks`
     capital_each = cfg.capital / max(1, len(kept))
-    if kept and not no_data:  # it moves with the number of strategies (ADR-091): every deciding tick says it
+    if (
+        kept and not no_data and not universe_hold
+    ):  # it moves with the number of strategies (ADR-091): every deciding tick says it
         summary["capital_each"] = capital_each
     dead_of: dict[str, frozenset[str]] = {}
     off_schedule: list[str] = []
@@ -860,7 +875,13 @@ def tick(
     liq_unplaced: dict[str, list[str]] = {}
     targets: dict[str, dict[str, float]] = {}
     decided: dict[str, int] = {}
-    deciding = [] if no_data else kept
+    # univ3b (review): rows that are not the rule's (`universe_invalid`) stop every step that reads membership, as
+    # `no_data` does. A universe that is only too old, or not the collectors' (`universe_stale`,
+    # `universe_symbols_mismatch`), stops NEW decisions alone: what is held keeps its rules (stops, dead bars, a
+    # symbol that left), so a stale month never keeps a position the backtest would have closed
+    hold_only = bool(universe_hold) and "universe_invalid" not in universe_hold
+    universe_held: list[str] = []
+    deciding = [] if no_data or (universe_hold and not hold_only) else kept
     for timeframe in sorted({st.spec.timeframe for st in deciding}):
         tf = TIMEFRAME_NS[timeframe]
         config = PanelConfig(tf)  # the research panels' convention: decision = bar end + 1 min
@@ -920,6 +941,10 @@ def tick(
                 for s, q in own.items()
                 if s in prices
             }
+            if hold_only:  # nothing new on members that may not be decided on: only the closes above go out
+                targets[st.spec_hash] = keep
+                universe_held.append(st.spec_hash)
+                continue
             if not decision.on_schedule:
                 targets[st.spec_hash] = keep  # between rebalance bars nothing else goes out
                 off_schedule.append(st.spec_hash)
@@ -949,6 +974,8 @@ def tick(
             if banded:
                 band_held[st.spec_hash] = banded
             targets[st.spec_hash] = wanted
+    if universe_held:
+        summary["universe_held"] = sorted(universe_held)
     if off_schedule:
         summary["off_schedule"] = sorted(off_schedule)
     if equities:
@@ -1301,7 +1328,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--duration", type=float, default=None)
     ap.add_argument("--run-id", default="paper-v1")
     ap.add_argument("--capital", type=float, default=10_000.0)
-    ap.add_argument("--symbols", default="", help="for trials; default: the universe v2 members (catalog)")
+    ap.add_argument("--symbols", default="", help="for trials; default: the universe v3 members (catalog)")
     a = ap.parse_args(argv)
     settings = load_settings()
     configure_logging(settings.log_level, json=True)

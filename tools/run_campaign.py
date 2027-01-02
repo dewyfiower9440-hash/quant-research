@@ -354,17 +354,14 @@ def v2_catalog_problem(catalog_path: Path) -> str | None:
         catalog.close()
 
 
-VALIDATOR_UNIVERSES = ("v1", "v2")  # what `tools/run_validator.py` can judge (it holds rule v2 out of holdout)
-
-
 def validator_hold(universe: str) -> str | None:
-    """Why a campaign's candidates are not sent to the validator outbox (univ3 review): the validator judges every
-    request on the v2 members and a request does not name its universe, so a v3 candidate would be judged on other
-    members than it was found on and spend a query. Until the validator reads v3 (its own plan) a v3 campaign
-    submits nothing. None = submit as before."""
-    if universe in VALIDATOR_UNIVERSES:
-        return None
-    return f"universe {universe}: the validator judges on v2 members only, candidates are not submitted"
+    """Why a campaign's candidates are not sent to the validator outbox, or None (univ3 review, univ3b): the
+    validator judges every request on ONE universe (v3 since ADR-096) and a request does not name its own, so a
+    candidate found on other members would be judged on members it was not found on and spend a query. The same
+    question `tools/submit_candidates.py` asks."""
+    from quant_research.validator.process import submit_problem
+
+    return submit_problem(universe)
 
 
 def v3_catalog_problem(root: Path) -> str | None:
@@ -372,31 +369,15 @@ def v3_catalog_problem(root: Path) -> str | None:
     load-catalog --apply` recorded under the data root (no record, no rows, rows changed by hand or by a restored
     backup), or the record was written under another exclusion list than the one pinned in code. v3 cannot be
     recomputed here like v2: its days come from the source. None = the rows are what that load wrote."""
-    from quant_research.catalog.store import Catalog, CatalogError
-    from quant_research.catalog.universe_load import PIT_RULE_V3, rule_spans
-    from quant_research.catalog.universe_v3 import EXCLUSIONS_SHA256_V3, LOADED_FILE, rows_sha256
+    from quant_research.catalog.store import Catalog
+    from quant_research.catalog.universe_load import v3_load_problem
 
-    try:
-        record = json.loads((root / LOADED_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        return f"no readable record of a v3 load ({LOADED_FILE}): {type(e).__name__}: run tools/universe_v3.py"
-    if not isinstance(record, dict):
-        return f"{LOADED_FILE} is not a load record"
-    loaded = cast(dict[str, object], record)
-    if EXCLUSIONS_SHA256_V3 is None or loaded.get("exclusions_sha256") != EXCLUSIONS_SHA256_V3:
-        return f"{LOADED_FILE} was not written under the pinned v3 exclusion list"
+    # univ3b: one check for the campaign, the validator and the paper process (the rule's past is pinned in code)
     catalog = Catalog.open(root / "meta" / "catalog.db")
     try:
-        have = rule_spans(catalog, PIT_RULE_V3)
-    except CatalogError as e:
-        return f"catalog {PIT_RULE_V3} rows refused: {e}"
+        return v3_load_problem(catalog, root)
     finally:
         catalog.close()
-    if not have:
-        return f"catalog has no {PIT_RULE_V3} rows: run tools/universe_v3.py load-catalog"
-    if rows_sha256(have) != loaded.get("rows_sha256"):
-        return f"catalog holds {PIT_RULE_V3} rows the last load did not write: run tools/universe_v3.py load-catalog"
-    return None
 
 
 def versions_by_area(

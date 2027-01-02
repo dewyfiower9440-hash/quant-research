@@ -78,6 +78,7 @@ class Env:
                 rule=rule,
                 approved=approved,
                 calibration=calibration,
+                universe=None,  # these tests judge on their own panels; the comparison: test_request_universe.py
             )
         finally:
             ro.close()

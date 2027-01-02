@@ -12,6 +12,8 @@ import argparse
 import json
 import re
 import time
+from collections.abc import Mapping
+from typing import cast
 
 
 def main() -> int:
@@ -25,13 +27,21 @@ def main() -> int:
     from quant_research.config import load_settings
     from quant_research.research.store import ResearchStore
     from quant_research.search.campaign import CampaignState, candidate_trials
-    from quant_research.validator.process import submit_campaign_candidates
+    from quant_research.validator.process import submit_campaign_candidates, submit_problem
     from quant_research.validator.verdict import DecisionRule
 
     root = load_settings().data_root
     saved = json.loads((root / "run" / f"campaign-{a.run_id}.json").read_text(encoding="utf-8"))
     state = CampaignState.from_json(saved["state"])
     trials = candidate_trials(state.history)  # the campaign tool also submits these at the end of every tick
+    # univ3b: the same question the campaign tick asks (a v1 campaign's identity names no universe)
+    settings = state.settings.get("config")
+    named = cast(Mapping[str, object], settings).get("universe", "v1") if isinstance(settings, Mapping) else "v1"
+    universe = str(named)
+    held = submit_problem(universe)
+    if held is not None:
+        print(json.dumps({"run_id": a.run_id, "candidates": trials, "refused": held}))
+        return 3
     if a.dry_run or not trials:
         print(json.dumps({"run_id": a.run_id, "candidates": trials, "dry_run": a.dry_run}))
         return 0

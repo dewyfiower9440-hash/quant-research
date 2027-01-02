@@ -142,7 +142,9 @@ def test_a_four_hour_strategy_is_decided_at_its_own_bar_end_and_once_per_bar(tmp
     ledger.close()
 
 
-def _approved(tmp_path: Path, *, kind: str | None, fold: str | None, request: bool = True) -> Strategy:
+def _approved(
+    tmp_path: Path, *, kind: str | None, fold: str | None, request: bool = True, universe: str | None = "v3"
+) -> Strategy:
     from quant_research.research.ledger import TrialLedger
     from quant_research.research.store import ResearchStore
     from quant_research.strategy.templates import templates
@@ -152,7 +154,10 @@ def _approved(tmp_path: Path, *, kind: str | None, fold: str | None, request: bo
     research = ResearchStore.open(tmp_path / "research.db")
     trials = TrialLedger(research, env_id="E", code_sha="x")
     spec = StrategySpec.model_validate(templates()["trend"].model_dump(mode="json"))
-    key = trials.register_experiment("h1", spec.model_dump_json(), {"k": 1})
+    # the universe the trial searched on, as `backtest/run.py` writes it (no key = v1)
+    key = trials.register_experiment(
+        "h1", spec.model_dump_json(), {"k": 1} | ({"universe": universe} if universe else {})
+    )
     with trials.evaluate(key, "h1", "S3", fold=fold) as trial:
         trial.metrics = {"sr_daily": 0.1}
     if request:
@@ -197,6 +202,64 @@ def test_a_pass_whose_judging_universe_is_unknown_is_refused_not_guessed(
     assert st.top_m is None and st.universe_problem
     kept, refused = tradable([st], lookback_days=140)
     assert kept == [] and refused["h1"][0].startswith("universe:")
+
+
+@pytest.mark.parametrize(("universe", "named"), [(None, "universe v1"), ("v2", "universe v2")])
+def test_a_pass_searched_on_other_members_than_v3_is_refused_not_traded(
+    tmp_path: Path, universe: str | None, named: str
+) -> None:
+    """univ3b (ADR-096 decision 7): the validator of before judged v1 / v2 candidates on v2 members; paper decides
+    on v3's, so such a pass is reported in `unsupported` with its reason."""
+    from quant_research.paper.run import tradable
+
+    st = _approved(tmp_path, kind="cell", fold="c9:trend@1h|top30|w1:3", universe=universe)
+    assert st.top_m is None and st.universe_problem is not None and named in st.universe_problem
+    kept, refused = tradable([st], lookback_days=140)
+    assert kept == [] and refused["h1"][0].startswith("universe:") and "v3" in refused["h1"][0]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "",
+        "{not json",
+        "[1]",
+        '{"k": 1}',
+        '{"universe": "v3"}',
+        '{"universe": "v2"}',
+        '{"universe": 3}',
+        "[" * 200_000,
+        '{"universe": "' + "v" * 5_000 + '"}',
+    ],
+)
+def test_the_request_universe_is_read_exactly_as_the_validator_reads_it(config: str | None) -> None:
+    from quant_research.paper.support import PAPER_UNIVERSE, request_universe
+    from quant_research.validator.process import VALIDATOR_UNIVERSE, searched_universe
+
+    assert PAPER_UNIVERSE == VALIDATOR_UNIVERSE
+    assert request_universe(config) == searched_universe(config)
+
+
+def test_a_later_request_of_the_same_spec_does_not_stand_in_for_the_judged_one(tmp_path: Path) -> None:
+    """Security audit of univ3b (L1): the universe is read from the request of the experiment the validator judged
+    (`submission.experiment_key`), not from the newest request that happens to carry the spec hash."""
+    st = _approved(tmp_path, kind="cell", fold="c9:trend@1h|top30|w1:3", universe="v2")
+    assert st.universe_problem is not None and "universe v2" in st.universe_problem
+    with sqlite3.connect(tmp_path / "research.db") as conn:
+        trial, key = conn.execute("select trial_id, experiment_key from validation_request").fetchone()
+        conn.execute(
+            "insert into experiment(experiment_key, spec_hash, spec_json, config_json, created_ns) "
+            "select 'later', spec_hash, spec_json, ?, 2 from experiment where experiment_key = ?",
+            ('{"universe": "v3"}', key),
+        )
+        conn.execute(
+            "insert into validation_request(request_id, trial_id, spec_hash, experiment_key, in_sample_sr, "
+            "rule_hash, created_ns, kind) values (2, ?, 'h1', 'later', 0.1, 'r', 2, 'precheck')",
+            (trial,),
+        )
+    (again,) = approved_strategies(tmp_path / "validator.db", tmp_path / "research.db")
+    assert again.universe_problem is not None and "universe v2" in again.universe_problem
 
 
 def test_approved_strategies_reads_a_research_db_without_the_kind_column(tmp_path: Path) -> None:

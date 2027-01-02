@@ -223,6 +223,11 @@ class _FrameFeed:
     def members(self) -> pl.DataFrame | None:
         return None  # no catalog: every symbol the tick is given is a member
 
+    universe_hold: dict[str, str] | None = None  # univ3b: what the lake feed says of the v3 rows
+
+    def universe_problems(self, now_ns: int) -> dict[str, str]:
+        return dict(self.universe_hold or {})
+
     def quotes(self, symbols: list[str], window: FeedWindow) -> pl.DataFrame:
         self.quote_windows.append(window)
         return self._window(symbols, window)
